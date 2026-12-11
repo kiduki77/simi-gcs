@@ -2,9 +2,10 @@
 //! the roads in and around an area as polygons the operator may approve as avoid zones. An avoid
 //! zone only costs; a geofence forbids.
 //!
-//! Roads come from an imported world package's road layer first and from the V-World road layers
-//! kept on this PC (G4-20) only when no package has one, so the field PC needs no internet or key.
-//! The answer names the source. As the old `road_data_zones.py`: road polygons as they are, and
+//! Roads come from imported world packages' road layers first and from the V-World road layers
+//! kept on this PC (G4-20) only when no package road meets the area, so the field PC needs no
+//! internet or key. A package road layer is read only in payload schema 1 and WGS84 degrees, as
+//! terrain; others are skipped. The answer names the source. As the old `road_data_zones.py`: road polygons as they are, and
 //! road centre lines grown to a width by their rank, cut where a polygon already covers them.
 
 use std::future::Future;
@@ -28,8 +29,8 @@ use utoipa::ToSchema;
 use crate::plan::PlanPoint;
 use crate::survey::fleet::geom::{Frame, Poly, Region, Xy, intersection, simplify, union};
 use crate::vworld::{Bbox, Spatial, SpatialError};
-use crate::world_import::{WorldImportError, WorldPackages};
-use world_api::ArtifactKind;
+use crate::world_import::{LayerFile, WorldImportError, WorldPackages};
+use world_api::{ArtifactKind, Crs};
 
 /// V-World urban planning road polygons.
 pub const ROAD_AREA_LAYER: &str = "LT_C_UPISUQ151";
@@ -55,6 +56,8 @@ const KNOWN_MARGIN_M: f64 = 3.0;
 const SIMPLIFY_M: f64 = 1.0;
 /// Chord angle of the round corners of grown shapes.
 const ARC_STEP_RAD: f64 = 0.1;
+/// The road payload schema this GCS reads: a GeoJSON FeatureCollection.
+pub const ROADS_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -67,12 +70,12 @@ pub struct RoadZonesRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RoadSource {
-    /// An imported world package's road layer.
+    /// Imported world packages' road layers.
     WorldPackage,
     /// V-World road layers kept on this PC.
     Vworld,
-    /// Neither covers the area: no package has roads, and no kept V-World region with fetched
-    /// road layers covers it. Fetch the V-World layers for the area first.
+    /// Neither covers the area: no package road meets it, and no kept V-World region with
+    /// fetched road layers covers it. Fetch the V-World layers for the area first.
     None,
 }
 
@@ -112,8 +115,10 @@ pub type Reading<'a, T> = Pin<Box<dyn Future<Output = Result<T, RoadZonesError>>
 
 /// Where roads are read.
 pub trait RoadData: Send + Sync + 'static {
-    /// Every feature of every imported package's road layer; empty without one.
-    fn package_roads(&self) -> Reading<'_, Vec<RoadFeature>>;
+    /// Every embedded road layer of every imported package, newest package first.
+    fn package_layers(&self) -> Reading<'_, Vec<LayerFile>>;
+    /// Every feature of one package road layer.
+    fn package_roads<'a>(&'a self, layer: &'a LayerFile) -> Reading<'a, Vec<RoadFeature>>;
     /// Kept V-World road features meeting `bbox`, and whether a kept region with fetched road
     /// layers covers `bbox`.
     fn vworld_roads(&self, bbox: Bbox) -> Reading<'_, (Vec<(String, RoadFeature)>, bool)>;
@@ -188,17 +193,17 @@ fn covers(outer: Bbox, inner: Bbox) -> bool {
 }
 
 impl RoadData for KeptRoads {
-    fn package_roads(&self) -> Reading<'_, Vec<RoadFeature>> {
+    fn package_layers(&self) -> Reading<'_, Vec<LayerFile>> {
+        Box::pin(async move { Ok(self.packages.layer_files(&ArtifactKind::Roads).await?) })
+    }
+
+    fn package_roads<'a>(&'a self, layer: &'a LayerFile) -> Reading<'a, Vec<RoadFeature>> {
         Box::pin(async move {
-            let mut out = Vec::new();
-            for file in self.packages.layer_files(&ArtifactKind::Roads).await? {
-                let bytes = tokio::fs::read(&file.path).await.map_err(|error| {
-                    tracing::error!(%error, path = %file.path.display(), "package road layer");
-                    RoadZonesError::Storage
-                })?;
-                out.extend(features_of(&bytes)?);
-            }
-            Ok(out)
+            let bytes = tokio::fs::read(&layer.path).await.map_err(|error| {
+                tracing::error!(%error, path = %layer.path.display(), "package road layer");
+                RoadZonesError::Storage
+            })?;
+            features_of(&bytes)
         })
     }
 
@@ -516,7 +521,46 @@ fn area_bbox(area: &[PlanPoint]) -> Bbox {
     }
 }
 
-/// The road zones of an area from the first source that has roads.
+/// Whether the road layer is in a payload and CRS this GCS reads.
+fn readable(layer: &LayerFile) -> bool {
+    layer.schema == ROADS_SCHEMA && layer.crs.map(|crs| crs.horizontal) == Some(Crs::WGS84)
+}
+
+/// Whether some coordinate pair of the geometry, or the box around them, meets `bbox`.
+fn meets(geometry: &Value, bbox: Bbox) -> bool {
+    fn walk(value: &Value, out: &mut Bbox) {
+        let Some(items) = value.as_array() else {
+            return;
+        };
+        if let [lon, lat, ..] = items.as_slice()
+            && let (Some(lon), Some(lat)) = (lon.as_f64(), lat.as_f64())
+        {
+            out.west = out.west.min(lon);
+            out.east = out.east.max(lon);
+            out.south = out.south.min(lat);
+            out.north = out.north.max(lat);
+            return;
+        }
+        for item in items {
+            walk(item, out);
+        }
+    }
+    let mut own = Bbox {
+        west: f64::INFINITY,
+        south: f64::INFINITY,
+        east: f64::NEG_INFINITY,
+        north: f64::NEG_INFINITY,
+    };
+    if let Some(coordinates) = geometry.get("coordinates") {
+        walk(coordinates, &mut own);
+    }
+    own.west <= bbox.east
+        && own.east >= bbox.west
+        && own.south <= bbox.north
+        && own.north >= bbox.south
+}
+
+/// The road zones of an area from the first source that has roads meeting it.
 pub async fn zones_for(
     data: &dyn RoadData,
     area: &[PlanPoint],
@@ -531,14 +575,19 @@ pub async fn zones_for(
     {
         return Err(RoadZonesError::InvalidArea);
     }
-    let package = data.package_roads().await?;
+    let bbox = area_bbox(area);
+    let mut package = Vec::new();
+    for layer in data.package_layers().await?.iter().filter(|l| readable(l)) {
+        let roads = data.package_roads(layer).await?;
+        package.extend(roads.into_iter().filter(|f| meets(&f.geometry, bbox)));
+    }
     if !package.is_empty() {
         return Ok(RoadZones {
             source: RoadSource::WorldPackage,
             zones: road_zones(area, &package),
         });
     }
-    let (kept, covered) = data.vworld_roads(area_bbox(area)).await?;
+    let (kept, covered) = data.vworld_roads(bbox).await?;
     // Road polygons first, so centre lines they already cover are cut.
     let mut features: Vec<RoadFeature> = Vec::new();
     for layer in [ROAD_AREA_LAYER, ROAD_LINK_LAYER] {
@@ -575,8 +624,8 @@ pub fn routes(data: std::sync::Arc<dyn RoadData>) -> Routes {
         .with_state(RoadZonesState(data))
 }
 
-/// Roads in and around the area as candidate avoid zones, from an imported world package's road
-/// layer, else from the V-World road layers kept on this PC. Never calls V-World.
+/// Roads in and around the area as candidate avoid zones, from imported world packages' road
+/// layers when one meets the area, else from the V-World road layers kept on this PC. Never calls V-World.
 #[utoipa::path(post, path = "/missions/survey/road-zones", request_body = RoadZonesRequest,
     responses(
         (status = 200, body = RoadZones),

@@ -1,18 +1,37 @@
+use std::sync::Mutex;
+
 use serde_json::json;
+use world_api::{LayerCrs, VerticalDatum};
 
 use super::*;
 
-/// Fixed road data, counting how often V-World's was read.
+/// Fixed road data, recording which package layers and how often V-World's were read.
 struct Fixed {
-    package: Vec<RoadFeature>,
+    package: Vec<(LayerFile, Vec<RoadFeature>)>,
     vworld: Vec<(String, RoadFeature)>,
     covered: bool,
+    package_reads: Mutex<Vec<String>>,
     vworld_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl RoadData for Fixed {
-    fn package_roads(&self) -> Reading<'_, Vec<RoadFeature>> {
-        Box::pin(async move { Ok(self.package.clone()) })
+    fn package_layers(&self) -> Reading<'_, Vec<LayerFile>> {
+        Box::pin(async move { Ok(self.package.iter().map(|(l, _)| l.clone()).collect()) })
+    }
+
+    fn package_roads<'a>(&'a self, layer: &'a LayerFile) -> Reading<'a, Vec<RoadFeature>> {
+        self.package_reads
+            .lock()
+            .unwrap()
+            .push(layer.artifact_id.clone());
+        Box::pin(async move {
+            Ok(self
+                .package
+                .iter()
+                .find(|(l, _)| l == layer)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_default())
+        })
     }
 
     fn vworld_roads(&self, _bbox: Bbox) -> Reading<'_, (Vec<(String, RoadFeature)>, bool)> {
@@ -53,11 +72,41 @@ fn polygon() -> RoadFeature {
     }
 }
 
+/// A package road layer named `id`, in payload `schema` and horizontal CRS `epsg`.
+fn layer(id: &str, schema: u32, epsg: u32) -> LayerFile {
+    LayerFile {
+        package: "pkg".into(),
+        artifact_id: id.into(),
+        schema,
+        crs: Some(LayerCrs {
+            horizontal: Crs { epsg },
+            vertical: VerticalDatum::Ellipsoid,
+            to_frame: None,
+        }),
+        path: id.into(),
+    }
+}
+
+/// One readable package road layer holding `package`, or none when it is empty.
 fn fixed(package: Vec<RoadFeature>, vworld: Vec<(String, RoadFeature)>, covered: bool) -> Fixed {
+    let layers = if package.is_empty() {
+        Vec::new()
+    } else {
+        vec![(layer("roads", ROADS_SCHEMA, 4326), package)]
+    };
+    with_layers(layers, vworld, covered)
+}
+
+fn with_layers(
+    package: Vec<(LayerFile, Vec<RoadFeature>)>,
+    vworld: Vec<(String, RoadFeature)>,
+    covered: bool,
+) -> Fixed {
     Fixed {
         package,
         vworld,
         covered,
+        package_reads: Default::default(),
         vworld_reads: Default::default(),
     }
 }
@@ -158,5 +207,59 @@ fn a_package_road_layer_is_geojson() {
     assert_eq!(
         features_of(b"not json"),
         Err(RoadZonesError::UnreadablePackage)
+    );
+}
+
+#[tokio::test]
+async fn a_package_for_another_site_leaves_the_area_to_vworld() {
+    let seoul = RoadFeature {
+        geometry: json!({ "type": "LineString", "coordinates": [[127.0005, 37.4995], [127.0035, 37.4965]] }),
+        properties: json!({ "name": "site road" }),
+    };
+    let data = fixed(vec![seoul], vec![(ROAD_AREA_LAYER.into(), polygon())], true);
+    let zones = zones_for(&data, &area()).await.expect("zones");
+    assert_eq!(zones.source, RoadSource::Vworld);
+    assert_eq!(zones.zones.len(), 1);
+    assert_eq!(zones.zones[0].label, "대로1-1");
+}
+
+#[tokio::test]
+async fn a_package_road_layer_not_in_wgs84_or_schema_1_is_skipped() {
+    let data = with_layers(
+        vec![
+            (layer("projected", ROADS_SCHEMA, 5186), vec![link("")]),
+            (
+                layer("newer_payload", ROADS_SCHEMA + 1, 4326),
+                vec![link("")],
+            ),
+        ],
+        vec![(ROAD_AREA_LAYER.into(), polygon())],
+        true,
+    );
+    let zones = zones_for(&data, &area()).await.expect("zones");
+    assert_eq!(zones.source, RoadSource::Vworld);
+    assert_eq!(zones.zones.len(), 1);
+    assert_eq!(zones.zones[0].shape, RoadShape::Area);
+    assert!(data.package_reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_readable_layer_beside_skipped_ones_is_used() {
+    let data = with_layers(
+        vec![
+            (layer("projected", ROADS_SCHEMA, 5186), vec![polygon()]),
+            (layer("roads", ROADS_SCHEMA, 4326), vec![link("")]),
+        ],
+        vec![(ROAD_AREA_LAYER.into(), polygon())],
+        true,
+    );
+    let zones = zones_for(&data, &area()).await.expect("zones");
+    assert_eq!(zones.source, RoadSource::WorldPackage);
+    assert_eq!(zones.zones.len(), 1);
+    assert_eq!(zones.zones[0].shape, RoadShape::Link);
+    assert_eq!(*data.package_reads.lock().unwrap(), ["roads"]);
+    assert_eq!(
+        data.vworld_reads.load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
 }
