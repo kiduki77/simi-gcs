@@ -51,6 +51,19 @@ openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
 
+/// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still
+/// run. Only abandoned I/O is left by then, such as a read stuck on a hung share.
+#[expect(dead_code, reason = "G5-23 acceptance scaffolding")]
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `future` on the binary's runtime, built by hand and shut down with
+/// [`RUNTIME_SHUTDOWN_TIMEOUT`], so a stuck blocking thread never holds the exit.
+#[cfg_attr(not(test), expect(dead_code, reason = "G5-23 acceptance scaffolding"))]
+fn run<F: Future>(future: F) -> F::Output {
+    drop(future);
+    todo!("G5-23 F14: build the runtime, block_on, then shutdown_timeout")
+}
+
 enum Command {
     Serve { root: PathBuf },
     ResetPassword { username: String, root: PathBuf },

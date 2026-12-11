@@ -663,3 +663,152 @@ async fn check_reports_heartbeat_port() {
         .await;
     assert_eq!(status, 401, "the check needs the token");
 }
+
+/// A sim attach request the test holds open: it says when it started and answers once released.
+/// `answer_dropped` fires when the server drops a large answer's body before it was written.
+#[derive(Default)]
+struct HeldAttach {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    answer_dropped: Arc<tokio::sync::Notify>,
+}
+
+/// Fires its `Notify` when dropped.
+struct DropSignal(Arc<tokio::sync::Notify>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+/// Larger than what the kernel and TLS buffers of one loopback connection hold.
+const LARGE_ANSWER: usize = 32 * 1024 * 1024;
+
+#[utoipa::path(post, path = "/held-attach", responses((status = 200)))]
+async fn held_attach(State(held): State<Arc<HeldAttach>>) -> StatusCode {
+    held.entered.notify_one();
+    held.release.notified().await;
+    StatusCode::OK
+}
+
+#[utoipa::path(get, path = "/large-answer", responses((status = 200)))]
+async fn large_answer(State(held): State<Arc<HeldAttach>>) -> Body {
+    use futures_util::StreamExt as _;
+    let signal = DropSignal(Arc::clone(&held.answer_dropped));
+    let chunks =
+        (0..LARGE_ANSWER / (1024 * 1024)).map(|_| axum::body::Bytes::from(vec![b'x'; 1024 * 1024]));
+    Body::from_stream(futures_util::stream::iter(chunks).map(move |chunk| {
+        let _ = &signal;
+        Ok::<_, std::convert::Infallible>(chunk)
+    }))
+}
+
+fn drain_routes(held: &Arc<HeldAttach>) -> simi_http::Routes {
+    let spec = || RouteSpec {
+        auth: Auth::ServiceToken(Scope::SimAttach),
+        audit: Audit::NotAudited("a test route"),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(simi_http::handler!(held_attach), spec())
+        .route(simi_http::handler!(large_answer), spec())
+        .with_state(Arc::clone(held))
+}
+
+/// The response head, `None` when the connection ended before a whole head came.
+async fn head_of<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte).await {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    Some(String::from_utf8(head).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_studio_link_drains_like_the_main_listener() {
+    let gcs = start().await;
+    let studio = Studio::new();
+    let token = paired(&gcs, &studio).await;
+    let held = Arc::new(HeldAttach::default());
+    // An idle timeout far beyond the test, so only the stop's drain can drop the stalled peer.
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let listener = StudioListener::with_limits(
+        tcp,
+        gcs.link.inner.tls.clone(),
+        tls::MAX_CONNECTIONS,
+        Duration::from_secs(24 * 3600),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(serve(
+        gcs.link.router(gcs.ctx.clone(), drain_routes(&held)),
+        listener,
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+
+    let (mut idle, _) = studio.connect(addr).await;
+    let (mut stalled, _) = studio.connect(addr).await;
+    stalled
+        .write_all(
+            format!(
+                "GET {}/large-answer HTTP/1.1\r\nHost: gcs\r\nAuthorization: Bearer {token}\r\n\r\n",
+                sim_api::SIM_API
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let head = head_of(&mut stalled)
+        .await
+        .expect("the large answer's handler returned its head");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let (mut running, _) = studio.connect(addr).await;
+    running
+        .write_all(
+            format!(
+                "POST {}/held-attach HTTP/1.1\r\nHost: gcs\r\nAuthorization: Bearer {token}\r\n\
+                 Content-Length: 0\r\n\r\n",
+                sim_api::SIM_API
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    held.entered.notified().await;
+
+    stop.send(()).unwrap();
+    let mut byte = [0u8; 1];
+    let read = idle.read(&mut byte).await;
+    assert!(
+        matches!(read, Ok(0) | Err(_)),
+        "the idle peer is dropped: {read:?}"
+    );
+    held.answer_dropped.notified().await;
+    assert!(
+        !serving.is_finished(),
+        "after the drain dropped the stalled answer, the stop still waits for the running sim \
+         attach handler"
+    );
+    let mut delivered = Vec::new();
+    let _ = stalled.read_to_end(&mut delivered).await;
+    assert!(
+        delivered.len() < LARGE_ANSWER,
+        "the stalled answer was cut, not finished: {} bytes",
+        delivered.len()
+    );
+
+    held.release.notify_one();
+    let answer = head_of(&mut running)
+        .await
+        .expect("the held handler answers once released; its connection was never cut");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    serving.await.unwrap().unwrap();
+}

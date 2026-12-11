@@ -56,6 +56,9 @@ pub struct ModelEvidenceSigner {
     pub fingerprint: String,
     /// The pairing token's name while the pairing is live.
     pub paired_name: Option<String>,
+    /// The record-trust list entry's name while the list holds this fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_name: Option<String>,
     pub trusted: bool,
 }
 
@@ -283,6 +286,7 @@ impl EvidenceRow {
                         fingerprint: signer_fingerprint.clone(),
                         trusted: paired_name.is_some(),
                         paired_name,
+                        listed_name: None,
                     },
                     claimed_name: summary.studio.name.clone(),
                     studio: summary.studio,

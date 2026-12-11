@@ -8,6 +8,7 @@
 mod approval;
 mod archive;
 mod compat;
+mod download;
 mod dxmodel;
 mod error;
 mod evidence;
@@ -16,6 +17,9 @@ mod gate;
 mod onnx;
 mod ports;
 mod routes;
+pub mod seams;
+mod settings;
+mod trust;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,9 +60,21 @@ pub use ports::{
     SignerTrust, VehicleAi, VehicleFacts, VehicleKind,
 };
 pub use record_api::model_validation::CertificateFingerprint;
+pub use seams::Seams;
+pub use settings::{
+    ModelAiSettings, ModelAiThresholds, ModelStoreMove, ModelStoreMoveFailure,
+    ModelStoreMoveRequest, ModelStoreMoveState, ModelStoreState, ModelStoreUnavailableReason,
+    ModelStoreView,
+};
+pub use trust::{
+    ModelRecordSigner, ModelRecordSignerAdded, ModelRecordSignerList, ModelRecordSignerRequest,
+    RecordSignerFingerprint,
+};
 
-pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_models", ["0001_models", "0002_lifecycle"]);
+pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
+    "fleet_models",
+    ["0001_models", "0002_lifecycle", "0003_settings_trust"]
+);
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -266,6 +282,27 @@ impl FleetModels {
         };
         models.sweep_orphan_blobs(&blobs).await?;
         Ok(models)
+    }
+
+    /// `open` with test seams (`seams.rs`).
+    pub async fn open_with_seams(
+        store: Store,
+        config: Config,
+        ports: Ports,
+        seams: Seams,
+    ) -> std::io::Result<FleetModels> {
+        let _ = (store, config, ports, seams);
+        todo!("G5-23: open reads model_settings and checks the store marker")
+    }
+
+    /// The thresholds in force. Changes apply to the next call (G5-28).
+    pub fn thresholds(&self) -> ModelAiThresholds {
+        todo!("G5-23 C1, C2")
+    }
+
+    /// Called once when the server stops: ends downloads in flight and stops a move.
+    pub fn shutdown(&self) {
+        todo!("G5-23 A34, E20")
     }
 
     /// Finishes a delete that stopped between its row delete and its file remove, and drops a

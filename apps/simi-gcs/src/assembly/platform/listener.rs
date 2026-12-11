@@ -44,6 +44,16 @@ pub const MAX_CONNECTIONS: usize = 128;
 /// next request closes after it. The studio-link listener's idle timeout.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// After a stop, how long both listeners wait for connections whose handler has returned (idle,
+/// or still writing a response body) before they drop them. A running handler is never cut.
+#[cfg_attr(not(test), expect(dead_code, reason = "G5-23 acceptance scaffolding"))]
+pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+
+/// After a stop, a request body that delivers no frame for this long, counted from the later of
+/// the stop and its last frame, ends with an error.
+#[cfg_attr(not(test), expect(dead_code, reason = "G5-23 acceptance scaffolding"))]
+pub const UPLOAD_STALL_AFTER_STOP: Duration = Duration::from_secs(10);
+
 /// What the main API listener is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListenerState {
@@ -349,7 +359,8 @@ mod tests {
         IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
         VehicleOrigin, VehicleSnapshot, VehicleStates,
     };
-    use tokio::io::DuplexStream;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
 
@@ -634,5 +645,285 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), listener.accept())
             .await
             .expect("a closed connection frees its slot");
+    }
+
+    /// One scheduling tick on the paused clock: the margin a deadline may take to land.
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// A response body larger than any in-memory pipe the tests open.
+    const LARGE_BODY: usize = 1 << 20;
+
+    /// Hands out in-memory connections the test dials, so the test keeps each client end.
+    struct Dialed(mpsc::UnboundedReceiver<DuplexStream>);
+
+    impl Accept for Dialed {
+        type Io = DuplexStream;
+
+        async fn accept(&mut self) -> io::Result<(DuplexStream, SocketAddr)> {
+            match self.0.recv().await {
+                Some(io) => Ok((io, SocketAddr::from(([127, 0, 0, 1], 9)))),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// `serve` over [`Dialed`] connections until [`InMemory::stop`].
+    struct InMemory {
+        dial: mpsc::UnboundedSender<DuplexStream>,
+        stop: Option<oneshot::Sender<()>>,
+        serve: tokio::task::JoinHandle<()>,
+    }
+
+    impl InMemory {
+        fn start(router: Router) -> InMemory {
+            let (dial, dialed) = mpsc::unbounded_channel();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let (listener, _lost) = WatchedListener::new(Dialed(dialed), MAX_CONNECTIONS);
+            let serve = tokio::spawn(serve(listener, router, async move {
+                let _ = stopped.await;
+            }));
+            InMemory {
+                dial,
+                stop: Some(stop),
+                serve,
+            }
+        }
+
+        /// A new client connection whose pipe holds `capacity` bytes each way.
+        fn connect(&self, capacity: usize) -> DuplexStream {
+            let (server, client) = tokio::io::duplex(capacity);
+            self.dial.send(server).unwrap();
+            client
+        }
+
+        /// Fires the stop and answers when it fired.
+        fn stop(&mut self) -> Instant {
+            self.stop.take().unwrap().send(()).unwrap();
+            Instant::now()
+        }
+    }
+
+    /// The response head, `None` when the connection ended before a whole head came.
+    async fn response_head(client: &mut DuplexStream) -> Option<String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            match client.read(&mut byte).await {
+                Ok(1) => head.push(byte[0]),
+                _ => return None,
+            }
+        }
+        Some(String::from_utf8(head).unwrap())
+    }
+
+    /// Everything the connection still delivers until it ends.
+    async fn rest_of(client: &mut DuplexStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let _ = client.read_to_end(&mut bytes).await;
+        bytes
+    }
+
+    /// `GET /work` tells `entered` it started, works for `work` on the tokio clock, then answers
+    /// `answer`.
+    fn working(entered: mpsc::UnboundedSender<()>, work: Duration, answer: Vec<u8>) -> Router {
+        Router::new().route(
+            "/work",
+            axum::routing::get(move || {
+                let entered = entered.clone();
+                let answer = answer.clone();
+                async move {
+                    entered.send(()).unwrap();
+                    tokio::time::sleep(work).await;
+                    answer
+                }
+            }),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_ends_within_the_deadline_completes() {
+        let (entered, mut started) = mpsc::unbounded_channel();
+        let work = DRAIN_DEADLINE - Duration::from_secs(2);
+        let mut server = InMemory::start(working(entered, work, b"done".to_vec()));
+        let mut client = server.connect(64 * 1024);
+        client
+            .write_all(b"GET /work HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+
+        let stopped = server.stop();
+        let head = response_head(&mut client)
+            .await
+            .expect("a handler that ends within the deadline answers");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(
+            head.to_ascii_lowercase().contains("content-length: 4\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            rest_of(&mut client).await,
+            b"done",
+            "the whole body is written"
+        );
+        assert!(stopped.elapsed() >= work, "the work ran after the stop");
+        tokio::time::timeout_at(stopped + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect("serve returns once the request completed")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_still_open_after_the_drain_deadline_is_dropped() {
+        let router = Router::new()
+            .route("/small", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/large",
+                axum::routing::get(|| async { vec![b'x'; LARGE_BODY] }),
+            );
+        let mut server = InMemory::start(router);
+
+        let mut idle = server.connect(64 * 1024);
+        idle.write_all(b"GET /small HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        let head = response_head(&mut idle).await.unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let mut body = [0u8; 2];
+        idle.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"ok", "the keep-alive connection is idle now");
+
+        let mut stalled = server.connect(1024);
+        stalled
+            .write_all(b"GET /large HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        let head = response_head(&mut stalled)
+            .await
+            .expect("the handler returned its head");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+        let stopped = server.stop();
+        tokio::time::timeout_at(stopped + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect(
+                "serve returns within DRAIN_DEADLINE of the stop although a client stopped \
+                 reading its body",
+            )
+            .unwrap();
+        let delivered = rest_of(&mut stalled).await;
+        assert!(
+            delivered.len() < LARGE_BODY,
+            "the stalled body was cut, not finished: {} bytes",
+            delivered.len()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_handler_is_never_cut_by_the_deadline() {
+        let (entered, mut started) = mpsc::unbounded_channel();
+        let work = Duration::from_secs(12);
+        let mut server = InMemory::start(working(entered, work, vec![b'x'; LARGE_BODY]));
+        let mut client = server.connect(1024);
+        client
+            .write_all(b"GET /work HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+
+        let stopped = server.stop();
+        let head = response_head(&mut client)
+            .await
+            .expect("the running handler's connection is not cut");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let answered = Instant::now();
+        assert!(
+            answered.duration_since(stopped) >= DRAIN_DEADLINE,
+            "the handler ran past the deadline and still answered"
+        );
+
+        tokio::time::timeout_at(answered + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect(
+                "after the handler answered, its body gets one more DRAIN_DEADLINE, then serve \
+                 returns",
+            )
+            .unwrap();
+        let delivered = rest_of(&mut client).await;
+        assert!(
+            delivered.len() < LARGE_BODY,
+            "the body nobody read was dropped: {} bytes",
+            delivered.len()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_body_that_stalls_after_stop_errors() {
+        let (entered, mut started) = mpsc::unbounded_channel::<()>();
+        let (read, mut body_read) = mpsc::unbounded_channel::<Result<usize, String>>();
+        let router = Router::new().route(
+            "/upload",
+            axum::routing::post(move |body: axum::body::Body| {
+                let entered = entered.clone();
+                let read = read.clone();
+                async move {
+                    entered.send(()).unwrap();
+                    let result = axum::body::to_bytes(body, usize::MAX)
+                        .await
+                        .map(|bytes| bytes.len())
+                        .map_err(|error| error.to_string());
+                    let status = if result.is_ok() {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::BAD_REQUEST
+                    };
+                    read.send(result).unwrap();
+                    status
+                }
+            }),
+        );
+        let mut server = InMemory::start(router);
+        let mut client = server.connect(64 * 1024);
+        client
+            .write_all(b"POST /upload HTTP/1.1\r\nHost: gcs\r\nContent-Length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        client.write_all(&[b'y'; 10]).await.unwrap();
+        started.recv().await.unwrap();
+
+        assert!(
+            tokio::time::timeout(UPLOAD_STALL_AFTER_STOP * 2, body_read.recv())
+                .await
+                .is_err(),
+            "before a stop a silent body is left alone"
+        );
+
+        let stopped = server.stop();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        client.write_all(&[b'y'; 10]).await.unwrap();
+        let last_frame = Instant::now();
+        assert!(last_frame > stopped);
+        assert!(
+            tokio::time::timeout_at(
+                last_frame + UPLOAD_STALL_AFTER_STOP - TICK,
+                body_read.recv()
+            )
+            .await
+            .is_err(),
+            "the stall counts from the later of the stop and the last frame"
+        );
+        let result = tokio::time::timeout_at(
+            last_frame + UPLOAD_STALL_AFTER_STOP + TICK,
+            body_read.recv(),
+        )
+        .await
+        .expect("a body silent for UPLOAD_STALL_AFTER_STOP after the stop ends")
+        .expect("the handler ran to its own end");
+        assert!(
+            result.is_err(),
+            "the silent body ends with an error, not as data: {result:?}"
+        );
+        drop(client);
+        server.serve.abort();
     }
 }

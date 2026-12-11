@@ -31,6 +31,11 @@ const APPROVE: EventKind = EventKind::setting("fleet.models.approve");
 const REVOKE: EventKind = EventKind::setting("fleet.models.revoke");
 const ARCHIVE: EventKind = EventKind::setting("fleet.models.archive");
 const DELETE: EventKind = EventKind::setting("fleet.models.delete");
+const THRESHOLDS: EventKind = EventKind::setting("fleet.ai_settings.thresholds");
+const MODEL_STORE: EventKind = EventKind::setting("fleet.ai_settings.model_store");
+const MODEL_STORE_ADOPT: EventKind = EventKind::setting("fleet.ai_settings.model_store_adopt");
+const RECORD_SIGNER_ADD: EventKind = EventKind::setting("fleet.models.record_signer_add");
+const RECORD_SIGNER_REMOVE: EventKind = EventKind::setting("fleet.models.record_signer_remove");
 
 /// Room for the multipart framing and the text fields around the file.
 const FORM_OVERHEAD_BYTES: u64 = 1024 * 1024;
@@ -73,6 +78,50 @@ pub fn routes(models: FleetModels) -> Routes {
         .route(simi_http::handler!(revoke), admin(REVOKE))
         .route(simi_http::handler!(archive), admin(ARCHIVE))
         .route(simi_http::handler!(delete), admin(DELETE))
+        .route(
+            simi_http::handler!(crate::download::download),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only; downloads are logged"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(crate::settings::ai_settings),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(crate::settings::put_thresholds),
+            admin(THRESHOLDS),
+        )
+        .route(
+            simi_http::handler!(crate::settings::move_store),
+            admin(MODEL_STORE),
+        )
+        .route(
+            simi_http::handler!(crate::settings::adopt_store),
+            admin(MODEL_STORE_ADOPT),
+        )
+        .route(
+            simi_http::handler!(crate::trust::list_record_signers),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .route(
+            simi_http::handler!(crate::trust::add_record_signer),
+            admin(RECORD_SIGNER_ADD),
+        )
+        .route(
+            simi_http::handler!(crate::trust::remove_record_signer),
+            admin(RECORD_SIGNER_REMOVE),
+        )
         .with_state(models)
 }
 
