@@ -5,6 +5,10 @@
 # crates/simi-wire/vectors/ come from this commit too.
 drone_repo = "kiduki77/dx-sky_drone"
 drone_commit = "6a8b4d12738cd17328269b9124f825f02404edc2"
+# The PX4 release the px4-companion bench compiles (dx-sky_drone Dockerfile.px4 PX4_VERSION), the same
+# release as images.px4. The Dockerfile's own default, v1.15.4, tears its timer queue under CI load
+# and the simulated GPS, magnetometer and barometer stop for good (#142).
+drone_px4_version = "v1.18.0"
 
 # dx-sky_gcs commit the GCS-side vector copies and the fixture dumps come from.
 old_gcs_commit = "5bd79025bcedf13f6cf532cebe77bb729cc9e802"
