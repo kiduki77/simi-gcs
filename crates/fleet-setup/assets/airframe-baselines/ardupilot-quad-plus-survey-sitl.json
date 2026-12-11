@@ -1,0 +1,40 @@
+{
+ "baseline_id": "ardupilot-quad-plus-survey-sitl",
+ "title": "ArduPilot 쿼드+ 측량 (SITL 예시)",
+ "firmware": "ardupilot",
+ "series": [
+  "4.5"
+ ],
+ "provenance": "sitl_example",
+ "match": {
+  "parameters": [
+   [
+    "FRAME_CLASS",
+    1
+   ],
+   [
+    "FRAME_TYPE",
+    0
+   ]
+  ]
+ },
+ "answers": {
+  "mission_type": "mapping",
+  "propeller_size": "medium",
+  "payload_class": "light",
+  "rc_protocol": "other",
+  "autonomous_without_rc": "yes",
+  "speed_priority": "stability",
+  "gcs_link": "telemetry_radio",
+  "indoor_operation": "never"
+ },
+ "parameters": {
+  "WPNAV_SPEED": 800,
+  "WPNAV_SPEED_UP": 250,
+  "LAND_SPEED": 50,
+  "RTL_ALT": 3000,
+  "FS_GCS_ENABLE": 1,
+  "FENCE_ACTION": 1
+ },
+ "notes": "ArduCopter 4.5.7 쿼드+ SITL에서 잰 값으로 만든 예시다. 실비행으로 검증하지 않았다."
+}

@@ -205,6 +205,11 @@ pub fn assemble(
         Arc::new(SystemClock),
         ops.manager.subscribe_frames(),
     );
+    let setup = fleet_setup::Setup::new(
+        param_writes.clone(),
+        Arc::new(fleet::RegistryDesigns(registry.clone())),
+        Arc::new(SystemClock),
+    );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
@@ -286,6 +291,7 @@ pub fn assemble(
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
         .nest(FLEET_API, calibrations.routes())
+        .nest(FLEET_API, setup.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,

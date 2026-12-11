@@ -1,14 +1,19 @@
 //! `POST /api/fleet/v1/rtk-profiles/{id}/test`: the caster test joins an RTK profile from
 //! `fleet-config` with the NTRIP client in `fleet-setup`, which do not depend on each other. And
 //! `POST /api/fleet/v1/vehicles/{sysid}/connection-wizard/preview`, the wizard in `fleet-setup`.
+//! And the linked design that the setup wizard's compare and proposal routes read from the
+//! registry.
 
 use axum::Json;
 use axum::extract::{Path, State};
+use design_api::{ParamBaseline, VehicleDesignRef};
 use fleet_config::{ProfileError, Profiles, RtkProfileId};
+use fleet_registry::{Registry, RegistryError};
 use fleet_setup::connection_wizard::{self, WizardAnswers, WizardPreview};
 use fleet_setup::ntrip::{self, Caster, Limits, NtripTest};
+use fleet_setup::{DesignUnavailable, LinkedDesigns};
 use ops_api::Sysid;
-use simi_http::{AssistantClass, Audit, Auth, EventKind, Role, RouteSpec, Routes};
+use simi_http::{AssistantClass, Audit, Auth, BoxFuture, EventKind, Role, RouteSpec, Routes};
 
 pub fn routes(profiles: &Profiles) -> Routes {
     Routes::new()
@@ -63,6 +68,28 @@ async fn test_rtk_profile(
         password: password.as_ref().map(simi_secrets::Secret::expose),
     };
     Ok(Json(ntrip::test(&caster, &Limits::DEFAULT).await))
+}
+
+/// The registry's design link. An unregistered vehicle has no design.
+pub struct RegistryDesigns(pub Registry);
+
+impl LinkedDesigns for RegistryDesigns {
+    fn linked(
+        &self,
+        sysid: Sysid,
+    ) -> BoxFuture<'_, Result<Option<(VehicleDesignRef, ParamBaseline)>, DesignUnavailable>> {
+        Box::pin(async move {
+            match self.0.design_of(sysid).await {
+                Ok(linked) => Ok(linked
+                    .map(|(file, _)| (file.reference().clone(), file.design().params.clone()))),
+                Err(RegistryError::VehicleNotRegistered) => Ok(None),
+                Err(error) => {
+                    tracing::warn!(%error, sysid = sysid.get(), "linked design not read");
+                    Err(DesignUnavailable)
+                }
+            }
+        })
+    }
 }
 
 #[cfg(test)]

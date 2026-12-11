@@ -115,3 +115,39 @@ Studio가 기체 사양 버전마다 만들고 GCS가 들여와 실기체에 연
 - `PUT /api/fleet/v1/vehicles/{sysid}/design`(`{ "content_hash": "<64 hex>" | null }`)이 등록된 기체에 들여온 설계를 연결하거나 푼다. 감사 기록은 `fleet.registry.design`이다. 등록되지 않은 기체는 404 `vehicle_not_registered`, 없는 설계는 404 `design_not_found`, digest 모양이 틀리면 422 `invalid_content_hash`다.
 - 기체 목록의 `design`이 `VehicleDesignRef { id, revision, content_hash }`다. `GET /api/fleet/v1/vehicles/{sysid}/design`은 연결한 설계의 이름, 기체 분류, 이륙 질량, 탑재 자리를 준다. 장착 위치 고르기는 이 탑재 자리를 쓴다. 설계가 없으면 `design`이 `null`이고 고를 자리가 없다.
 - 그 밖의 오류는 422 `design_version_unsupported { version, supported }`, 422 `design_invalid { problem, at? }`다. `problem`은 위 검사 순서의 이름이고 `at`은 어긋난 곳(부품 `id@revision`, 자리 id, 값 이름, 로터 번호)이다.
+
+# 파라미터 제안 형식 (`simi-param-proposal`, 판 1)
+
+한 기체 설계와 한 펌웨어에 맞춘 파라미터 값 제안이다. 정의와 검사 함수는 `design-api`의 `ParamProposal`, `ProposalItem`, `read_proposal`이다. Studio가 쓰고 GCS가 읽는다(Studio S0-17). 형식을 바꾸려면 이 crate를 고치는 simi-gcs PR이 먼저다.
+
+## 그릇과 최상위
+
+```json
+{
+  "format": "simi-param-proposal",
+  "version": 1,
+  "design": { "id": "...", "revision": 3, "content_hash": "<64 hex>" },
+  "firmware": "ardupilot",
+  "items": [{ "name": "WPNAV_SPEED", "value": 800.0, "reason": "...", "source": "..." }]
+}
+```
+
+- 파일 하나가 JSON 객체 하나다. UTF-8이고 256 KiB(`MAX_PROPOSAL_BYTES`)까지다.
+- 엄격한 JSON만 받는다(`simi-wire`의 `strict_text`). 한 객체 안 같은 키 두 번은 거절한다.
+- `format`은 언제나 `simi-param-proposal`이고 `version`은 정수 1이다.
+- `design`은 제안을 만든 설계의 `VehicleDesignRef`다. GCS는 기체에 연결한 설계와 id, 리비전, digest가 모두 같을 때만 쓴다.
+- `firmware`는 `px4` 또는 `ardupilot`이다. 기체 목록의 펌웨어와 같아야 쓴다.
+- 모든 객체에서 모르는 필드를 거절한다.
+
+## 항목
+
+- `items`는 1~256개(`MAX_PROPOSAL_ITEMS`)다. GCS 파라미터 묶음 쓰기 한 번의 최대 줄 수와 같다.
+- `name`은 MAVLink 파라미터 id다. `A-Z`, `0-9`, `_`로 1~16자이고 한 파일에 한 번만 나온다.
+- `value`는 유한한 실수다. 정수 파라미터도 `1.0`처럼 쓴다.
+- `reason`은 그 값을 고른 까닭으로 1~500자, `source`는 값을 낸 곳으로 1~100자다. GCS는 둘을 화면에 그대로 보인다.
+
+## GCS 미리보기와 적용
+
+- `POST /api/fleet/v1/vehicles/{sysid}/param-proposal/preview`가 제안 줄마다 현재 FC 값, 상태(`same`, `differs`, `missing_on_vehicle`), 안전 파라미터 여부, 고를 수 있는지를 보인다. 안전 파라미터와 기체에 없는 파라미터는 고를 수 없고 `blocked_by`가 까닭을 적는다.
+- `POST .../param-proposal/apply`는 관리자만 부른다. 고른 줄만 G5-16 파라미터 쓰기 경로로 쓴다. 미리보기의 `plan_digest`가 같아야 하고, 줄마다 보내기 바로 전에 시동 차단(`ParamWrite`)을 지난다.
+- 오류는 422 `proposal_invalid { problem }`, 409 `proposal_design_mismatch`, 409 `proposal_firmware_mismatch`, 422 `proposal_row_not_selectable`, 422 `proposal_row_unknown`이다. 연결한 설계를 읽지 못하면 503 `design_unavailable`이다.

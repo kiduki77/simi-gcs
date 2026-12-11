@@ -28,6 +28,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `telemetry/readiness.json` | `backend.telemetry.vehicle_alerts.AlertEvaluator._on_telemetry`, `mavlink_telemetry_decoder._sensor_health_of`, `vehicle_setup_wizard.SAFETY_PARAMETER_RULES` | 경보 발생 583건, 센서 상태 164건, 페일세이프 파라미터 표 4건 | G2-19 |
 | `terrain/elevations.json`와 `terrain/*.tif` | `backend.missions.terrain.terrain_dataset.sample_terrain_points_each_sync`, `flown_track_terrain._grid_shape` | 합성 GeoTIFF 3장(GLO-30 배치 COG, LZW 줄, int16 타일)에서 읽은 점 600건, 모든 표고점 3127건, 격자 모양 100건 | G4-05 |
 | `fleet/fleet_readiness.json` | `backend.api.vehicle_readiness.ReadinessProbe.fleet_readiness`, `backend.fleet.vehicle_teams.VehicleTeamService.list_teams` | 플릿 준비 상태와 팀 구성원 83건 | G5-06 |
+| `fleet/setup_wizard/preview.json` | `VehicleSetupWizardService.preview`, `VehicleSetupWizardService.baselines` | 설정 마법사 미리보기와 기준 설정 차이 19건 | G5-18 |
 
 ## 돌리기
 
