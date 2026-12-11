@@ -895,6 +895,8 @@ async fn retention_respects_unretrieved() {
     .await;
     w.event(now - 3000 * DAY_MS, Some(4)).await;
     w.message(now - 3000 * DAY_MS, 4).await;
+    w.event(now, None).await;
+    w.message(now, 4).await;
     w.audit(now - 3000 * DAY_MS).await;
 
     let fleet = Arc::new(NoVehicles(watch::channel(Arc::new(BTreeMap::new())).0));
@@ -990,18 +992,21 @@ async fn events_inside_a_held_sortie_are_kept() {
     let kept_message = w.message(inside, 3).await;
     w.message(disarmed + HOUR_MS, 3).await;
     w.message(inside, 4).await;
+    let newest_event = w.event(now, None).await;
+    let newest_message = w.message(now, 3).await;
     w.backup_at(now - HOUR_MS).await;
 
     let run = w.until_ended(&w.run_now().await).await;
     assert_eq!(run["outcome"], "done", "{run}");
     assert_eq!(
         w.ids("SELECT id FROM gcs_events ORDER BY id").await,
-        [kept_event],
-        "only sysid 3's event inside its own window stays"
+        [kept_event, newest_event],
+        "only sysid 3's event inside its own window and the table's newest row stay"
     );
     assert_eq!(
         w.ids("SELECT id FROM message_log ORDER BY id").await,
-        [kept_message]
+        [kept_message, newest_message],
+        "only sysid 3's message inside its own window and the table's newest row stay"
     );
     assert_eq!(class(&run, "flight_events")["rows"], 6, "{run}");
 }
@@ -1046,4 +1051,42 @@ async fn retention_deletes_only_rows_the_backup_holds() {
     );
     assert_eq!(class(&run, "flight_events")["rows"], 22, "{run}");
     assert_eq!(class(&run, "audit_events")["rows"], 11, "{run}");
+}
+
+/// T20. When every flight row is past the cutoff and inside the backup, the newest row of
+/// `gcs_events` and of `message_log` still stays, so SQLite cannot hand a deleted id to the next
+/// row below the backup's watermark.
+#[tokio::test]
+async fn the_newest_row_of_each_flight_table_stays() {
+    let w = World::new().await;
+    let now = w.now();
+    for _ in 0..3 {
+        w.event(now - 400 * DAY_MS, Some(3)).await;
+        w.message(now - 400 * DAY_MS, 3).await;
+    }
+    let newest_event = w.event(now - 400 * DAY_MS, None).await;
+    let newest_message = w.message(now - 400 * DAY_MS, 3).await;
+    w.backup_at(now - HOUR_MS).await;
+
+    let run = w.until_ended(&w.run_now().await).await;
+    assert_eq!(run["outcome"], "done", "{run}");
+    assert_eq!(
+        w.ids("SELECT id FROM gcs_events ORDER BY id").await,
+        [newest_event],
+        "every event but the newest went"
+    );
+    assert_eq!(
+        w.ids("SELECT id FROM message_log ORDER BY id").await,
+        [newest_message],
+        "every message but the newest went"
+    );
+    assert_eq!(class(&run, "flight_events")["rows"], 6, "{run}");
+    assert!(
+        w.event(now, None).await > newest_event,
+        "the next event's id is above the backup's watermark"
+    );
+    assert!(
+        w.message(now, 3).await > newest_message,
+        "the next message's id is above the backup's watermark"
+    );
 }
