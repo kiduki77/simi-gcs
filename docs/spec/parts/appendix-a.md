@@ -219,6 +219,7 @@
     - 면제 범위 밖 페일세이프(EKF, GPS, 진동, 충돌, ADS-B, 바람, 비행 시간)와 조종기 스위치(`FLTMODE*`, `RCx_OPTION`).
     - 같은 커밋에서 기능만 다르게 구운 빌드(같은 판, 같은 git 해시). 업로드 때 목록에 없던 이름(예 OA를 넣은 빌드의 `OA_TYPE`)이 생겨도 대조는 그 이름을 읽지 않는다.
     - `RCMAP_THROTTLE`을 바꾸고 재부팅하지 않은 기체. 파라미터 값과 실제 스로틀 채널이 다르다. 업로드 뒤에 바꾸면 `differs`로 막힌다.
+    - PX4 `CBRK_FLIGHTTERM`(실패 감지기의 Terminate를 경고로 바꾸는 차단기, 기본 121212), 실패 감지기 `FD_*`(자세 한계, 고도 잃음, 외부 ATS의 비행 종료), `COM_ACT_FAIL_ACT` 4(모터 고장 감지의 Terminate). 셋 다 비정상 상태(뒤집힘, 고장, 외부 신호)에서 시작한다. `CBRK_FLIGHTTERM`의 열쇠를 거부하면 모든 기본 기체가 거부되고 종료가 켜진다(G4-22 결정 20).
   - Rust: `crates/ops-mission/src/safety/verify.rs`의 `verify_safety`, `crates/ops-vehicle/src/command/issue.rs`의 `needs_verify`. 시험: `crates/ops-mission/tests/safety_verify.rs`, `safety_premises.rs`의 `every_premise_change_refuses`, `verify_refuses_other_build`, `crates/ops-vehicle/tests/mission_safety.rs`.
   - PR: G4-22
 
