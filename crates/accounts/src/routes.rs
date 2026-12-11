@@ -152,7 +152,7 @@ impl Accounts {
                 },
             )
             .route(simi_http::handler!(create_first_admin), public_write);
-        crate::users::routes(session).with_state(self.clone())
+        crate::preferences::routes(crate::users::routes(session)).with_state(self.clone())
     }
 
     fn logged_in(&self, status: StatusCode, token: &Token, user: SessionUser) -> Response {

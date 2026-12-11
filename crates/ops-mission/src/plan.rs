@@ -243,6 +243,8 @@ pub struct CorridorIntent {
     pub capture: SurveyCapture,
     /// The planner's passes. `null` until planned; a path planned for other geometry is stale.
     pub path: Option<CorridorPath>,
+    /// What the corridor was planned to achieve. `null` for a hand-made or replanned corridor.
+    pub basis: Option<SurveyBasis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -446,6 +448,13 @@ impl MissionIntent {
         match self {
             Self::Survey(survey) => survey.capture,
             Self::Corridor(corridor) => corridor.capture,
+        }
+    }
+
+    pub fn basis(&self) -> Option<&SurveyBasis> {
+        match self {
+            Self::Survey(survey) => survey.basis.as_ref(),
+            Self::Corridor(corridor) => corridor.basis.as_ref(),
         }
     }
 }
