@@ -7,6 +7,8 @@
 
 pub mod auto;
 pub mod cache;
+pub mod check;
+pub mod delete;
 mod events;
 pub mod index;
 pub mod listing;
@@ -38,7 +40,9 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0003_event_origin",
         "0004_sortie_index",
         "0005_retrieval_jobs",
-        "0006_auto_release"
+        "0006_auto_release",
+        "0007_retrieval_job_ids",
+        "0008_sortie_deletions"
     ]
 );
 
@@ -103,6 +107,85 @@ pub fn release_routes(retrievals: Retrievals) -> Routes {
             },
         )
         .with_state(retrievals)
+}
+
+/// `DELETE /sorties/{device_id}/{sortie_id}`, `POST /sorties/delete` and
+/// `GET /sorties/deletion-candidates`, to nest under `/api/ops/v1`. Admins only: a deletion is
+/// irreversible, and the candidates feed one.
+pub fn deletion_routes(deletions: delete::Deletions) -> Routes {
+    let write = RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::NotAudited("audited in the delete transaction, with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(simi_http::handler!(delete::delete_sortie), write)
+        .route(simi_http::handler!(delete::delete_sorties), write)
+        .route(simi_http::handler!(delete::deletion_candidates), read)
+        .with_state(deletions)
+}
+
+/// The archive check and orphan removal routes, to nest under `/api/ops/v1`. Operators read the
+/// results; admins start, cancel and remove.
+pub fn archive_check_routes(checks: check::ArchiveChecks) -> Routes {
+    let admin = |audit| RouteSpec {
+        auth: Auth::Session(Role::Admin),
+        audit,
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(
+            simi_http::handler!(check::start_check),
+            admin(Audit::Audited(AuditKind::setting("records.archive_check"))),
+        )
+        .route(
+            simi_http::handler!(check::latest_check),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .route(
+            simi_http::handler!(check::cancel_check),
+            admin(Audit::Audited(AuditKind::setting(
+                "records.archive_check_cancel",
+            ))),
+        )
+        .route(
+            simi_http::handler!(check::remove_orphans),
+            admin(Audit::NotAudited(
+                "audited before removal with the paths, and after with the outcomes",
+            )),
+        )
+        .with_state(checks)
+}
+
+/// `POST /archive/cache/rebuild` and `GET /archive/cache`, to nest under `/api/ops/v1`.
+pub fn cache_routes(filler: cache::FillerHandle) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(cache::rebuild_cache),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::Audited(AuditKind::setting("records.cache_rebuild")),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(cache::cache_fill),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(filler)
 }
 
 /// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
@@ -223,6 +306,28 @@ pub enum RecordsError {
     CompanionYieldFailed {
         reason: YieldFailure,
     },
+    /// A deletion or orphan removal reason that is empty, too long, or holds a control character.
+    InvalidReason,
+    NoSortiesChosen,
+    TooManySorties {
+        max: usize,
+    },
+    SortieDeletionInProgress,
+    /// The vehicle original was released, or may have been: the GCS copy is the only copy.
+    LastCopyUnconfirmed {
+        release_state: release::SortieReleaseState,
+    },
+    /// A delete named a generation the archive no longer holds.
+    DeleteGenerationChanged {
+        held: u64,
+    },
+    ArchiveCheckRunning {
+        depth: check::CheckDepth,
+    },
+    ArchiveCheckNotRunning,
+    TooManyPaths {
+        max: usize,
+    },
 }
 
 impl DomainError for RecordsError {
@@ -258,6 +363,15 @@ impl DomainError for RecordsError {
             RecordsError::ReleaseNotApplied { .. } => "release_not_applied",
             RecordsError::CompanionYieldUnsupported => "companion_yield_unsupported",
             RecordsError::CompanionYieldFailed { .. } => "companion_yield_failed",
+            RecordsError::InvalidReason => "invalid_reason",
+            RecordsError::NoSortiesChosen => "no_sorties_chosen",
+            RecordsError::TooManySorties { .. } => "too_many_sorties",
+            RecordsError::SortieDeletionInProgress => "sortie_deletion_in_progress",
+            RecordsError::LastCopyUnconfirmed { .. } => "last_copy_unconfirmed",
+            RecordsError::DeleteGenerationChanged { .. } => "sortie_changed",
+            RecordsError::ArchiveCheckRunning { .. } => "archive_check_running",
+            RecordsError::ArchiveCheckNotRunning => "archive_check_not_running",
+            RecordsError::TooManyPaths { .. } => "too_many_paths",
         }
     }
 
@@ -270,7 +384,11 @@ impl DomainError for RecordsError {
             | RecordsError::SortieNotHeld => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
-            | RecordsError::InvalidQuery => StatusCode::BAD_REQUEST,
+            | RecordsError::InvalidQuery
+            | RecordsError::InvalidReason
+            | RecordsError::NoSortiesChosen
+            | RecordsError::TooManySorties { .. }
+            | RecordsError::TooManyPaths { .. } => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
@@ -283,7 +401,12 @@ impl DomainError for RecordsError {
             | RecordsError::ReleaseRefusedNewerGeneration { .. }
             | RecordsError::SortieLogPending
             | RecordsError::SortieChanged
-            | RecordsError::SortieReleasedElsewhere { .. } => StatusCode::CONFLICT,
+            | RecordsError::SortieReleasedElsewhere { .. }
+            | RecordsError::SortieDeletionInProgress
+            | RecordsError::LastCopyUnconfirmed { .. }
+            | RecordsError::DeleteGenerationChanged { .. }
+            | RecordsError::ArchiveCheckRunning { .. }
+            | RecordsError::ArchiveCheckNotRunning => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
@@ -327,6 +450,19 @@ impl DomainError for RecordsError {
             RecordsError::CompanionYieldFailed { reason } => {
                 serde_json::json!({ "reason": reason.as_str() })
             }
+            RecordsError::InvalidReason => {
+                serde_json::json!({ "min_chars": delete::REASON_MIN_CHARS, "max_chars": delete::REASON_MAX_CHARS })
+            }
+            RecordsError::TooManySorties { max } | RecordsError::TooManyPaths { max } => {
+                serde_json::json!({ "max": max })
+            }
+            RecordsError::LastCopyUnconfirmed { release_state } => {
+                serde_json::json!({ "release_state": release_state })
+            }
+            RecordsError::DeleteGenerationChanged { held } => {
+                serde_json::json!({ "held_generation": held })
+            }
+            RecordsError::ArchiveCheckRunning { depth } => serde_json::json!({ "depth": depth }),
             _ => return simi_http::Params::new(),
         };
         match params {

@@ -17,8 +17,8 @@ use ops_api::{
     IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
     VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
-use ops_records::RecordOrigin;
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
+use ops_records::check::{ArchiveCheckRequest, ArchiveChecks, CheckDepth, CheckParts, CheckState};
 use ops_records::index::{
     self, Archive, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
     SortieIndexRow, SortieKey,
@@ -31,6 +31,7 @@ use ops_records::retrieval::{
     ChunkError, ChunkRequest, CompanionFilesPort, RetrievalBook, RetrievalParts, RetrievalReason,
     RetrievalState, Retrievals,
 };
+use ops_records::{RecordOrigin, Recorder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -407,6 +408,7 @@ async fn gcs_on(dir: TempDir, store: Store, vehicle: Vehicle) -> Gcs {
         on_indexed: Arc::new(move || {
             counted.send_modify(|count| *count += 1);
         }),
+        on_deleted: Arc::new(|| {}),
         chunk_bytes: CHUNK,
     })
     .await
@@ -2093,4 +2095,614 @@ async fn a_manual_start_repairs_an_archive_marked_bad() {
         Some(TRACK)
     );
     gcs.assert_index_matches_disk().await;
+}
+
+#[tokio::test]
+async fn a_job_after_a_prune_at_open_never_takes_a_pruned_id() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path()).await;
+    let old = now_ms() - 100 * DAY_MS;
+    let seeded = store
+        .write(Durability::Normal, move |tx| {
+            (0..3)
+                .map(|_| {
+                    let row = JobRow {
+                        updated_at_ms: old,
+                        ..JobRow::new("landing", "verified", None)
+                    };
+                    insert_row(tx, &row)
+                })
+                .collect::<Result<Vec<i64>, _>>()
+        })
+        .await
+        .unwrap();
+
+    let gcs = gcs_on(dir, store, Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+    let (status, page) = gcs.call("GET", "/retrievals", None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["jobs"], json!([]), "open prunes every seeded row");
+
+    let (status, job) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    let id = job["id"].as_i64().unwrap();
+    let top = seeded.iter().copied().max().unwrap();
+    assert!(
+        id > top,
+        "the new job's id {id} is above every id the seeds took {seeded:?}"
+    );
+    let audit = gcs.audit_params().await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0].0, "records.retrieval_start");
+    assert_eq!(audit[0].1["job_id"], job["id"]);
+}
+
+/// `ops_records` as it stood before `0007`.
+const THROUGH_0006: simi_store::MigrationSet = {
+    const MIGRATIONS: &[simi_store::Migration] = &[
+        simi_store::Migration::new(
+            "0001_gcs_events",
+            include_str!("../migrations/0001_gcs_events.sql"),
+        ),
+        simi_store::Migration::new(
+            "0002_message_log",
+            include_str!("../migrations/0002_message_log.sql"),
+        ),
+        simi_store::Migration::new(
+            "0003_event_origin",
+            include_str!("../migrations/0003_event_origin.sql"),
+        ),
+        simi_store::Migration::new(
+            "0004_sortie_index",
+            include_str!("../migrations/0004_sortie_index.sql"),
+        ),
+        simi_store::Migration::new(
+            "0005_retrieval_jobs",
+            include_str!("../migrations/0005_retrieval_jobs.sql"),
+        ),
+        simi_store::Migration::new(
+            "0006_auto_release",
+            include_str!("../migrations/0006_auto_release.sql"),
+        ),
+    ];
+    simi_store::MigrationSet::new("ops_records", MIGRATIONS)
+};
+
+/// `ops_records` through `0007`, so the migration test sees `0007` alone after later ones exist.
+const THROUGH_0007: simi_store::MigrationSet = simi_store::migrations!(
+    "ops_records",
+    [
+        "0001_gcs_events",
+        "0002_message_log",
+        "0003_event_origin",
+        "0004_sortie_index",
+        "0005_retrieval_jobs",
+        "0006_auto_release",
+        "0007_retrieval_job_ids"
+    ]
+);
+
+type Row = BTreeMap<String, simi_store::rusqlite::types::Value>;
+
+/// A store migrated through `0006`, holding jobs 3 (a `verified` landing), 7 (a `failed` manual)
+/// and 9 (a `cancelled` landing), each with its own value in every column.
+async fn store_at_0006(dir: &Path) -> Store {
+    let store = Store::open(&dir.join("gcs.db")).unwrap();
+    store
+        .migrate(&[simi_http::MIGRATIONS, THROUGH_0006])
+        .await
+        .unwrap();
+    store
+        .write(Durability::Normal, |tx| {
+            tx.execute_batch(
+                "INSERT INTO retrieval_jobs (id, device_id, sortie_id, sysid, generation, origin,
+                     armed_at_ms, disarmed_at_ms, end_reason, holding, files_json, total_bytes,
+                     received_bytes, state, reason, created_at_ms, updated_at_ms, trigger)
+                 VALUES
+                     (3, 'dx-0123456789ABCDEF', '3-20261101T000000Z', 3, 1, 'real', 101, 102,
+                         'disarm', 'some', '[{\"path\":\"a\"}]', 30, 30, 'verified', NULL,
+                         103, 104, 'landing'),
+                     (7, 'dx-0123456789ABCDEF', '3-20261102T000000Z', 7, 2, 'sim', NULL, 202,
+                         'disarm_unseen', 'all', '[]', 70, 12, 'failed', 'companion_failed',
+                         203, 204, 'manual'),
+                     (9, 'dx-FEDCBA9876543210', '9-20261103T000000Z', 9, 3, 'real', 301, NULL,
+                         'unknown', 'all', '[{\"path\":\"c\"}]', 90, 0, 'cancelled', NULL,
+                         303, 304, 'landing');",
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    store
+}
+
+async fn every_job(store: &Store) -> Vec<Row> {
+    store
+        .read(|conn| {
+            let mut statement = conn.prepare("SELECT * FROM retrieval_jobs ORDER BY id")?;
+            let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
+            let rows = statement
+                .query_map([], |row| {
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| Ok((name.clone(), row.get(i)?)))
+                        .collect::<Result<Row, _>>()
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, StoreError>(rows)
+        })
+        .await
+        .unwrap()
+}
+
+/// Inserts a running manual job of a new sortie with SQL and returns the id SQLite gave it.
+async fn insert_new_job(store: &Store, sortie: &'static str) -> i64 {
+    store
+        .write(Durability::Normal, move |tx| {
+            let id = tx.query_row(
+                "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                     end_reason, holding, files_json, total_bytes, state, created_at_ms,
+                     updated_at_ms)
+                 VALUES ('dx-0123456789ABCDEF', ?1, 3, 1, 'real', 'disarm', 'all', '[]', 0,
+                     'running', 1, 1)
+                 RETURNING id",
+                [sortie],
+                |row| row.get(0),
+            )?;
+            Ok::<_, StoreError>(id)
+        })
+        .await
+        .unwrap()
+}
+
+async fn delete_job(store: &Store, id: i64) {
+    store
+        .write(Durability::Normal, move |tx| {
+            tx.execute("DELETE FROM retrieval_jobs WHERE id = ?1", [id])?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn migration_0007_keeps_every_job_under_its_id() {
+    let dir = TempDir::new().unwrap();
+    let store = store_at_0006(dir.path()).await;
+    let before = every_job(&store).await;
+    assert_eq!(before.len(), 3);
+
+    let applied = store
+        .migrate(&[simi_http::MIGRATIONS, THROUGH_0007])
+        .await
+        .unwrap();
+    assert_eq!(
+        applied,
+        [simi_store::Applied {
+            domain: "ops_records",
+            name: "0007_retrieval_job_ids",
+        }]
+    );
+    assert_eq!(
+        every_job(&store).await,
+        before,
+        "every row and every column stays under its id"
+    );
+
+    let indexes = store
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'
+                     AND tbl_name = 'retrieval_jobs' AND sql IS NOT NULL ORDER BY name",
+            )?;
+            let names = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok::<_, StoreError>(names)
+        })
+        .await
+        .unwrap();
+    assert_eq!(indexes, ["retrieval_jobs_by_sysid", "retrieval_jobs_open"]);
+
+    let second_open = store
+        .write(Durability::Normal, |tx| {
+            tx.execute(
+                "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                     end_reason, holding, files_json, total_bytes, state, created_at_ms,
+                     updated_at_ms)
+                 VALUES ('dx-0123456789ABCDEF', '3-20261102T000000Z', 7, 3, 'real', 'disarm',
+                     'all', '[]', 0, 'running', 1, 1)",
+                [],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await;
+    assert!(
+        second_open.is_err(),
+        "retrieval_jobs_open refuses a second open job for the failed row's sortie"
+    );
+
+    let bad_sysid = store
+        .write(Durability::Normal, |tx| {
+            tx.execute(
+                "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                     end_reason, holding, files_json, total_bytes, state, created_at_ms,
+                     updated_at_ms)
+                 VALUES ('dx-0123456789ABCDEF', '3-20261104T000000Z', 0, 1, 'real', 'disarm',
+                     'all', '[]', 0, 'verified', 1, 1)",
+                [],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await;
+    assert!(bad_sysid.is_err(), "the sysid CHECK stays");
+
+    let id = insert_new_job(&store, "3-20261105T000000Z").await;
+    let trigger = store
+        .read(move |conn| {
+            conn.query_row(
+                "SELECT trigger FROM retrieval_jobs WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(trigger, "manual", "a row written without trigger is manual");
+}
+
+#[tokio::test]
+async fn after_migration_0007_a_deleted_top_id_is_never_given_again() {
+    let dir = TempDir::new().unwrap();
+    let store = store_at_0006(dir.path()).await;
+    store
+        .migrate(&[simi_http::MIGRATIONS, ops_records::MIGRATIONS])
+        .await
+        .unwrap();
+
+    delete_job(&store, 9).await;
+    let first = insert_new_job(&store, "3-20261105T000000Z").await;
+    assert!(first > 9, "id {first} is above the deleted top id 9");
+    delete_job(&store, first).await;
+    let second = insert_new_job(&store, "3-20261106T000000Z").await;
+    assert!(
+        second > first,
+        "id {second} is above the deleted top id {first}"
+    );
+}
+
+/// A full or quick check of the whole archive over this GCS, run to its end.
+async fn run_check(
+    gcs: &Gcs,
+    depth: CheckDepth,
+    startup: bool,
+) -> ops_records::check::ArchiveCheck {
+    let recorder = Recorder::spawn(gcs.store.clone());
+    let checks = ArchiveChecks::new(CheckParts {
+        retrievals: gcs.retrievals.clone(),
+        guard: ArmedGuard::new(gcs.fleet.clone(), Arc::new(SystemClock)),
+        registered: Arc::new(Vec::new),
+        recorder: recorder.clone(),
+        hash_guard_every: ops_records::check::HASH_GUARD_EVERY,
+        defer_recheck: Duration::from_millis(50),
+    });
+    if startup {
+        checks.spawn_startup();
+    } else {
+        let admin = Actor::User {
+            id: 7,
+            username: "admin".to_owned(),
+            role: Role::Admin,
+        };
+        checks
+            .start(
+                &admin,
+                ArchiveCheckRequest {
+                    depth: Some(depth),
+                    keys: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for _ in 0..500 {
+        if let Some(check) = checks.latest()
+            && !matches!(check.state, CheckState::Running | CheckState::Deferred)
+        {
+            recorder.flush().await;
+            return check;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the check never ended");
+}
+
+async fn archive_events(store: &Store) -> i64 {
+    store
+        .read(|conn| {
+            Ok::<_, StoreError>(conn.query_row(
+                "SELECT COUNT(*) FROM gcs_events WHERE kind = 'archive_problems_found'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+fn orphan_paths(check: &ops_records::check::ArchiveCheck) -> Vec<String> {
+    check
+        .orphans
+        .iter()
+        .map(|orphan| orphan.path.clone())
+        .collect()
+}
+
+/// Waits for job `id` to end verified in the book, which the task publishes after its
+/// post-commit cleanup.
+async fn until_published_verified(gcs: &Gcs, id: i64) {
+    let mut book = gcs.retrievals.subscribe();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        book.wait_for(|book| {
+            book.get(&id)
+                .is_some_and(|job| job.state == RetrievalState::Verified)
+        }),
+    )
+    .await
+    .expect("the task ends")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn retrieving_again_repairs_a_damaged_sortie() {
+    let gcs = gcs(Vehicle::with(&[
+        ("logs/fc.bin", LOG),
+        ("channels/position.jsonl", TRACK),
+    ]))
+    .await;
+    let (_, first) = gcs.start(None).await;
+    gcs.until_state(&first["id"], "verified").await;
+    std::fs::write(
+        gcs.generation_dir(1).join("channels/position.jsonl"),
+        b"{\"lat\":9}\n",
+    )
+    .unwrap();
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute("UPDATE sorties SET archive_state = 'hash_mismatch'", [])?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    gcs.companion.fetched.lock().unwrap().clear();
+
+    let (status, repair) = gcs.start(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    gcs.until_state(&repair["id"], "verified").await;
+    assert!(
+        gcs.companion.offsets("logs/fc.bin").is_empty(),
+        "a held file that verifies is not fetched again"
+    );
+    assert_eq!(gcs.companion.offsets("channels/position.jsonl")[0], 0);
+    assert_eq!(gcs.held().await.unwrap().row.archive, ArchiveState::Ok);
+    gcs.assert_index_matches_disk().await;
+}
+
+#[tokio::test]
+async fn a_restart_removes_empty_sortie_directories() {
+    for marker in [false, true] {
+        let vehicle = Vehicle::with(&[("logs/fc.bin", LOG)]);
+        let gcs = gcs(vehicle.clone()).await;
+        let root = gcs.archive.root().to_owned();
+        let empty_sortie = root.join(DEVICE).join(SECOND_SORTIE);
+        let empty_device = root.join("dx-FEDCBA9876543210");
+        std::fs::create_dir_all(&empty_sortie).unwrap();
+        std::fs::create_dir_all(&empty_device).unwrap();
+        if marker {
+            std::fs::write(root.join(".restored"), b"").unwrap();
+        }
+        let Gcs { store, dir, .. } = gcs;
+
+        let gcs = gcs_on(dir, store, vehicle).await;
+        assert!(
+            !empty_sortie.exists(),
+            "marker {marker}: the empty sortie directory goes"
+        );
+        assert!(
+            !empty_device.exists(),
+            "marker {marker}: the empty device directory goes"
+        );
+        let check = run_check(&gcs, CheckDepth::Quick, true).await;
+        assert!(
+            check.orphans.is_empty(),
+            "marker {marker}: {:?}",
+            check.orphans
+        );
+        assert_eq!(
+            archive_events(&gcs.store).await,
+            0,
+            "marker {marker}: no event"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_clock_stepped_back_never_prunes_a_new_finished_job() {
+    let vehicle = Vehicle::with(&[("logs/fc.bin", LOG)]);
+    let gcs = gcs(vehicle.clone()).await;
+    let ahead = now_ms() + 365 * DAY_MS;
+    gcs.store
+        .write(Durability::Normal, move |tx| {
+            for i in 0..1000 {
+                insert_row(
+                    tx,
+                    &JobRow {
+                        sortie: format!("4-{i:05}"),
+                        updated_at_ms: ahead,
+                        ..JobRow::new("landing", "verified", None)
+                    },
+                )?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let id = gcs
+        .insert_job(JobRow {
+            files: vehicle.listed.clone(),
+            ..JobRow::new("landing", "interrupted", Some("gcs_restarted"))
+        })
+        .await;
+    let (auto, _signals) = gcs.watch_landings();
+    gcs.until_book(id, "the landing job verifies", |book| {
+        book.get(&id)
+            .is_some_and(|job| job.state == RetrievalState::Verified)
+    })
+    .await;
+    auto.stop().await;
+    assert!(
+        gcs.stored_ids().await.contains(&id),
+        "the newest job by id stays under the cap"
+    );
+    let Gcs { store, dir, .. } = gcs;
+
+    let gcs = gcs_on(dir, store, vehicle).await;
+    assert!(
+        gcs.stored_ids().await.contains(&id),
+        "and after the prune at open"
+    );
+    assert_eq!(gcs.job(&json!(id)).await["state"], "verified");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_sortie_counts_as_person_owned() {
+    let vehicle = Vehicle::with(&[("channels/position.jsonl", TRACK)]);
+    let gcs = gcs(vehicle.clone()).await;
+    let id = gcs
+        .insert_job(JobRow {
+            files: vehicle.listed.clone(),
+            ..JobRow::new("landing", "interrupted", Some("gcs_restarted"))
+        })
+        .await;
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute(
+                "INSERT INTO sortie_deletions (device_id, sortie_id, generation, sysid, origin,
+                     file_count, bytes, reason, deleted_by, deleted_at_ms)
+                 VALUES (?1, ?2, 1, 3, 'real', 1, 10, '시험 비행', 'user:7', 0)",
+                params![DEVICE, SORTIE],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let _gate = gcs.companion.pace();
+    let (held, release) = gcs.vehicles.hold();
+    let (auto, _signals) = gcs.watch_landings();
+    tokio::task::spawn_blocking(move || held.recv())
+        .await
+        .unwrap()
+        .expect("the watcher's start reached the sortie's slot");
+    release.send(()).unwrap();
+
+    let (status, started) = gcs.start(None).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "the watcher left the sortie, so a person's start takes the slot: {started}"
+    );
+    assert_eq!(started["id"], id, "the person resumes the open job");
+    assert_eq!(gcs.stored(id).await.trigger, "manual");
+    auto.stop().await;
+}
+
+#[tokio::test]
+async fn a_commit_removes_only_the_generation_it_replaced() {
+    for marker in [false, true] {
+        let gcs = gcs(Vehicle::with(&[("logs/fc.bin", LOG)])).await;
+        let (_, first) = gcs.start(None).await;
+        gcs.until_state(&first["id"], "verified").await;
+        let g2 = gcs.generation_dir(2);
+        std::fs::create_dir_all(&g2).unwrap();
+        std::fs::write(g2.join("logs.bin"), b"restored").unwrap();
+        if marker {
+            std::fs::write(gcs.archive.root().join(".restored"), b"").unwrap();
+        }
+        gcs.companion.vehicle.lock().unwrap().generation = 3;
+
+        let (status, job) = gcs.start(None).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "marker {marker}: {job}");
+        let id = job["id"].as_i64().unwrap();
+        until_published_verified(&gcs, id).await;
+        assert!(
+            !gcs.generation_dir(1).exists(),
+            "marker {marker}: g1 was replaced"
+        );
+        assert!(g2.join("logs.bin").is_file(), "marker {marker}: g2 stays");
+        let check = run_check(&gcs, CheckDepth::Full, false).await;
+        assert!(
+            orphan_paths(&check).contains(&format!("{DEVICE}/{SORTIE}/g2")),
+            "marker {marker}: {:?}",
+            check.orphans
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_commit_removes_the_superseded_generation_only_without_the_marker() {
+    for marker in [false, true] {
+        let vehicle = Vehicle::with(&[("logs/fc.bin", LOG)]);
+        let gcs = gcs(vehicle.clone()).await;
+        let files = vehicle.listed.clone();
+        let old = gcs
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                         end_reason, holding, files_json, total_bytes, state, reason, trigger,
+                         created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, 3, 2, 'real', 'disarm', 'all', ?3, ?4, 'failed',
+                         'archive_write_failed', 'manual', 0, 0)",
+                    params![
+                        DEVICE,
+                        SORTIE,
+                        serde_json::to_string(&files).unwrap(),
+                        LOG.len() as i64
+                    ],
+                )?;
+                Ok::<_, StoreError>(tx.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let g2 = gcs.generation_dir(2);
+        std::fs::create_dir_all(g2.join("logs")).unwrap();
+        std::fs::write(g2.join("logs/fc.bin"), LOG).unwrap();
+        if marker {
+            std::fs::write(gcs.archive.root().join(".restored"), b"").unwrap();
+        }
+        gcs.companion.vehicle.lock().unwrap().generation = 3;
+
+        let (status, job) = gcs.start(None).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "marker {marker}: {job}");
+        let id = job["id"].as_i64().unwrap();
+        assert_ne!(id, old);
+        until_published_verified(&gcs, id).await;
+        assert_eq!(gcs.stored(old).await.state, "superseded");
+        if marker {
+            assert!(g2.join("logs/fc.bin").is_file(), "with the marker g2 stays");
+            let check = run_check(&gcs, CheckDepth::Full, false).await;
+            assert!(
+                orphan_paths(&check).contains(&format!("{DEVICE}/{SORTIE}/g2")),
+                "{:?}",
+                check.orphans
+            );
+        } else {
+            assert!(
+                !g2.exists(),
+                "without the marker the superseded job's generation goes"
+            );
+        }
+    }
 }

@@ -21,7 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask graph
 
   plan-coverage:
@@ -39,7 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # openapi-typescript runs from web/node_modules.
       - uses: pnpm/action-setup@v6
         with:

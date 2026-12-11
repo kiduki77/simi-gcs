@@ -35,7 +35,8 @@ use ops_records::release::{
     CompanionReleasePort, ReleaseAnswer, ReleaseCallError, SortieReleaseVehicleReason,
 };
 use ops_records::retrieval::{
-    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, RetrievalTrigger, Retrievals,
+    ChunkError, ChunkRequest, CompanionFilesPort, RetrievalBook, RetrievalParts, RetrievalState,
+    RetrievalTrigger, Retrievals,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -851,6 +852,7 @@ impl Setup {
             files: Arc::new(companion.clone()),
             releases: Arc::new(companion.clone()),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK,
         })
         .await
@@ -2997,4 +2999,289 @@ async fn stopping_the_watcher_mid_start_frees_the_slot() {
         "the row the stopped start left resumes later"
     );
     gcs.until_job_state(open, "verified").await;
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Wall-clock milliseconds, the clock prune ranks and ages rows by.
+fn wall_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+fn shows(book: &RetrievalBook, id: i64, sortie: &str, state: RetrievalState) -> bool {
+    book.get(&id)
+        .is_some_and(|job| job.sortie_id == sortie && job.state == state)
+}
+
+impl Gcs {
+    /// The book, as the app stream reads it, once `done` holds for it.
+    async fn until_book(&self, what: &str, done: impl Fn(&RetrievalBook) -> bool) -> RetrievalBook {
+        let book = self.retrievals.subscribe();
+        until(what, async || {
+            let seen = book.borrow();
+            done(&seen).then(|| seen.clone())
+        })
+        .await
+    }
+
+    async fn set_updated_at(&self, id: i64, updated_at_ms: i64) {
+        self.store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "UPDATE retrieval_jobs SET updated_at_ms = ?2 WHERE id = ?1",
+                    params![id, updated_at_ms],
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The id `GET /retrievals` lists for the sortie's running job.
+    async fn until_listed_running(&self, sortie: &str) -> i64 {
+        until(
+            &format!("a running job of {sortie} is listed"),
+            async || {
+                self.listed_jobs()
+                    .await
+                    .into_iter()
+                    .find(|job| job["sortie_id"] == sortie && job["state"] == "running")
+                    .map(|job| job["id"].as_i64().unwrap())
+            },
+        )
+        .await
+    }
+
+    /// A landing that lists one new sortie. Its landing job is held running, and its id is the
+    /// one `GET /retrievals` lists.
+    async fn held_landing_job_of(&self, sortie: &str) -> (i64, Arc<Semaphore>) {
+        let chunks = self.companion.pace();
+        self.arm().await;
+        self.shelf(|shelf| shelf.put(offer(sortie, 1, OfferState::Complete, events(sortie))));
+        let landed = self.land().await;
+        self.listing_at(landed, 5).await;
+        (self.until_listed_running(sortie).await, chunks)
+    }
+
+    /// The book shows the held job running, then verified once its chunks flow.
+    async fn book_shows_it_through(&self, id: i64, sortie: &str, chunks: Arc<Semaphore>) {
+        self.until_book(
+            &format!("the book shows job {id} running on {sortie}"),
+            |book| shows(book, id, sortie, RetrievalState::Running),
+        )
+        .await;
+        chunks.add_permits(1 << 20);
+        self.until_book(
+            &format!("the book shows job {id} verified on {sortie}"),
+            |book| shows(book, id, sortie, RetrievalState::Verified),
+        )
+        .await;
+    }
+}
+
+/// The verifier's probe of #127 (G6-03). A landing job N verifies and the book shows it. N is
+/// backdated, and the cancel of a failed manual job M prunes it. A person then starts S3, which
+/// lists no judgment files, so the watcher never took it. The new job's chunks wait.
+struct PrunedUnderTheBook {
+    gcs: Gcs,
+    cancelled: i64,
+    pruned: i64,
+    new: i64,
+}
+
+async fn a_landing_job_pruned_under_the_book() -> PrunedUnderTheBook {
+    let setup = setup().await;
+    let cancelled = setup
+        .seed_job(
+            S1,
+            1,
+            &events("s1"),
+            "manual",
+            "failed",
+            Some("companion_failed"),
+        )
+        .await;
+    let gcs = setup.open(Shelf::old()).await;
+    gcs.watch_ground().await;
+    gcs.arm().await;
+    gcs.shelf(|shelf| {
+        shelf.put(offer(S2, 1, OfferState::Complete, events("s2")));
+        shelf.put(offer(S3, 1, OfferState::Complete, capture("s3")));
+    });
+    let landed = gcs.land().await;
+    gcs.listing_at(landed, 5).await;
+    let book = gcs
+        .until_book("the book shows the landing job of S2 verified", |book| {
+            book.values()
+                .any(|job| job.sortie_id == S2 && job.state == RetrievalState::Verified)
+        })
+        .await;
+    let pruned = book
+        .values()
+        .find(|job| job.sortie_id == S2)
+        .map(|job| job.id)
+        .unwrap();
+    gcs.set_updated_at(pruned, wall_ms() - 100 * DAY_MS).await;
+
+    let (status, body) = gcs.cancel(cancelled).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        gcs.listed_jobs()
+            .await
+            .iter()
+            .all(|job| job["id"] != pruned),
+        "the cancel's prune deletes N"
+    );
+
+    gcs.companion.pace();
+    let (status, body) = gcs.manual_start(S3, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let new = body["id"].as_i64().unwrap();
+    PrunedUnderTheBook {
+        gcs,
+        cancelled,
+        pruned,
+        new,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_pruned_while_the_book_shows_it_never_hides_a_new_job() {
+    let PrunedUnderTheBook {
+        gcs, pruned, new, ..
+    } = a_landing_job_pruned_under_the_book().await;
+
+    assert!(
+        new > pruned,
+        "the new job's id {new} is above the pruned job's {pruned}"
+    );
+    let book = gcs
+        .until_book("the book holds the new job running on S3", |book| {
+            shows(book, new, S3, RetrievalState::Running)
+        })
+        .await;
+    assert!(
+        shows(&book, pruned, S2, RetrievalState::Verified),
+        "N's entry still shows verified on S2: {:?}",
+        book.get(&pruned)
+    );
+    let listed = gcs.listed_jobs().await;
+    let job = listed
+        .iter()
+        .find(|job| job["id"] == new)
+        .unwrap_or_else(|| panic!("job {new} listed in {listed:?}"));
+    assert_eq!(job["sortie_id"], S3);
+    assert_eq!(
+        job["state"], "running",
+        "GET /retrievals and the book agree on the new job"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_stepped_back_never_gives_a_landing_job_id_twice() {
+    let setup = setup().await;
+    let ahead = wall_ms() + 365 * DAY_MS;
+    setup
+        .store
+        .write(Durability::Normal, move |tx| {
+            for i in 0..1000_i64 {
+                tx.execute(
+                    "INSERT INTO retrieval_jobs (device_id, sortie_id, sysid, generation, origin,
+                         end_reason, holding, files_json, total_bytes, state, trigger,
+                         created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, 3, 1, 'real', 'disarm', 'some', '[]', 0, 'verified',
+                         'landing', ?3, ?3)",
+                    params![
+                        DEVICE,
+                        format!("4-20261108T00{:02}{:02}Z", i / 60, i % 60),
+                        ahead
+                    ],
+                )?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    let gcs = setup.open(Shelf::old()).await;
+    gcs.watch_ground().await;
+
+    let (first, chunks) = gcs.held_landing_job_of(S1).await;
+    gcs.book_shows_it_through(first, S1, chunks).await;
+    let (second, chunks) = gcs.held_landing_job_of(S2).await;
+    assert_ne!(first, second, "two landing jobs never share an id");
+    assert!(second > first, "ids rise: {first} then {second}");
+    gcs.book_shows_it_through(second, S2, chunks).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_pruned_job_id_never_cancels_another_job() {
+    let PrunedUnderTheBook {
+        gcs,
+        cancelled,
+        pruned,
+        new,
+    } = a_landing_job_pruned_under_the_book().await;
+
+    let (status, body) = gcs.cancel(pruned).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "unknown_retrieval");
+
+    let listed = gcs.listed_jobs().await;
+    let job = listed
+        .iter()
+        .find(|job| job["id"] == new)
+        .unwrap_or_else(|| panic!("job {new} listed in {listed:?}"));
+    assert_eq!(job["state"], "running", "the new job is not cancelled");
+    gcs.until_book("the book still shows the new job running", |book| {
+        shows(book, new, S3, RetrievalState::Running)
+    })
+    .await;
+    let cancels: Vec<Value> = gcs
+        .audit_kinds()
+        .await
+        .into_iter()
+        .filter(|(kind, _)| kind == "records.retrieval_cancel")
+        .map(|(_, params)| params)
+        .collect();
+    assert_eq!(cancels.len(), 1, "only M's cancel is audited: {cancels:?}");
+    assert_eq!(cancels[0]["job_id"], cancelled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_sortie_is_never_retrieved_by_the_landing_watcher() {
+    let gcs = gcs(Shelf::old()).await;
+    gcs.watch_ground().await;
+    gcs.arm().await;
+    let mut s1 = events("s1");
+    s1.extend(capture("s1"));
+    gcs.shelf(|shelf| shelf.put(offer(S1, 1, OfferState::Complete, s1)));
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute(
+                "INSERT INTO sortie_deletions (device_id, sortie_id, generation, sysid, origin,
+                     file_count, bytes, reason, deleted_by, deleted_at_ms)
+                 VALUES (?1, ?2, 1, 3, 'real', 2, 10, '시험 비행', 'user:7', 0)",
+                params![DEVICE, S1],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+
+    let landed = gcs.land().await;
+    gcs.run_out(landed).await;
+    let jobs = gcs.jobs().await;
+    assert!(
+        jobs.is_empty(),
+        "the landing sortie was deleted by a person, so no landing job is written: {:?}",
+        jobs.iter()
+            .map(|job| (&job.sortie, &job.state))
+            .collect::<Vec<_>>()
+    );
 }

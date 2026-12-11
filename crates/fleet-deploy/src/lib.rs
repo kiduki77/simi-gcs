@@ -32,6 +32,18 @@ pub use transfer::{
 pub const MIGRATIONS: simi_store::MigrationSet =
     simi_store::migrations!("fleet_deploy", ["0001_deploy"]);
 
+/// Jobs not yet finished whose artifacts include one with this sha256, read without an
+/// [`Engine`].
+pub async fn open_jobs_with_artifact(
+    store: &simi_store::Store,
+    sha256: &str,
+) -> Result<Vec<(JobId, RolloutId, ops_api::Sysid)>, simi_store::StoreError> {
+    let sha256 = sha256.to_owned();
+    store
+        .read(move |conn| store::open_jobs_with_artifact(conn, &sha256))
+        .await
+}
+
 impl Transfer {
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())

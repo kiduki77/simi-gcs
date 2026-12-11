@@ -1,19 +1,8 @@
 name: sitl-e2e
 
 on:
+  # Every pull request triggers; the changes job decides whether the scenarios run, so a skip shows as a skipped check.
   pull_request:
-    paths:
-      - "parity/sitl/**"
-      - "parity/observer/**"
-      - "parity/e2e/**"
-      - "parity/pins.toml"
-      - "parity/requirements.txt"
-      - "crates/simi-identity/**"
-      - ".github/workflows/sitl-e2e.yml"
-      - "crates/ops-*/**"
-      - "crates/fleet-*/**"
-      - "crates/records-*/**"
-      - "apps/**"
   schedule:
     - cron: "0 18 * * *" # 03:00 KST
   workflow_dispatch:
@@ -26,9 +15,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ubuntu:
+  changes:
     runs-on: ubuntu-latest
-    # A drone_commit move compiles PX4 from source once, about half an hour; later runs hit the cache.
+    outputs:
+      run: ${{ steps.affected.outputs.run }}
+    steps:
+      # The pull_request checkout is the merge of the PR into its base, so HEAD^1 is the base and the diff is the PR's own change.
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - id: affected
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          decision=$(git diff --no-renames --name-only HEAD^1 HEAD | python3 parity/e2e/affected.py)
+          echo "$decision" | tee -a "$GITHUB_OUTPUT"
+          echo "$decision" | sed -n 's/^reason=/sitl-e2e: /p' >> "$GITHUB_STEP_SUMMARY"
+
+  ubuntu:
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
+    runs-on: ubuntu-latest
+    # A drone_commit or drone_px4_version move compiles PX4 from source once, about half an hour; later runs hit the cache.
     timeout-minutes: 90
     env:
       SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,companion-container
@@ -51,6 +60,7 @@ jobs:
           print(f"repo={pins['drone_repo']}")
           print(f"commit={pins['drone_commit']}")
           print(f"tag={pins['drone_commit'][:12]}")
+          print(f"px4={pins['drone_px4_version']}")
           EOF
       # actions/checkout would fail after its retries with a bare "repository not found". This names the pin too.
       # The drone source is a private mirror (the upstream company repo has no CI access).
@@ -82,7 +92,10 @@ jobs:
           print("\n".join(tomllib.load(open("parity/pins.toml", "rb"))["images"].values()))
           EOF
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # g1_handshake runs simi-identity's handshake example. Building it here keeps compile time out of the scenario.
       - run: cargo build --locked -p simi-identity --examples
       # The harness and compose build on this builder too, so their builds hit the layers restored here.
@@ -101,6 +114,7 @@ jobs:
         with:
           context: dx-sky_drone
           file: dx-sky_drone/Dockerfile.px4
+          build-args: PX4_VERSION=${{ steps.drone.outputs.px4 }}
           tags: dx-sky-px4:${{ steps.drone.outputs.tag }}
           load: true
           cache-from: type=gha,scope=dx-sky-px4

@@ -12,3 +12,16 @@ host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
 [compose_file]
 repo_env = "SIMI_DRONE_REPO"
 path = "docker-compose-sitl.yml"
+
+# An open stdin, as in px4.toml (#143). The entrypoint cannot pass -d instead, because daemon-mode
+# PX4 does not stop on SIGTERM.
+[compose_file.services.px4]
+stdin_open = true
+
+# PX4 v1.18 (parity/pins.toml drone_px4_version) takes the SIH origin in degrees. The pinned
+# entrypoint writes SIH_LOC_LAT0/LON0 as 1e-7 integers, which v1.18 reads as 52 N, 132 W.
+# px4-rc.sihsim sets the origin from PX4_HOME_* after the airframe file, so these win.
+[compose_file.services.px4.environment]
+PX4_HOME_LAT = "34.611195370122324"
+PX4_HOME_LON = "127.2059363287375"
+PX4_HOME_ALT = "10"

@@ -340,26 +340,24 @@ fn survey_items(
     items
 }
 
-/// The survey basis travels with the mission only when the lane flies exactly one survey, flown
-/// as planned: its path is current, it photographs at the basis's trigger distance, and every
-/// gimbal pitch from the one it starts with on matches the basis's pitch.
+/// The survey basis travels with the mission only when the lane flies exactly one survey, area or
+/// corridor, flown as planned: its path is current, it photographs at the basis's trigger
+/// distance, and every gimbal pitch from the one it starts with on matches the basis's pitch.
 fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
     let mut surveys = order
         .iter()
         .enumerate()
         .filter_map(|(at, (_, step))| match &step.item {
-            MissionItem::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => Some((at, survey)),
+            MissionItem::Intent { intent } => Some((at, intent)),
             _ => None,
         });
     let (survey_at, survey) = surveys.next()?;
     if surveys.next().is_some() {
         return None;
     }
-    let basis = survey.basis.as_ref()?;
+    let basis = survey.basis()?;
     survey.current_path()?;
-    let PhotoTrigger::Distance { m } = survey.capture.photo else {
+    let PhotoTrigger::Distance { m } = survey.capture().photo else {
         return None;
     };
     if (m - basis.trigger_distance_m).abs() > TRIGGER_TOLERANCE_M {

@@ -15,8 +15,6 @@ use fleet_agent::discovery::Discovery;
 use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
-use ops_records::cache::{CACHE_FILE, Filler, SortieCache};
-use ops_records::index::{ARCHIVE_DIR, Archive};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
@@ -164,26 +162,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     )
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
-    // Derived data only, outside the backup: deleting it rebuilds it from the archive.
-    let sortie_cache = SortieCache::open(&var.join(CACHE_FILE), &[]).await?;
-    let roster = registry.subscribe();
-    let filler = Filler {
-        cache: sortie_cache.clone(),
-        index: store.clone(),
-        archive: Archive::new(var.join(ARCHIVE_DIR)),
-        guard: ops.guard.clone(),
-        registered: Arc::new(move || roster.borrow().keys().copied().collect()),
-        steps: Vec::new(),
-    }
-    .spawn();
-    let models = FleetModels::open(
-        store.clone(),
-        fleet_models::Config {
-            artifacts: var.join("model-artifacts"),
-            max_upload_bytes: config.model_upload_max_bytes,
-        },
-    )
-    .await?;
+    let (sortie_cache, filler) =
+        assembly::records::sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -199,6 +179,20 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: var.join("model-artifacts"),
+            max_upload_bytes: config.model_upload_max_bytes,
+        },
+        assembly::models::ports(
+            registry.clone(),
+            agent.clone(),
+            accounts.clone(),
+            store.clone(),
+        ),
+    )
+    .await?;
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
@@ -316,6 +310,9 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             world_packages: &world_packages,
             retrievals: &retrievals,
             landing: &landing,
+            deletions: &records_tasks.deletions,
+            archive_checks: &records_tasks.checks,
+            sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
         },
@@ -587,19 +584,12 @@ async fn print_openapi() -> Result<(), Error> {
         },
     );
     let catalog = Catalog::new(store.clone());
-    let models = FleetModels::open(
-        store.clone(),
-        fleet_models::Config {
-            artifacts: dir.path().join("model-artifacts"),
-            max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
-        },
-    )
-    .await?;
     store
         .migrate(&[
             assistant::MIGRATIONS,
             fleet_config::MIGRATIONS,
             fleet_deploy::MIGRATIONS,
+            fleet_models::MIGRATIONS,
             fleet_registry::MIGRATIONS,
             ops_link::MIGRATIONS,
             ops_mission::MIGRATIONS,
@@ -608,6 +598,16 @@ async fn print_openapi() -> Result<(), Error> {
             assembly::platform::first_run::MIGRATIONS,
         ])
         .await?;
+    // The sweep at open reads the models table, so it opens after the migrations.
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: dir.path().join("model-artifacts"),
+            max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+        },
+        assembly::models::unavailable_ports(),
+    )
+    .await?;
     let registry = Registry::open(store.clone()).await?;
     let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json"))?;
     let profiles = Profiles::open(store.clone(), secrets.clone()).await?;
@@ -694,6 +694,11 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
+    let retrievals =
+        assembly::records::retrievals(&store, dir.path(), &registry, &agent, &ops, Arc::new(|| {}))
+            .await?;
+    let (sortie_cache, filler) =
+        assembly::records::sortie_cache(&store, dir.path(), &registry, &ops).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -724,16 +729,11 @@ async fn print_openapi() -> Result<(), Error> {
             first_run: &first_run,
             terrain: &terrain,
             world_packages: &world_packages,
-            retrievals: &assembly::records::retrievals(
-                &store,
-                dir.path(),
-                &registry,
-                &agent,
-                &ops,
-                Arc::new(|| {}),
-            )
-            .await?,
+            retrievals: &retrievals,
             landing: &watch::channel(ops_records::auto::LandingBook::new()).1,
+            deletions: &assembly::records::deletions(&retrievals),
+            archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
+            sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
         },
@@ -741,6 +741,8 @@ async fn print_openapi() -> Result<(), Error> {
         AllowedHosts::new(&[]),
     );
     drop(router);
+    filler.stop().await;
+    sortie_cache.close().await?;
     basemap.close().await?;
     store.close().await?;
     println!("{}", openapi.to_pretty_json()?);
