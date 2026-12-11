@@ -8,7 +8,7 @@
   - nextest는 시험 바이너리를 하나씩 돌리지 않고 모든 시험을 한꺼번에 나눠 돈다. doctest는 돌리지 않아서 `--doc` 단계를 따로 둔다.
   - `.config/nextest.toml`의 `ci` 프로필은 실패한 시험을 한 번 다시 돈다. 다시 돌려 통과한 시험은 `flaky tests` 단계가 작업 요약과 경고 주석에 이름을 적는다. 두 번 다 실패하면 작업이 실패한다. 이름이 찍힌 시험은 이슈로 남긴다.
   - 첫 실패에서 멈추지 않는다(`fail-fast = false`). 한 번 돌려서 실패한 시험을 모두 본다.
-  - 디버그 정보는 줄 표만 남긴다(`CARGO_PROFILE_DEV_DEBUG=line-tables-only`). 패닉의 파일과 줄은 그대로 나오고 링크 시간과 캐시 크기가 준다. Windows는 `rust-lld`로 링크한다.
+  - 디버그 정보는 줄 표만 남긴다(`CARGO_PROFILE_DEV_DEBUG=line-tables-only`). 패닉의 파일과 줄은 그대로 나오고 캐시가 10%쯤 작아진다.
   - `ops-mission`의 시험 빌드만 최적화한다(`Cargo.toml`의 `[profile.test.package.ops-mission]`). 지형 시험이 최적화 없이는 workspace 시험 CPU 시간의 3분의 1을 쓴다.
 - `Swatinem/rust-cache`는 `main`에서 돈 작업만 저장한다(`save-if`). PR이 저장한 캐시는 그 PR만 쓰면서 10 GB 저장소에서 `main`의 캐시와 SITL 이미지 층 캐시를 밀어낸다.
 - `parity.yml`은 Ubuntu에서 `pytest parity -m "not needs_old_repo"`를 돈다. 옛 저장소가 있어야 하는 시험에는 `needs_old_repo` 표식을 붙인다. CI에는 옛 저장소가 없어서 뺀다.
