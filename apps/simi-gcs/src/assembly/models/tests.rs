@@ -1410,13 +1410,16 @@ fn assert_length_delimited(
     );
 }
 
-/// A body that ended short of its length with an incomplete-message error.
+/// A body that ended short of its `Content-Length` because the server closed the connection:
+/// hyper's length decoder reports that as an `UnexpectedEof` io error. A reset is not a close.
 fn assert_cut(case: &str, received: u64, end: &Result<(), hyper::Error>, size: u64) {
     match end {
         Ok(()) => panic!("{case}: the body ended cleanly after {received} of {size} bytes"),
         Err(error) => assert!(
-            error.is_incomplete_message(),
-            "{case}: an incomplete-message error, got {error:?}"
+            std::error::Error::source(error)
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{case}: the connection closed short of Content-Length, got {error:?}"
         ),
     }
     assert!(
