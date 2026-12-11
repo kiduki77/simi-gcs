@@ -1575,18 +1575,24 @@ name = "ops-records"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
  "fs4",
+ "http-body",
+ "http-body-util",
  "ops-api",
+ "record-api",
  "serde",
  "serde_json",
  "sha2",
  "simi-http",
+ "simi-identity",
  "simi-store",
  "tempfile",
  "tokio",
  "tower",
  "tracing",
  "utoipa",
+ "zip",
 ]
 
 [[package]]
@@ -1830,6 +1836,7 @@ dependencies = [
  "sha2",
  "simi-identity",
  "tempfile",
+ "zip",
 ]
 
 [[package]]

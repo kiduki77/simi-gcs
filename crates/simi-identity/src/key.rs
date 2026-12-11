@@ -131,12 +131,35 @@ impl GcsIdentity {
         request.sign(&self.key)
     }
 
+    /// Signs a record file's payload under `domain`: Ed25519 over the domain's prefix and then
+    /// `payload`, so a signature made for one record kind never verifies as another.
+    pub fn sign_record(&self, domain: RecordDomain, payload: &[u8]) -> [u8; 64] {
+        let _ = (domain, payload);
+        todo!("G6-11: Ed25519 over domain.prefix() ‖ payload")
+    }
+
     pub(crate) fn sign(&self, message: &[u8]) -> Signature {
         self.key.sign(message)
     }
 
     pub(crate) fn signing_key(&self) -> &SigningKey {
         &self.key
+    }
+}
+
+/// The record kinds the GCS key signs. Each is one domain prefix, closed so no caller can sign
+/// under a prefix it makes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordDomain {
+    /// `simi-sortie-archive` v1: the signature covers `manifest.json`.
+    SortieArchiveV1,
+}
+
+impl RecordDomain {
+    pub fn prefix(self) -> &'static [u8] {
+        match self {
+            RecordDomain::SortieArchiveV1 => b"simi-sortie-archive-v1\0",
+        }
     }
 }
 

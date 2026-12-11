@@ -17,6 +17,8 @@ sha2 = "0.11"
 ed25519-dalek = "3"
 simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
+# The line fleet-models uses. Tests build hostile archives by hand.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints]
 workspace = true

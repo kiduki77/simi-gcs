@@ -5,6 +5,7 @@
 //! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
 //! a sender fell behind or its queue was full, becomes an event of its own.
 
+pub mod archive_io;
 pub mod auto;
 pub mod cache;
 pub mod check;
@@ -128,6 +129,26 @@ pub fn deletion_routes(deletions: delete::Deletions) -> Routes {
         .route(simi_http::handler!(delete::delete_sorties), write)
         .route(simi_http::handler!(delete::deletion_candidates), read)
         .with_state(deletions)
+}
+
+/// `POST /sorties/export` and `POST /sorties/import`, to nest under `/api/ops/v1`. Operators may;
+/// accepting a foreign signer on import is for admins.
+pub fn archive_routes(archives: archive_io::SortieArchives) -> Routes {
+    let transfer = |audit| RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited(audit),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(
+            simi_http::handler!(archive_io::export_sorties),
+            transfer("audited when the stream starts and ends, with the sysids"),
+        )
+        .route(
+            simi_http::handler!(archive_io::import_sorties),
+            transfer("audited in each sortie's commit transaction, with the sysid"),
+        )
+        .with_state(archives)
 }
 
 /// The archive check and orphan removal routes, to nest under `/api/ops/v1`. Operators read the
