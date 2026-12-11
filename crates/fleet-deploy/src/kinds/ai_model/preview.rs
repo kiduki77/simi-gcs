@@ -17,7 +17,7 @@ use simi_http::{
     Params, Role, RouteSpec, Routes,
 };
 use simi_store::{Durability, Store, StoreError};
-use simi_wire::ai::{AiCapability, ApprovalState, CapabilityReport};
+use simi_wire::ai::{AiBlock, AiCapability, ApprovalState, CapabilityReport};
 use utoipa::{IntoParams, ToSchema};
 
 use super::release::{DeriveError, DerivedRelease, TMP_DIR, derive_release};
@@ -317,6 +317,11 @@ enum RolloutError {
     ModelPackageInvalid {
         problem: String,
     },
+    /// The registry will not hand out the package's bytes at all: `model_revoked` or
+    /// `model_archived`.
+    ModelRefused {
+        code: &'static str,
+    },
     NoTargets,
     InvalidTargets,
     InvalidPolicy {
@@ -345,6 +350,7 @@ impl DomainError for RolloutError {
             Self::UnknownModel => "unknown_model",
             Self::ModelNotDeployable { .. } => "model_not_deployable",
             Self::ModelPackageInvalid { .. } => "model_package_invalid",
+            Self::ModelRefused { code } => code,
             Self::NoTargets => "no_targets",
             Self::InvalidTargets => "invalid_targets",
             Self::InvalidPolicy { .. } => "invalid_rollout_policy",
@@ -370,7 +376,9 @@ impl DomainError for RolloutError {
             | Self::InvalidPolicy { .. }
             | Self::UnknownDraftKind
             | Self::InvalidDraft => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::PlanStale { .. } | Self::VehicleBusy { .. } => StatusCode::CONFLICT,
+            Self::ModelRefused { .. } | Self::PlanStale { .. } | Self::VehicleBusy { .. } => {
+                StatusCode::CONFLICT
+            }
             Self::DraftTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::FactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::ReleaseUnavailable | Self::Storage => StatusCode::INTERNAL_SERVER_ERROR,
@@ -504,7 +512,15 @@ impl AiRollouts {
             .models
             .package(model_sha256.to_owned())
             .await
-            .map_err(|_| RolloutError::FactsUnavailable)?
+            .map_err(|error| match error {
+                ModelGateError::UnknownModel => RolloutError::UnknownModel,
+                ModelGateError::SignerTrustUnavailable | ModelGateError::Storage => {
+                    RolloutError::FactsUnavailable
+                }
+                refused => RolloutError::ModelRefused {
+                    code: refused.refusal().unwrap_or("model_refused"),
+                },
+            })?
             .ok_or(RolloutError::UnknownModel)?;
         if package.format != DEPLOYABLE_FORMAT {
             return Err(RolloutError::ModelNotDeployable {
@@ -594,7 +610,7 @@ impl AiRollouts {
                 if report.supports(AiCapability::AiDeploy) != Some(true) {
                     return excluded(Why::AgentTooOld);
                 }
-                if !report.ai.as_ref().is_some_and(|ai| ai.understood()) {
+                if !report.ai.as_ref().is_some_and(AiBlock::understood) {
                     return excluded(Why::CapabilityUnknown);
                 }
                 Some((report.as_ref(), compatibility))

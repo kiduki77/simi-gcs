@@ -113,7 +113,7 @@ fn sha256_of_file(path: &Path) -> io::Result<String> {
 /// Puts `temp` at `target`, or keeps the file already there when it holds the same bytes. A
 /// hard link never replaces an existing file, as a rename on Windows would, and it never
 /// touches a file a download holds open.
-fn place(temp: Temp, target: &Path, sha256: &str) -> Result<(), DeriveError> {
+fn place(temp: &Temp, target: &Path, sha256: &str) -> Result<(), DeriveError> {
     match fs::hard_link(&temp.0, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -184,10 +184,10 @@ pub fn derive_release(
     let home = releases.join(model_sha256);
     fs::create_dir_all(&home)?;
     let blob_path = home.join(MODEL_FILE);
-    place(blob, &blob_path, &blob_sha256)?;
+    place(&blob, &blob_path, &blob_sha256)?;
     let (bundle_temp, _, release_size) = stage(&tmp, &mut bytes.as_slice())?;
     let release_path = home.join(format!("{release_digest}.dxrelease"));
-    place(bundle_temp, &release_path, &release_sha256)?;
+    place(&bundle_temp, &release_path, &release_sha256)?;
     Ok(DerivedRelease {
         workload,
         release_digest,

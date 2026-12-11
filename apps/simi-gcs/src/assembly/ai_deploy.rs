@@ -120,8 +120,17 @@ impl AiDeployAgent for CompanionAgents {
 /// The model registry's deploy gate.
 struct RegistryGate {
     models: FleetModels,
-    /// `var/model-artifacts/blobs`, where the registry keeps each file under its sha256.
-    blobs: PathBuf,
+}
+
+fn gate_error(error: GateError) -> ModelGateError {
+    match error {
+        GateError::UnknownModel => ModelGateError::UnknownModel,
+        GateError::ModelRevoked { .. } => ModelGateError::ModelRevoked,
+        GateError::ModelArchived => ModelGateError::ModelArchived,
+        GateError::ApprovalRequired => ModelGateError::ApprovalRequired,
+        GateError::SignerTrustUnavailable => ModelGateError::SignerTrustUnavailable,
+        GateError::Storage => ModelGateError::Storage,
+    }
 }
 
 impl ModelGate for RegistryGate {
@@ -139,14 +148,7 @@ impl ModelGate for RegistryGate {
                 .gate(&model_sha256, target)
                 .await
                 .map(|model| model.approval_state)
-                .map_err(|error| match error {
-                    GateError::UnknownModel => ModelGateError::UnknownModel,
-                    GateError::ModelRevoked { .. } => ModelGateError::ModelRevoked,
-                    GateError::ModelArchived => ModelGateError::ModelArchived,
-                    GateError::ApprovalRequired => ModelGateError::ApprovalRequired,
-                    GateError::SignerTrustUnavailable => ModelGateError::SignerTrustUnavailable,
-                    GateError::Storage => ModelGateError::Storage,
-                })
+                .map_err(gate_error)
         })
     }
 
@@ -159,10 +161,20 @@ impl ModelGate for RegistryGate {
                 tracing::error!(?error, "model registry unreadable");
                 ModelGateError::Storage
             })?;
-            Ok(model.map(|model| ModelPackage {
+            let Some(model) = model else {
+                return Ok(None);
+            };
+            // The gate is the only way to a model's bytes. A sim target lets a model that still
+            // waits for approval through, so the preview can show each vehicle's own verdict.
+            let deployable = self
+                .models
+                .gate(&model_sha256, Target::Sim)
+                .await
+                .map_err(gate_error)?;
+            Ok(Some(ModelPackage {
                 format: model.format.as_str().to_owned(),
-                path: self.blobs.join(&model.sha256),
-                size: model.size,
+                path: deployable.path,
+                size: deployable.size,
             }))
         })
     }
@@ -176,7 +188,7 @@ struct RegistryRolloutFacts {
     models: FleetModels,
 }
 
-fn compatibility(verdict: CompatibilityVerdict) -> Compatibility {
+fn compatibility(verdict: &CompatibilityVerdict) -> Compatibility {
     match verdict {
         CompatibilityVerdict::Active { .. } => Compatibility::Active,
         CompatibilityVerdict::Installed { .. }
@@ -231,7 +243,7 @@ impl RolloutFacts for RegistryRolloutFacts {
                             compatibility: model
                                 .as_ref()
                                 .map_or(Compatibility::Compatible, |model| {
-                                    compatibility(judge(model, &vehicle.observed).verdict)
+                                    compatibility(&judge(model, &vehicle.observed).verdict)
                                 }),
                         },
                     };
@@ -279,7 +291,6 @@ impl AiDeploy {
         AiDeploy {
             gate: Arc::new(RegistryGate {
                 models: models.clone(),
-                blobs: var.join("model-artifacts").join("blobs"),
             }),
             registry,
             models,

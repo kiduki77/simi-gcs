@@ -522,16 +522,13 @@ impl JobKindSpec for AiModelKind {
 
     fn observe<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, Result<Progress, ObserveError>> {
         Box::pin(async move {
-            let payload = match payload_of(job) {
-                Ok(payload) => payload,
-                Err(_) => {
-                    return Ok(done(
-                        Finish::Failed,
-                        "payload_invalid".to_owned(),
-                        Some("payload_invalid".to_owned()),
-                        String::new(),
-                    ));
-                }
+            let Ok(payload) = payload_of(job) else {
+                return Ok(done(
+                    Finish::Failed,
+                    "payload_invalid".to_owned(),
+                    Some("payload_invalid".to_owned()),
+                    String::new(),
+                ));
             };
             let jobs = self
                 .agent
@@ -612,13 +609,13 @@ mod tests {
 
     use super::{AgentError, agent_http};
 
-    fn body(value: serde_json::Value) -> Vec<u8> {
+    fn body(value: &serde_json::Value) -> Vec<u8> {
         value.to_string().into_bytes()
     }
 
     #[test]
     fn agent_refusals_keep_the_code_and_the_detail() {
-        let busy = body(json!({ "detail": {
+        let busy = body(&json!({ "detail": {
             "code": "workload_busy", "error": "workload_busy", "job_id": "agent-5-9" } }));
         assert_eq!(
             agent_http::accepted(409, &busy),
@@ -628,7 +625,7 @@ mod tests {
             })
         );
         let armed =
-            body(json!({ "detail": { "code": "vehicle_armed", "error": "vehicle_armed" } }));
+            body(&json!({ "detail": { "code": "vehicle_armed", "error": "vehicle_armed" } }));
         assert_eq!(
             agent_http::accepted(409, &armed),
             Err(AgentError::Refused {
@@ -636,7 +633,7 @@ mod tests {
                 detail: String::new(),
             })
         );
-        let newer = body(json!({ "detail": { "code": "battery_low", "detail": "12 %" } }));
+        let newer = body(&json!({ "detail": { "code": "battery_low", "detail": "12 %" } }));
         assert_eq!(
             agent_http::canceled(409, &newer),
             Err(AgentError::Refused {
@@ -655,7 +652,7 @@ mod tests {
 
     #[test]
     fn a_job_this_build_cannot_read_is_left_out() {
-        let listing = body(json!({ "jobs": [
+        let listing = body(&json!({ "jobs": [
             { "job_id": "a-1", "request_id": "gcs-1", "kind": "model_deploy",
               "workload": "camera.detection", "state": "staged", "stage": "test",
               "created_at": "t", "updated_at": "t", "history": [] },
