@@ -16,6 +16,7 @@ use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Registry;
 use ops_api::Sysid;
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
+use ops_records::cache::{DerivedStep, SortieCache};
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
@@ -80,6 +81,15 @@ pub async fn retrievals(
         chunk_bytes: CHUNK_BYTES,
     })
     .await
+}
+
+/// The derived sortie cache at `path` and the steps it is made for. The filler must run exactly
+/// these steps, so the tables it writes are the tables the cache has.
+#[cfg_attr(not(test), expect(dead_code, reason = "main.rs calls it with G6-04"))]
+pub async fn sortie_cache(
+    _path: &Path,
+) -> Result<(SortieCache, Vec<Arc<dyn DerivedStep>>), StoreError> {
+    todo!("G6-04 sortie_cache")
 }
 
 /// The records tasks that outlive a request, stopped together at shutdown.
@@ -1051,6 +1061,105 @@ mod tests {
             *companion.watcher_stopped_at_abort.lock().unwrap(),
             Some(true),
             "the running job was aborted, and only after the watcher had stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_app_cache_makes_tracks_ready() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, ops_records::MIGRATIONS])
+            .await
+            .unwrap();
+        let archive = Archive::new(dir.path().join(ARCHIVE_DIR));
+        let key = index::SortieKey {
+            device: DeviceId::parse(DEVICE).unwrap(),
+            sortie: SortieId::parse(SORTIE).unwrap(),
+        };
+        let generation = NonZeroU64::new(1).unwrap();
+        let position = "{\"t\":1,\"fc_boot_ns\":1,\"v\":{\"lat\":37.1,\"lon\":127.1,\"alt_amsl_m\":40,\"alt_rel_m\":10}}\n\
+                        {\"t\":2,\"fc_boot_ns\":2,\"v\":{\"lat\":37.2,\"lon\":127.2,\"alt_amsl_m\":50,\"alt_rel_m\":20}}\n";
+        let path = archive
+            .generation_dir(&key, generation)
+            .join("channels/vehicle.position.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, position).unwrap();
+        let sortie = index::IndexedSortie {
+            row: index::SortieIndexRow {
+                key,
+                generation,
+                origin: ops_records::RecordOrigin::Real,
+                sysid: Some(sysid()),
+                armed_at_ms: None,
+                disarmed_at_ms: None,
+                end: EndReason::Disarm,
+                holding: index::Holding::All,
+                archive: index::ArchiveState::Ok,
+            },
+            files: vec![index::SortieFile {
+                path: "channels/vehicle.position.jsonl".to_owned(),
+                role: "channel".to_owned(),
+                sha256: Sha256::digest(position.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+                bytes: position.len() as u64,
+            }],
+        };
+        store
+            .write(Durability::Normal, move |tx| index::put(tx, &sortie, 0))
+            .await
+            .unwrap();
+
+        let (cache, steps) = sortie_cache(&dir.path().join(ops_records::cache::CACHE_FILE))
+            .await
+            .unwrap();
+        let filler = ops_records::cache::Filler {
+            cache: cache.clone(),
+            index: store.clone(),
+            archive,
+            guard: ArmedGuard::new(Fleet::on_the_ground(), Arc::new(SystemClock)),
+            registered: Arc::new(Vec::new),
+            steps,
+        };
+        assert_eq!(
+            filler.fill().await.unwrap(),
+            ops_records::cache::Fill::Done {
+                derived: 1,
+                failed: 0
+            },
+            "the filler builds what the app's cache has tables for"
+        );
+
+        let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+            .nest("/api/ops/v1", ops_records::query_routes(store, cache))
+            .into_parts();
+        let response = router
+            .oneshot(
+                Request::get(format!(
+                    "/api/ops/v1/sorties/tracks?keys={DEVICE}%2F{SORTIE}"
+                ))
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["storage"], "ok", "{body}");
+        let track = &body["tracks"][0];
+        assert_eq!(track["key"], format!("{DEVICE}/{SORTIE}"));
+        assert_eq!(track["state"], "ready", "{body}");
+        assert_eq!(
+            track["track"]["points"],
+            json!([[37.1, 127.1], [37.2, 127.2]])
         );
     }
 }

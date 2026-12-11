@@ -11,8 +11,10 @@ mod events;
 pub mod index;
 pub mod listing;
 mod message_log;
+pub mod query;
 pub mod release;
 pub mod retrieval;
+pub mod tracks;
 pub mod yield_port;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -68,6 +70,22 @@ pub fn sortie_routes(sorties: Sorties) -> Routes {
             },
         )
         .with_state(sorties)
+}
+
+/// `GET /sorties`, `/sorties/calendar`, `/sorties/tracks` and `/sorties/{device_id}/{sortie_id}`,
+/// to nest under `/api/ops/v1`. They read the index in `gcs.db` and the derived cache only.
+pub fn query_routes(index: Store, cache: cache::SortieCache) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(query::list_sorties), read)
+        .route(simi_http::handler!(query::sortie_calendar), read)
+        .route(simi_http::handler!(query::sortie_tracks), read)
+        .route(simi_http::handler!(query::sortie_view), read)
+        .with_state(query::Queries::new(index, cache))
 }
 
 /// The retrieval routes: start, list, cancel, and the archive's usage, to nest under
@@ -224,6 +242,18 @@ pub enum RecordsError {
     CompanionYieldFailed {
         reason: YieldFailure,
     },
+    /// `keys` is empty or absent.
+    SortieKeysEmpty,
+    /// More distinct sortie keys than one request may name.
+    SortieKeysTooMany {
+        limit: usize,
+        count: usize,
+    },
+    InvalidSortieKey {
+        value: String,
+    },
+    /// The index or the cache could not be read, so the answer would be a guess.
+    RecordsUnavailable,
 }
 
 impl DomainError for RecordsError {
@@ -259,6 +289,10 @@ impl DomainError for RecordsError {
             RecordsError::ReleaseNotApplied { .. } => "release_not_applied",
             RecordsError::CompanionYieldUnsupported => "companion_yield_unsupported",
             RecordsError::CompanionYieldFailed { .. } => "companion_yield_failed",
+            RecordsError::SortieKeysEmpty => "sortie_keys_empty",
+            RecordsError::SortieKeysTooMany { .. } => "sortie_keys_too_many",
+            RecordsError::InvalidSortieKey { .. } => "invalid_sortie_key",
+            RecordsError::RecordsUnavailable => "records_unavailable",
         }
     }
 
@@ -290,7 +324,12 @@ impl DomainError for RecordsError {
             | RecordsError::ReleaseNotApplied { .. }
             | RecordsError::CompanionYieldUnsupported
             | RecordsError::CompanionYieldFailed { .. } => StatusCode::BAD_GATEWAY,
-            RecordsError::CompanionUnreachable => StatusCode::SERVICE_UNAVAILABLE,
+            RecordsError::SortieKeysEmpty
+            | RecordsError::SortieKeysTooMany { .. }
+            | RecordsError::InvalidSortieKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -328,6 +367,10 @@ impl DomainError for RecordsError {
             RecordsError::CompanionYieldFailed { reason } => {
                 serde_json::json!({ "reason": reason.as_str() })
             }
+            RecordsError::SortieKeysTooMany { limit, count } => {
+                serde_json::json!({ "limit": limit, "count": count })
+            }
+            RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
             _ => return simi_http::Params::new(),
         };
         match params {
