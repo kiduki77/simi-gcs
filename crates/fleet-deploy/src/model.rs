@@ -11,14 +11,35 @@ use serde_json::Value;
 
 use crate::transfer::Artifact;
 
-fn random_hex() -> String {
+fn random_bytes() -> [u8; 16] {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS has randomness");
-    hex::encode(bytes)
+    bytes
+}
+
+fn random_hex() -> String {
+    hex::encode(random_bytes())
+}
+
+/// A random UUID (version 4) in its hyphenated form. The drone's deploy contract reads a
+/// rollout id only in this shape (`dxsky_common/ai_store.py` `_ROLLOUT_ID_RE`).
+fn random_uuid() -> String {
+    let mut bytes = random_bytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex::encode(bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 macro_rules! id {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, $random:path) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
@@ -26,7 +47,7 @@ macro_rules! id {
 
         impl $name {
             pub(crate) fn random() -> Self {
-                Self(random_hex())
+                Self($random())
             }
 
             pub(crate) fn from_db(text: String) -> Self {
@@ -46,8 +67,8 @@ macro_rules! id {
     };
 }
 
-id!(RolloutId);
-id!(JobId);
+id!(RolloutId, random_uuid);
+id!(JobId, random_hex);
 
 impl JobId {
     /// The idempotency key a kind sends with the job. The same job always
@@ -322,4 +343,28 @@ pub struct RolloutView {
     pub status: RolloutStatus,
     /// In target order.
     pub jobs: Vec<Job>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RolloutId;
+
+    #[test]
+    fn rollout_ids_are_hyphenated_uuids() {
+        let id = RolloutId::random();
+        let groups: Vec<&str> = id.as_str().split('-').collect();
+        let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
+        assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+        assert!(groups.iter().all(|group| {
+            group
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        }));
+        assert!(groups[2].starts_with('4'), "version 4: {id}");
+        assert!(
+            matches!(groups[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'),
+            "variant: {id}"
+        );
+        assert_ne!(RolloutId::random(), id);
+    }
 }
