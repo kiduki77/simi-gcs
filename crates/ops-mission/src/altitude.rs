@@ -532,10 +532,10 @@ async fn read(terrain: &Terrain, points: Vec<LonLat>) -> Vec<Result<f64, String>
                     .into_iter()
                     .map(|elevation| match elevation {
                         Elevation::Known { amsl_m, .. } => Ok(amsl_m),
-                        Elevation::Unknown { reason } => Err(reason_name(json!(reason))),
+                        Elevation::Unknown { reason } => Err(reason_name(&json!(reason))),
                     })
                     .collect(),
-                Err(refusal) => vec![Err(reason_name(refusal_reason(refusal))); count],
+                Err(refusal) => vec![Err(reason_name(&refusal_reason(refusal))); count],
             }
         })
         .buffered(CALLS_AT_ONCE)
@@ -544,7 +544,7 @@ async fn read(terrain: &Terrain, points: Vec<LonLat>) -> Vec<Result<f64, String>
         .await
 }
 
-fn reason_name(reason: Value) -> String {
+fn reason_name(reason: &Value) -> String {
     reason.as_str().unwrap_or("unknown").to_owned()
 }
 
