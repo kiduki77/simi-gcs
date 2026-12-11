@@ -129,7 +129,7 @@ fn gate_error(error: GateError) -> ModelGateError {
         GateError::ModelArchived => ModelGateError::ModelArchived,
         GateError::ApprovalRequired => ModelGateError::ApprovalRequired,
         GateError::SignerTrustUnavailable => ModelGateError::SignerTrustUnavailable,
-        GateError::Storage => ModelGateError::Storage,
+        GateError::StoreUnavailable | GateError::Storage => ModelGateError::Storage,
     }
 }
 
