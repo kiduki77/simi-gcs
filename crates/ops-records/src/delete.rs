@@ -293,11 +293,15 @@ impl Deletions {
         if request.keys.len() > MAX_KEYS {
             return Err(RecordsError::TooManySorties { max: MAX_KEYS });
         }
-        let mut seen = HashSet::new();
+        // A key that parses is the same sortie under every spelling of its device id.
+        let (mut parsed, mut unparsed) = (HashSet::new(), HashSet::new());
         let keys: Vec<SortieDeleteKey> = request
             .keys
             .into_iter()
-            .filter(|key| seen.insert((key.device_id.clone(), key.sortie_id.clone())))
+            .filter(|key| match parse_key(&key.device_id, &key.sortie_id) {
+                Some(sortie) => parsed.insert(sortie),
+                None => unparsed.insert((key.device_id.clone(), key.sortie_id.clone())),
+            })
             .collect();
         let (answer, answered) = oneshot::channel();
         let (inner, actor, confirm_last_copy) = (

@@ -87,6 +87,8 @@ pub struct Domains<'a> {
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub health: &'a platform::health::Health,
+    /// Retention runs, storage usage and the disk-low notice.
+    pub retention: &'a platform::retention::Retention,
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
@@ -131,6 +133,7 @@ pub fn assemble(
         ops,
         studio_link,
         health,
+        retention,
         host,
         first_run,
         terrain,
@@ -307,6 +310,7 @@ pub fn assemble(
         .nest(OPS_API, ops_records::cache_routes(sortie_cache.clone()))
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
+        .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())

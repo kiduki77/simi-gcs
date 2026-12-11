@@ -2558,7 +2558,9 @@
           "events_dropped",
           "messages_dropped",
           "video_server_restarted",
-          "archive_problems_found"
+          "archive_problems_found",
+          "storage_low",
+          "storage_recovered"
         ],
         "type": "string"
       },
@@ -11408,7 +11410,9 @@
                 "events_dropped",
                 "messages_dropped",
                 "video_server_restarted",
-                "archive_problems_found"
+                "archive_problems_found",
+                "storage_low",
+                "storage_recovered"
               ],
               "type": "string"
             }
