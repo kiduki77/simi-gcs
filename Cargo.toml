@@ -59,3 +59,9 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# ops-mission's terrain walk tests are about a third of the workspace's test
+# CPU time unoptimized (CI 2026-12-11: 236 of 678 s on ubuntu). Optimize only
+# its test builds; overflow checks and debug assertions stay on.
+[profile.test.package.ops-mission]
+opt-level = 2

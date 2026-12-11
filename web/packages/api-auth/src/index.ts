@@ -99,6 +99,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/v1/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's preferences, or the defaults when they never saved any. */
+        get: operations["get_preferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Changes the named fields and answers the saved whole. A body with any
+         *     bad field saves nothing. The audit row names the fields, never their
+         *     values.
+         */
+        patch: operations["patch_preferences"];
+        trace?: never;
+    };
     "/api/auth/v1/signup": {
         parameters: {
             query?: never;
@@ -277,6 +299,23 @@ export interface components {
             username: string;
         };
         /** @enum {string} */
+        PreferenceErrorCode: "invalid_value" | "out_of_range";
+        /** @enum {string} */
+        PreferenceField: "language" | "theme" | "basemap" | "start_location";
+        PreferenceFieldError: {
+            code: components["schemas"]["PreferenceErrorCode"];
+            field: components["schemas"]["PreferenceField"];
+        };
+        /** @description The `params` of a 422 `invalid_preferences` envelope, in field order. */
+        PreferenceFieldErrors: {
+            errors: components["schemas"]["PreferenceFieldError"][];
+        };
+        /**
+         * @description The layer the map opens with.
+         * @enum {string}
+         */
+        PreferredBasemap: "base" | "satellite";
+        /** @enum {string} */
         SignupField: "username" | "password" | "name" | "organization" | "contact";
         /** @description The `params` of a 422 `invalid_signup` envelope. */
         SignupFieldErrors: {
@@ -292,6 +331,17 @@ export interface components {
             password: string;
             username: string;
         };
+        /** @description WGS84 degrees, bounds inclusive. */
+        StartLocation: {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+        };
+        /** @enum {string} */
+        UiLanguage: "ko" | "en";
+        /** @enum {string} */
+        UiTheme: "dark" | "light";
         /** @description An account as the admin sees it. */
         User: {
             contact: string;
@@ -312,6 +362,24 @@ export interface components {
         };
         UserPatch: {
             role: components["schemas"]["AccountRole"];
+        };
+        /** @description The caller's preferences. Every key is always present. */
+        UserPreferences: {
+            basemap: components["schemas"]["PreferredBasemap"];
+            language: components["schemas"]["UiLanguage"];
+            start_location: components["schemas"]["StartLocation"] | null;
+            theme: components["schemas"]["UiTheme"];
+        };
+        /**
+         * @description The PATCH body as the API documents it. Only the named keys change. The
+         *     server parses the body itself, because this type cannot tell an absent
+         *     `start_location` (kept) from `null` (cleared).
+         */
+        UserPreferencesPatch: {
+            basemap?: components["schemas"]["PreferredBasemap"];
+            language?: components["schemas"]["UiLanguage"];
+            start_location?: components["schemas"]["StartLocation"] | null;
+            theme?: components["schemas"]["UiTheme"];
         };
     };
     responses: never;
@@ -532,6 +600,93 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferences"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patch_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPreferencesPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferences"];
+                };
+            };
+            /** @description `invalid_preferences`; `params` holds the field errors */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceFieldErrors"];
                 };
             };
             /** @description ErrorEnvelope */
