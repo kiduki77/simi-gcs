@@ -1132,7 +1132,7 @@ export interface components {
          * @description Why the safety check refused a mission entry (spec C-8).
          * @enum {string}
          */
-        UnverifiedKind: "never_pushed" | "differs" | "board_changed" | "unreadable" | "timeout" | "busy";
+        UnverifiedKind: "never_pushed" | "differs" | "board_changed" | "unreadable" | "timeout" | "busy" | "battery_monitor_unsuitable";
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
             altitude: components["schemas"]["Observed_Altitude"];

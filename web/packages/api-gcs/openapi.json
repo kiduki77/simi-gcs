@@ -3955,7 +3955,8 @@
           "board_changed",
           "unreadable",
           "timeout",
-          "busy"
+          "busy",
+          "battery_monitor_unsuitable"
         ],
         "type": "string"
       },
