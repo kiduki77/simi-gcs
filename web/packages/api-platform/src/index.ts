@@ -836,7 +836,7 @@ export interface components {
              * Format: int32
              * @description Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.
              */
-            audit_events_days?: number | null;
+            audit_events_days: number | null;
             /**
              * Format: int32
              * @description A notice is raised when the volume that holds `var` has less free space. 1 to 1024.
@@ -848,7 +848,7 @@ export interface components {
              *     a held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out
              *     never means forever.
              */
-            flight_events_days?: number | null;
+            flight_events_days: number | null;
         };
         RetentionStatus: {
             blocked?: components["schemas"]["RetentionDeferral"] | null;

@@ -355,9 +355,11 @@ pub struct RetentionSettings {
     /// a held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out
     /// never means forever.
     #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
     pub flight_events_days: Option<u32>,
     /// Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.
     #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
     pub audit_events_days: Option<u32>,
     /// A notice is raised when the volume that holds `var` has less free space. 1 to 1024.
     pub disk_low_below_gib: u32,
@@ -834,6 +836,33 @@ mod tests {
 
     const PLAN: &str = include_str!("../../../../../docs/plan/simi-gcs.md");
     const WORKSPACE: &str = include_str!("../../../../../Cargo.toml");
+
+    #[test]
+    fn retention_contract_requires_every_field() {
+        let schema = serde_json::to_value(<RetentionSettings as utoipa::PartialSchema>::schema())
+            .expect("the schema serializes");
+        let required: HashSet<&str> = schema["required"]
+            .as_array()
+            .expect("a required list")
+            .iter()
+            .map(|field| field.as_str().expect("a field name"))
+            .collect();
+        assert_eq!(
+            required,
+            HashSet::from([
+                "flight_events_days",
+                "audit_events_days",
+                "disk_low_below_gib"
+            ]),
+        );
+        let omitted = serde_json::from_value::<RetentionSettings>(json!({
+            "audit_events_days": null, "disk_low_below_gib": 20,
+        }));
+        assert!(
+            omitted.is_err(),
+            "the server rejects what the contract requires"
+        );
+    }
 
     #[test]
     fn the_assistant_reads_only_listed_sections() {
