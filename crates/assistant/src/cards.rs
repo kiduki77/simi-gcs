@@ -140,7 +140,7 @@ pub struct CardBasis {
     pub source_id: String,
     /// A JSON Pointer into the row.
     pub path: String,
-    #[schema(value_type = Object)]
+    /// The cited JSON value, of any type.
     pub value: Value,
 }
 
