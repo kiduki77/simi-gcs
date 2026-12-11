@@ -235,6 +235,11 @@ impl CommandLong {
         Ok(Self::new(MavCmd::MAV_CMD_CONDITION_YAW, params))
     }
 
+    /// Reboots the autopilot. Param 6 stays 0: the vehicle keeps its own refusal while armed.
+    pub fn reboot_autopilot() -> Self {
+        todo!("G5-17")
+    }
+
     /// Asks for one message once. Harmless on every firmware, so it also probes a command path.
     pub fn request_message(message_id: u32) -> Self {
         Self::new(
