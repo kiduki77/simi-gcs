@@ -40,7 +40,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use utoipa::ToSchema;
 
-use crate::params::write::{Inner as Writes, Landed, Target, WriteError, as_f64, audit};
+use crate::params::write::{Inner as Writes, Landed, Target, Turn, WriteError, as_f64, audit};
 use crate::params::{ParamFirmware, ParamWrites, Params};
 use crate::reboot::{self, RebootOrder};
 
@@ -911,17 +911,22 @@ async fn run_session(shared: Arc<Shared>, start: Start) {
     } = start;
     let writes = Arc::clone(&shared.writes);
     let Ok(turn) = writes.turn(sysid) else {
-        shared.vacate(sysid, id, None);
-        let _ = reply.send(Err(CalibrationError::SetupBusy));
-        return;
+        let error = CalibrationError::SetupBusy;
+        return not_started(&shared, (sysid, id), &mut requests, reply, error, None).await;
     };
     let mut fleet = shared.states().subscribe();
     fleet.borrow_and_update();
     let Some(vehicle) = shared.states().snapshot(sysid) else {
-        shared.vacate(sysid, id, None);
-        drop(turn);
-        let _ = reply.send(Err(CalibrationError::UnknownVehicle));
-        return;
+        let error = CalibrationError::UnknownVehicle;
+        return not_started(
+            &shared,
+            (sysid, id),
+            &mut requests,
+            reply,
+            error,
+            Some(turn),
+        )
+        .await;
     };
     let frames = shared.subscribe_frames();
     let started = shared.now();
@@ -958,49 +963,45 @@ async fn run_session(shared: Arc<Shared>, start: Start) {
     {
         Ok(answer) => answer,
         Err(reason) => {
-            shared.vacate(sysid, id, None);
-            drop(turn);
-            let _ = reply.send(Err(CalibrationError::Blocked(reason)));
-            return;
+            let error = CalibrationError::Blocked(reason);
+            return not_started(
+                &shared,
+                (sysid, id),
+                &mut requests,
+                reply,
+                error,
+                Some(turn),
+            )
+            .await;
         }
     };
-    let mut reply = Some(reply);
-    let exit = match protocol.started(answer) {
+    let (exit, reply) = match protocol.started(answer) {
         Started::NotSent(error) => {
-            shared.vacate(sysid, id, None);
-            drop(turn);
-            if let Some(reply) = reply.take() {
-                let _ = reply.send(Err(error));
-            }
-            return;
+            return not_started(
+                &shared,
+                (sysid, id),
+                &mut requests,
+                reply,
+                error,
+                Some(turn),
+            )
+            .await;
         }
-        Started::Ended(ending) => Exit::Ended(ending),
+        Started::Ended(ending) => (Exit::Ended(ending), Some(reply)),
         Started::Running => {
             session.publish();
-            if let Some(reply) = reply.take() {
-                let _ = reply.send(Ok(session.view()));
-            }
-            session.run(&mut requests).await
+            let _ = reply.send(Ok(session.view()));
+            (session.run(&mut requests).await, None)
         }
     };
-    let (ending, mut order) = match exit {
+    let (ending, order) = match exit {
         Exit::Ended(ending) => (ending, None),
         Exit::Reboot(order) => (Ending::Rebooting, Some(order)),
     };
     session.finish(&ending).await;
     let view = session.view();
     shared.vacate(sysid, id, session.settle());
-    while let Ok(request) = requests.try_recv() {
-        match request {
-            Request::Cancel(reply) => {
-                let _ = reply.send(view.clone());
-            }
-            Request::ApplyRc(reply) => {
-                let _ = reply.send(Err(CalibrationError::Finished));
-            }
-            Request::Reboot(reboot) => order = Some(reboot),
-        }
-    }
+    let order = order.or(drain(&mut requests, Some(&view)));
     let reboot = match order {
         Some(order) => Some((order, turn)),
         None => {
@@ -1023,6 +1024,52 @@ async fn run_session(shared: Arc<Shared>, start: Start) {
     if let Some((order, turn)) = reboot {
         reboot::run_holding_turn(&shared, sysid, order, turn).await;
     }
+}
+
+/// Ends a session whose start command never ran. A reboot ordered meanwhile still runs, under the
+/// session's turn when it took one.
+async fn not_started(
+    shared: &Arc<Shared>,
+    (sysid, id): (Sysid, u64),
+    requests: &mut mpsc::UnboundedReceiver<Request>,
+    reply: oneshot::Sender<Result<CalibrationView, CalibrationError>>,
+    error: CalibrationError,
+    turn: Option<Turn<'_>>,
+) {
+    shared.vacate(sysid, id, None);
+    let Some(order) = drain(requests, None) else {
+        drop(turn);
+        let _ = reply.send(Err(error));
+        return;
+    };
+    let _ = reply.send(Err(error));
+    match turn {
+        Some(turn) => reboot::run_holding_turn(shared, sysid, order, turn).await,
+        None => reboot::run_alone(Arc::clone(shared), sysid, order).await,
+    }
+}
+
+/// Answers the requests that reached a session before it left the vehicle, and returns the
+/// reboot among them. A cancel gets `view`, the session's final state, when it has one.
+fn drain(
+    requests: &mut mpsc::UnboundedReceiver<Request>,
+    view: Option<&CalibrationView>,
+) -> Option<RebootOrder> {
+    let mut order = None;
+    while let Ok(request) = requests.try_recv() {
+        match request {
+            Request::Cancel(reply) => {
+                if let Some(view) = view {
+                    let _ = reply.send(view.clone());
+                }
+            }
+            Request::ApplyRc(reply) => {
+                let _ = reply.send(Err(CalibrationError::Finished));
+            }
+            Request::Reboot(reboot) => order = Some(reboot),
+        }
+    }
+    order
 }
 
 impl Session {

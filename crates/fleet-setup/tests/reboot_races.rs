@@ -32,7 +32,11 @@ async fn a_reboot_ordered_while_a_start_is_refused_by_the_link_still_runs_and_fr
         refused = &mut second => (refused, first),
     };
     let (status, body) = refused.unwrap();
-    assert_eq!(status, StatusCode::CONFLICT, "one reboot is ordered: {body}");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "one reboot is ordered: {body}"
+    );
     assert_eq!(code(&body), "reboot_in_progress", "{body}");
 
     start_answer
@@ -43,9 +47,17 @@ async fn a_reboot_ordered_while_a_start_is_refused_by_the_link_still_runs_and_fr
 
     before(&mut ordered, gcs.until_sent(2)).await;
     let (status, body) = ordered.await.unwrap();
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "the reboot ran: {body}");
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the reboot ran: {body}"
+    );
     assert_eq!(gcs.sent()[1].id(), REBOOT_SHUTDOWN);
 
     let (status, body) = gcs.start("gyro").await;
-    assert_eq!(status, StatusCode::CREATED, "the vehicle is free again: {body}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the vehicle is free again: {body}"
+    );
 }
