@@ -114,7 +114,7 @@ pub enum EventKindName {
 }
 
 impl EventKindName {
-    const ALL: [Self; 10] = [
+    pub const ALL: [Self; 10] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,

@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod first_run;
 pub mod health;
+pub mod inbox;
 pub mod install_token;
 pub mod listener;
 pub mod network;

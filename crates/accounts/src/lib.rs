@@ -61,7 +61,7 @@ pub use clock::{Clock, ManualClock};
 pub use error::AuthError;
 pub use local::{LocalResetError, reset_password_locally};
 pub use preferences::{
-    PreferenceErrorCode, PreferenceField, PreferenceFieldError, PreferenceFieldErrors,
+    NoticeKind, PreferenceErrorCode, PreferenceField, PreferenceFieldError, PreferenceFieldErrors,
     PreferredBasemap, StartLocation, UiLanguage, UiTheme, UserPreferences, UserPreferencesPatch,
 };
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};

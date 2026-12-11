@@ -49,6 +49,18 @@ pub enum PreferredBasemap {
     Satellite,
 }
 
+/// What an inbox notice is about. Keys the notification preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    LinkLost,
+    GeofenceBreached,
+    SignupRequested,
+    ArchiveProblemsFound,
+    VideoServerRestarted,
+    RecordsDropped,
+}
+
 /// WGS84 degrees, bounds inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
