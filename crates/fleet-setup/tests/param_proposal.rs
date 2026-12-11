@@ -49,8 +49,13 @@ async fn preview_selected(gcs: &Server, proposed: &Value, selected: &[&str]) -> 
 
 #[tokio::test]
 async fn proposal_apply_refused_while_armed() {
-    let gcs = linked_copter().await;
+    let gcs = Server::new(&ap_copter()).await;
     let shape = Shape::ready(Firmware::ArduPilot);
+    gcs.ready(&shape, AP_45).await;
+    gcs.link_design(Ok(Some((
+        design_ref(DESIGN_HASH),
+        design_baseline(&[("WPNAV_SPEED", 800.0)], &[]),
+    ))));
     let proposed = proposal(
         DESIGN_HASH,
         "ardupilot",
