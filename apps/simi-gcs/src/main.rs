@@ -179,20 +179,22 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
+    let capability_facts = assembly::models::registry_facts(registry.clone(), agent.clone());
     let models = FleetModels::open(
         store.clone(),
         fleet_models::Config {
             artifacts: var.join("model-artifacts"),
             max_upload_bytes: config.model_upload_max_bytes,
         },
-        assembly::models::ports(
-            registry.clone(),
-            agent.clone(),
-            accounts.clone(),
-            store.clone(),
-        ),
+        assembly::models::ports(capability_facts.clone(), accounts.clone(), store.clone()),
     )
     .await?;
+    let ai_deploy = assembly::ai_deploy::AiDeploy::new(
+        registry.clone(),
+        models.clone(),
+        Some(capability_facts),
+        &var,
+    );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
@@ -209,9 +211,16 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
+        vec![ai_deploy.kind(agent.clone())],
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
+    let ai_rollouts = ai_deploy.rollouts(
+        store.clone(),
+        deploy.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    );
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -298,6 +307,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             signings: &signings,
             work_profiles: &work_profiles,
             deploy: &deploy,
+            ai_rollouts: &ai_rollouts,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -670,15 +680,24 @@ async fn print_openapi() -> Result<(), Error> {
             advertised: None,
         },
     );
+    let ai_deploy =
+        assembly::ai_deploy::AiDeploy::new(registry.clone(), models.clone(), None, dir.path());
     let (work_profiles, deploy) = assembly::work_profile::open(
         store.clone(),
         configs.clone(),
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
+        vec![ai_deploy.kind(agent.clone())],
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
+    let ai_rollouts = ai_deploy.rollouts(
+        store.clone(),
+        deploy.clone(),
+        ops.guard.clone(),
+        transfer.clone(),
+    );
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),
@@ -713,6 +732,7 @@ async fn print_openapi() -> Result<(), Error> {
             signings: &signings,
             work_profiles: &work_profiles,
             deploy: &deploy,
+            ai_rollouts: &ai_rollouts,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,

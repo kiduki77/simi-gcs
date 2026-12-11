@@ -1776,8 +1776,7 @@ pub(crate) mod tests {
                 max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
             },
             crate::assembly::models::ports(
-                registry.clone(),
-                agent.clone(),
+                crate::assembly::models::registry_facts(registry.clone(), agent.clone()),
                 accounts.clone(),
                 store.clone(),
             ),
@@ -1838,15 +1837,28 @@ pub(crate) mod tests {
                 advertised: None,
             },
         );
+        let ai_deploy = crate::assembly::ai_deploy::AiDeploy::new(
+            registry.clone(),
+            models.clone(),
+            None,
+            dir.path(),
+        );
         let (work_profiles, deploy) = crate::assembly::work_profile::open(
             store.clone(),
             configs.clone(),
             models.clone(),
             ops.guard.clone(),
             transfer.clone(),
+            vec![ai_deploy.kind(agent.clone())],
         )
         .await
         .unwrap();
+        let ai_rollouts = ai_deploy.rollouts(
+            store.clone(),
+            deploy.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        );
         let retrievals = crate::assembly::records::retrievals(
             &store,
             dir.path(),
@@ -1875,6 +1887,7 @@ pub(crate) mod tests {
                 signings: &signings,
                 work_profiles: &work_profiles,
                 deploy: &deploy,
+                ai_rollouts: &ai_rollouts,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),

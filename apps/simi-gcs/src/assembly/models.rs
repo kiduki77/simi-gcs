@@ -344,12 +344,17 @@ impl ModelDeployments for DeployJobs {
     }
 }
 
-pub fn ports(registry: Registry, agent: FleetAgent, accounts: Accounts, store: Store) -> Ports {
+/// The capability cache the model registry fills and the deploy wizard reads.
+pub fn registry_facts(registry: Registry, agent: FleetAgent) -> Arc<RegistryFacts> {
+    Arc::new(RegistryFacts::new(
+        registry,
+        Arc::new(AgentCapabilities(agent)),
+    ))
+}
+
+pub fn ports(facts: Arc<RegistryFacts>, accounts: Accounts, store: Store) -> Ports {
     Ports {
-        facts: Arc::new(RegistryFacts::new(
-            registry,
-            Arc::new(AgentCapabilities(agent)),
-        )),
+        facts,
         signers: Arc::new(StudioSigners(accounts)),
         deployments: Arc::new(DeployJobs(store)),
     }

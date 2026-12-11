@@ -116,16 +116,18 @@ pub fn busy(conn: &Connection, sysids: &[Sysid]) -> Result<Vec<Sysid>, StoreErro
 }
 
 /// Jobs not yet finished (`queued`, `dispatching`, `running`) whose artifacts include one with
-/// this sha256.
+/// this sha256, or whose payload names it as `model_sha256` (a `.dxmodel` deploy sends files
+/// derived from the package, never the package itself).
 pub fn open_jobs_with_artifact(
     conn: &Connection,
     sha256: &str,
 ) -> Result<Vec<(JobId, RolloutId, Sysid)>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT DISTINCT jobs.id, jobs.rollout_id, jobs.sysid
-         FROM jobs, json_each(jobs.artifacts)
+        "SELECT jobs.id, jobs.rollout_id, jobs.sysid FROM jobs
          WHERE jobs.state IN ('queued', 'dispatching', 'running')
-           AND json_extract(json_each.value, '$.sha256') = ?1
+           AND (json_extract(jobs.payload, '$.model_sha256') = ?1
+                OR EXISTS (SELECT 1 FROM json_each(jobs.artifacts)
+                           WHERE json_extract(json_each.value, '$.sha256') = ?1))
          ORDER BY jobs.created_at, jobs.id",
     )?;
     let rows = statement.query_map([sha256], |row| {
@@ -283,7 +285,7 @@ pub fn transition(
 ) -> Result<bool, StoreError> {
     let changed = tx.execute(
         "UPDATE jobs SET state = ?1, hold_reason = ?2, holds_slot = ?3, word = ?4, reason = ?5, \
-         detail = ?6, base_url = ?7, updated_at = ?8, finished_at = ?9 \
+         detail = ?6, base_url = ?7, updated_at = ?8, finished_at = ?9, activation_hold = ?12 \
          WHERE id = ?10 AND state = ?11",
         params![
             job.state.as_str(),
@@ -297,6 +299,7 @@ pub fn transition(
             job.finished_at,
             job.id.as_str(),
             from.as_str(),
+            job.activation_hold.map(ActivationHold::as_str),
         ],
     )?;
     if changed == 0 {
@@ -309,6 +312,12 @@ pub fn transition(
         tx.execute("DELETE FROM tickets WHERE job_id = ?1", [job.id.as_str()])?;
     }
     Ok(true)
+}
+
+/// Ends the tickets a job was sent with, once the vehicle refused the send.
+pub fn delete_tickets(tx: &Transaction<'_>, job: &JobId) -> Result<(), StoreError> {
+    tx.execute("DELETE FROM tickets WHERE job_id = ?1", [job.as_str()])?;
+    Ok(())
 }
 
 pub fn set_hold(

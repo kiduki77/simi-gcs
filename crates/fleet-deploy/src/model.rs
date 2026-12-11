@@ -155,6 +155,17 @@ words! {
     }
 }
 
+impl From<BlockReason> for ActivationHold {
+    fn from(reason: BlockReason) -> Self {
+        match reason {
+            BlockReason::Armed => Self::Armed,
+            BlockReason::ArmedUnknown => Self::ArmedUnknown,
+            BlockReason::Stale => Self::Stale,
+            BlockReason::LinkLost => Self::LinkLost,
+        }
+    }
+}
+
 words! {
     pub enum HaltReason {
         /// More vehicles failed than the rollout allows.

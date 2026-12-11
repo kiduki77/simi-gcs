@@ -68,6 +68,20 @@ pub enum DeferReason {
     GateUnavailable,
 }
 
+impl DeferReason {
+    /// The job's word while it waits.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Flight(BlockReason::Armed) => "armed",
+            Self::Flight(BlockReason::ArmedUnknown) => "armed_unknown",
+            Self::Flight(BlockReason::Stale) => "stale",
+            Self::Flight(BlockReason::LinkLost) => "link_lost",
+            Self::ThermalHigh => "thermal_high",
+            Self::GateUnavailable => "gate_unavailable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObserveError {
     Unreachable,

@@ -80,7 +80,7 @@ guard_sites! {
     SetupWizardApply => GuardPolicy::Maintenance,
     BaselineApply => GuardPolicy::Maintenance,
     AiProfileApply => GuardPolicy::AirborneKeys(AI_PROFILE_LIVE_PREFIXES),
-    AiRollout => GuardPolicy::Maintenance,
+    AiActivate => GuardPolicy::Maintenance,
     Ota => GuardPolicy::Maintenance,
     FlightLogRetrieval => GuardPolicy::GroundRetrieval,
     SortieRelease => GuardPolicy::Maintenance,
