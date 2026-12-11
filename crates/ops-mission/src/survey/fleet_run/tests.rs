@@ -21,6 +21,23 @@ impl SurveyGround for NoGround {
     }
 }
 
+/// No terrain, answered only once the test opens the gate.
+struct GatedGround {
+    gate: tokio::sync::Semaphore,
+}
+
+impl SurveyGround for GatedGround {
+    fn window(
+        &self,
+        _bounds: Bounds,
+    ) -> Pin<Box<dyn Future<Output = Result<SurveyTerrain, FleetTerrainGap>> + Send + '_>> {
+        Box::pin(async {
+            self.gate.acquire().await.expect("gate open").forget();
+            Err(FleetTerrainGap::NoData)
+        })
+    }
+}
+
 fn point(lat_deg: f64, lon_deg: f64) -> PlanPoint {
     PlanPoint { lat_deg, lon_deg }
 }
@@ -67,18 +84,20 @@ async fn finished(runs: &SurveyRuns, id: &str, within: Duration) -> SurveyRun {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn run_cancel_stops_workers() {
     let runs = SurveyRuns::new(Arc::new(NoGround::default()), Some(2));
-    // Three vehicles over 1.2 km at 2 cm/px: hundreds of cuts per heading, far more work than
-    // the test waits for.
-    let run = runs.start(request(1_200.0, 3)).expect("started");
+    // Three vehicles over 2 km at 1.2 cm/px: about 90 lines, thousands of cuts and blocks per
+    // heading, minutes of search that the cancel cuts short.
+    let mut big = request(2_000.0, 3);
+    big.target_gsd_m_per_px = 0.012;
+    let run = runs.start(big).expect("started");
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let now = runs.get(&run.id).expect("kept");
-        if now.stage == SurveyRunStage::Search && now.done >= 1 {
+        if now.stage == SurveyRunStage::Search {
             break;
         }
         assert_eq!(now.status, SurveyRunStatus::Running, "{now:?}");
         assert!(Instant::now() < deadline, "search never started: {now:?}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let asked = Instant::now();
     let cancelled = runs.cancel(&run.id).expect("known");
@@ -122,36 +141,60 @@ async fn input_refusals_end_before_terrain_is_read() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_run_at_a_time_and_progress_on_the_stream() {
-    let runs = SurveyRuns::new(Arc::new(NoGround::default()), Some(1));
+async fn three_vehicles_plan_with_progress_on_the_stream() {
+    let ground = Arc::new(GatedGround {
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let runs = SurveyRuns::new(ground.clone(), Some(2));
     let mut newest = runs.subscribe();
-    let run = runs.start(request(250.0, 1)).expect("started");
+    let run = runs.start(request(600.0, 3)).expect("started");
+    // The stream keeps the newest state only; held at the terrain read, that is the terrain stage.
+    let held = newest
+        .wait_for(|seen| {
+            seen.as_ref()
+                .is_some_and(|r| r.stage == SurveyRunStage::Terrain)
+        })
+        .await
+        .expect("runs live")
+        .clone()
+        .expect("a run");
+    assert_eq!(held.id, run.id);
     assert_eq!(
         runs.start(request(250.0, 1)),
         Err(SurveyRunError::Busy { id: run.id.clone() })
     );
-    let mut stages = Vec::new();
-    loop {
+    ground.gate.add_permits(1);
+    let order = [
+        SurveyRunStage::Input,
+        SurveyRunStage::Terrain,
+        SurveyRunStage::Search,
+        SurveyRunStage::Check,
+        SurveyRunStage::Coverage,
+    ];
+    let rank = |stage: SurveyRunStage| order.iter().position(|s| *s == stage).expect("a stage");
+    let mut last = rank(SurveyRunStage::Terrain);
+    let mut moves = 0;
+    let end = loop {
         newest.changed().await.expect("runs live");
         let seen = newest.borrow_and_update().clone().expect("a run");
-        if stages.last() != Some(&seen.stage) {
-            stages.push(seen.stage);
-        }
+        assert!(rank(seen.stage) >= last, "went back to {:?}", seen.stage);
+        last = rank(seen.stage);
+        moves += 1;
         if seen.status != SurveyRunStatus::Running {
-            assert_eq!(seen.status, SurveyRunStatus::Done);
-            let plan = seen.plan.expect("planned");
-            assert_eq!(
-                plan.terrain,
-                crate::survey::fleet::FleetTerrainCheck::NotChecked {
-                    reason: FleetTerrainGap::NoData
-                }
-            );
-            break;
+            break seen;
         }
-    }
-    assert!(
-        stages.contains(&SurveyRunStage::Terrain) && stages.contains(&SurveyRunStage::Search),
-        "{stages:?}"
+    };
+    assert!(moves >= 2, "{moves} moves seen");
+    assert_eq!(end.status, SurveyRunStatus::Done, "{:?}", end.rejection);
+    assert!(end.finished_at.is_some());
+    assert_eq!(runs.get(&run.id).as_ref(), Some(&end));
+    let plan = end.plan.expect("planned");
+    assert_eq!(plan.vehicles.len(), 3);
+    assert_eq!(
+        plan.terrain,
+        crate::survey::fleet::FleetTerrainCheck::NotChecked {
+            reason: FleetTerrainGap::NoData
+        }
     );
     assert_eq!(runs.cancel("nobody"), Err(SurveyRunError::UnknownRun));
 }
