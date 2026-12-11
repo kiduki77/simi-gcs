@@ -1,3 +1,4 @@
+// CI probe: touches ops-link source so sitl-e2e must run. Never merged.
 //! MAVLink links for the realtime core. Each link runs as one tokio task that owns its transport,
 //! keeps itself known to the vehicles, and reports frames, link phase, and per-vehicle route
 //! liveness. The link manager owns every link, picks each vehicle's route, and is the only way a
