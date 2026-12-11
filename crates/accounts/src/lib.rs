@@ -38,6 +38,7 @@ mod db;
 mod error;
 mod local;
 mod password;
+mod preferences;
 mod routes;
 pub mod service_token;
 mod session;
@@ -59,6 +60,7 @@ use utoipa::ToSchema;
 pub use clock::{Clock, ManualClock};
 pub use error::AuthError;
 pub use local::{LocalResetError, reset_password_locally};
+pub use preferences::{PreferredBasemap, StartLocation, UiLanguage, UiTheme, UserPreferences};
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
 pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};
 pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory, UserPatch};
@@ -66,14 +68,16 @@ pub use users::{PasswordReset, PendingSignup, SignupNotice, User, UserDirectory,
 use session::{Lookup, SessionKey, SessionUser, Sessions, Token};
 use throttle::LoginThrottle;
 
-/// The `users`, `sessions`, `signup_requests`, and `service_tokens` tables.
+/// The `users`, `sessions`, `signup_requests`, `service_tokens`, and
+/// `user_preferences` tables.
 pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
     "accounts",
     [
         "0001_users",
         "0002_sessions",
         "0003_signup_requests",
-        "0004_service_tokens"
+        "0004_service_tokens",
+        "0005_user_preferences"
     ]
 );
 
