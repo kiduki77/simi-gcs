@@ -694,9 +694,11 @@ impl Ports {
             Ok(Taken::NotResumable) => Take::NotResumable,
             Ok(Taken::Stopped) => Take::Deferred,
             Err(RecordsError::StorageInsufficient { .. }) => Take::NoSpace,
-            Err(RecordsError::RetrievalInProgress | RecordsError::ReleaseInProgress) => {
-                Take::Deferred
-            }
+            Err(
+                RecordsError::RetrievalInProgress
+                | RecordsError::ReleaseInProgress
+                | RecordsError::SortieDeletionInProgress,
+            ) => Take::Deferred,
             Err(error) => {
                 tracing::warn!(%error, sortie = %offer.sortie, "landing retrieval not started");
                 Take::Deferred
