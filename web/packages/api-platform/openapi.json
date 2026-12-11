@@ -115,6 +115,19 @@
         ],
         "type": "string"
       },
+      "BackupSettings": {
+        "additionalProperties": false,
+        "description": "Backups, exports, restore and retention. G8 adds its backup fields beside `retention`.",
+        "properties": {
+          "retention": {
+            "$ref": "#/components/schemas/RetentionSettings"
+          }
+        },
+        "required": [
+          "retention"
+        ],
+        "type": "object"
+      },
       "CheckCode": {
         "description": "What a check found. Each code has one sentence in each screen catalog.",
         "enum": [
@@ -171,6 +184,34 @@
           "failed"
         ],
         "type": "string"
+      },
+      "ClassDeletion": {
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/RetentionClass"
+          },
+          "cutoff_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rows": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "class",
+          "rows",
+          "skipped"
+        ],
+        "type": "object"
       },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
@@ -812,6 +853,231 @@
         ],
         "type": "object"
       },
+      "RetentionClass": {
+        "enum": [
+          "flight_events",
+          "audit_events",
+          "sorties",
+          "data_lineage"
+        ],
+        "type": "string"
+      },
+      "RetentionClassView": {
+        "properties": {
+          "adjustable": {
+            "type": "boolean"
+          },
+          "class": {
+            "$ref": "#/components/schemas/RetentionClass"
+          },
+          "default_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "keep_days": {
+            "description": "`null` keeps forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "class",
+          "adjustable"
+        ],
+        "type": "object"
+      },
+      "RetentionDeferral": {
+        "enum": [
+          "backup_missing",
+          "backup_due",
+          "backup_in_future",
+          "backup_running"
+        ],
+        "type": "string"
+      },
+      "RetentionOutcome": {
+        "enum": [
+          "running",
+          "done",
+          "deferred",
+          "failed",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "RetentionRun": {
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted": {
+            "items": {
+              "$ref": "#/components/schemas/ClassDeletion"
+            },
+            "type": "array"
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RetentionOutcome"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/RetentionTrigger"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "started_at_ms",
+          "outcome",
+          "attempts",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "RetentionSettings": {
+        "additionalProperties": false,
+        "description": "Read by every retention run at its start and by every disk-low check.",
+        "properties": {
+          "audit_events_days": {
+            "description": "Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "disk_low_below_gib": {
+            "description": "A notice is raised when the volume that holds `var` has less free space. 1 to 1024.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flight_events_days": {
+            "description": "GCS events and vehicle messages older than this many days are deleted, except those inside\na held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out\nnever means forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "flight_events_days",
+          "audit_events_days",
+          "disk_low_below_gib"
+        ],
+        "type": "object"
+      },
+      "RetentionStatus": {
+        "properties": {
+          "blocked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionClassView"
+            },
+            "type": "array"
+          },
+          "last_run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_due_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageUsage"
+          }
+        },
+        "required": [
+          "classes",
+          "storage"
+        ],
+        "type": "object"
+      },
+      "RetentionTrigger": {
+        "enum": [
+          "schedule",
+          "person"
+        ],
+        "type": "string"
+      },
       "SecretInfo": {
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
         "properties": {
@@ -1001,7 +1267,7 @@
           {
             "properties": {
               "doc": {
-                "$ref": "#/components/schemas/NoSettingsYet"
+                "$ref": "#/components/schemas/BackupSettings"
               },
               "section": {
                 "enum": [
@@ -1214,6 +1480,88 @@
         "required": [
           "base_version",
           "settings"
+        ],
+        "type": "object"
+      },
+      "StorageArea": {
+        "properties": {
+          "area": {
+            "$ref": "#/components/schemas/StorageAreaName"
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "area",
+          "bytes",
+          "files"
+        ],
+        "type": "object"
+      },
+      "StorageAreaName": {
+        "enum": [
+          "sorties",
+          "sortie_cache",
+          "database",
+          "models",
+          "terrain",
+          "world_packages",
+          "basemap"
+        ],
+        "type": "string"
+      },
+      "StorageUsage": {
+        "properties": {
+          "areas": {
+            "items": {
+              "$ref": "#/components/schemas/StorageArea"
+            },
+            "type": "array"
+          },
+          "disk_low": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disk_low_below_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "free_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "measured_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "measured_at_ms",
+          "areas",
+          "disk_low_below_bytes"
         ],
         "type": "object"
       },
@@ -2330,6 +2678,96 @@
           }
         ],
         "summary": "This PC's network adapters and their addresses."
+      }
+    },
+    "/api/platform/v1/retention": {
+      "get": {
+        "operationId": "get_retention",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The policy per class, the last run, why runs are blocked, and the storage usage."
+      }
+    },
+    "/api/platform/v1/retention/run": {
+      "post": {
+        "operationId": "run_retention",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionRun"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`retention_running`; `retention_deferred` with `params.reason`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a run now."
       }
     },
     "/api/platform/v1/service-tokens": {

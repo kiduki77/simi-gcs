@@ -1,6 +1,7 @@
-//! One GCS archive for the deletion, archive check and cache tests (G6-10a): vehicle 3's companion
-//! listing the sorties a test gives it, the retrieval, release, deletion, check and cache routes
-//! under one session whose role a test switches, and helpers that seed and read the store.
+//! One GCS archive for the deletion, archive check, cache and sortie archive tests (G6-10a, G6-11):
+//! vehicle 3's companion listing the sorties a test gives it, the retrieval, release, deletion,
+//! check, cache, export and import routes under one session whose role a test switches, and
+//! helpers that seed and read the store.
 
 #![allow(dead_code)]
 
@@ -18,6 +19,10 @@ use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
     IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
     VehicleOrigin, VehicleSnapshot, VehicleStates,
+};
+use ops_records::archive_io::{
+    ArchiveHooks, ArchiveParts, ArchiveSigner, ContextPort, FlownPlanAnswer, SortieArchives,
+    TransferLimits,
 };
 use ops_records::auto::LandingBook;
 use ops_records::cache::{
@@ -37,9 +42,11 @@ use ops_records::retrieval::{
     ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
 use ops_records::{RecordOrigin, Recorder, Sorties};
+use record_api::archive::ArchivedCamera;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, Api, ApiContext, ApiError, AssistantClass, Authenticator, BoxFuture, Role};
+use simi_identity::{GcsIdentity, RecordDomain};
 use simi_store::rusqlite::{Transaction, params};
 use simi_store::{Durability, Store, StoreError};
 use tempfile::TempDir;
@@ -507,6 +514,8 @@ pub struct Options {
     pub filler: bool,
     /// The check's guard blocks from this ask on (see [`CheckFleet`]).
     pub check_blocks_from: Option<usize>,
+    /// The seed of this GCS's key, which signs its exports.
+    pub seed: [u8; 32],
 }
 
 impl Default for Options {
@@ -516,6 +525,7 @@ impl Default for Options {
             registered: Vec::new(),
             filler: true,
             check_blocks_from: None,
+            seed: SEED_A,
         }
     }
 }
@@ -533,6 +543,14 @@ pub struct Gcs {
     pub cache: SortieCache,
     pub recorder: Recorder,
     pub check_fleet: Arc<CheckFleet>,
+    pub archives: SortieArchives,
+    pub signer: Arc<TestSigner>,
+    pub context: Arc<TestContext>,
+    pub hooks: Arc<Hooks>,
+    /// `var/sortie-imports` of this GCS.
+    pub staging: PathBuf,
+    /// The free bytes every volume reports, 1 PiB until a test sets it.
+    pub free_bytes: Arc<Mutex<u64>>,
     pub derives: Arc<Mutex<Vec<(String, u64)>>>,
     /// How many times `on_deleted` ran.
     pub deleted: watch::Receiver<usize>,
@@ -632,6 +650,24 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
         hash_guard_every: options.hash_guard_every,
         defer_recheck: Duration::from_millis(50),
     });
+    let signer = Arc::new(TestSigner::from_seed(options.seed));
+    let context = Arc::new(TestContext::default());
+    let hooks = Arc::new(Hooks::default());
+    let staging = dir.path().join(ops_records::archive_io::STAGING_DIR);
+    let free_bytes = Arc::new(Mutex::new(1u64 << 50));
+    let free = Arc::clone(&free_bytes);
+    let archives = SortieArchives::open(ArchiveParts {
+        retrievals: retrievals.clone(),
+        signer: signer.clone(),
+        context: context.clone(),
+        staging: staging.clone(),
+        software_version: "test".to_owned(),
+        limits: TransferLimits::default(),
+        free_space: Some(Arc::new(move |_: &Path| Some(*free.lock().unwrap()))),
+        hooks: Some(hooks.clone()),
+    })
+    .await
+    .unwrap();
     let (_, landing) = watch::channel(LandingBook::new());
     let sorties = Sorties::new(store.clone(), Arc::new(companion.clone()), landing);
     let role = Arc::new(Mutex::new(Role::Admin));
@@ -644,7 +680,8 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .nest(PREFIX, ops_records::sortie_routes(sorties))
     .nest(PREFIX, ops_records::deletion_routes(deletions.clone()))
     .nest(PREFIX, ops_records::archive_check_routes(checks.clone()))
-    .nest(PREFIX, ops_records::cache_routes(filler.handle()));
+    .nest(PREFIX, ops_records::cache_routes(filler.handle()))
+    .nest(PREFIX, ops_records::archive_routes(archives.clone()));
     let route_specs = api
         .routes()
         .map(|info| (info.method.to_string(), info.path.clone(), info.assistant))
@@ -669,6 +706,12 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
         cache,
         recorder,
         check_fleet,
+        archives,
+        signer,
+        context,
+        hooks,
+        staging,
+        free_bytes,
         derives,
         deleted,
         route_specs,
@@ -1245,6 +1288,224 @@ impl Gcs {
             })
             .await
             .unwrap();
+    }
+}
+
+/// The key of the GCS most tests start, and of another GCS.
+pub const SEED_A: [u8; 32] = [0xa1; 32];
+pub const SEED_B: [u8; 32] = [0xb2; 32];
+
+/// A GCS key loaded from a seed, signing through `GcsIdentity::sign_record` as the product does.
+pub struct TestSigner {
+    pub identity: GcsIdentity,
+    pub certificate: Vec<u8>,
+    _dir: TempDir,
+}
+
+impl TestSigner {
+    pub fn from_seed(seed: [u8; 32]) -> TestSigner {
+        use base64::Engine as _;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("gcs-identity.key");
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(seed);
+        std::fs::write(&path, format!("{encoded}\n")).unwrap();
+        let (identity, _) = GcsIdentity::load_or_create(&path).unwrap();
+        let certificate = identity.tls_certificate().as_ref().to_vec();
+        TestSigner {
+            identity,
+            certificate,
+            _dir: dir,
+        }
+    }
+
+    /// sha256 of the certificate DER, lowercase hex.
+    pub fn fingerprint(&self) -> String {
+        sha_hex(&self.certificate)
+    }
+}
+
+impl ArchiveSigner for TestSigner {
+    fn gcs_id(&self) -> String {
+        self.identity.gcs_id().to_owned()
+    }
+
+    fn certificate_der(&self) -> Vec<u8> {
+        self.certificate.clone()
+    }
+
+    fn sign_manifest(&self, manifest: &[u8]) -> [u8; 64] {
+        self.identity
+            .sign_record(RecordDomain::SortieArchiveV1, manifest)
+    }
+}
+
+/// The cameras and flown plan this GCS's fleet knows, as a test sets them.
+pub struct TestContext {
+    pub cameras: Mutex<Option<Vec<ArchivedCamera>>>,
+    pub plan: Mutex<FlownPlanAnswer>,
+}
+
+impl Default for TestContext {
+    fn default() -> Self {
+        TestContext {
+            cameras: Mutex::new(Some(vec![ArchivedCamera {
+                station: "gimbal-1".to_owned(),
+                component: 100,
+                part_id: "sony__ilx-lr1".to_owned(),
+                revision: 1,
+                spec: json!({"kind": "camera"}),
+            }])),
+            plan: Mutex::new(FlownPlanAnswer::Unavailable),
+        }
+    }
+}
+
+impl ContextPort for TestContext {
+    fn cameras(&self, _: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+        let cameras = self.cameras.lock().unwrap().clone();
+        Box::pin(async move { cameras })
+    }
+
+    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+        let plan = self.plan.lock().unwrap().clone();
+        Box::pin(async move { plan })
+    }
+}
+
+/// How a held point lets go: when the test sends, or never, as a process that died there.
+pub enum Release {
+    Gate(oneshot::Receiver<()>),
+    Never,
+}
+
+/// One armed pause: the first sender resolves when the task reached it.
+pub struct Hold {
+    reached: oneshot::Sender<()>,
+    release: Release,
+}
+
+impl Hold {
+    fn wait(self) -> BoxFuture<'static, ()> {
+        let _ = self.reached.send(());
+        Box::pin(async move {
+            match self.release {
+                Release::Gate(release) => {
+                    let _ = release.await;
+                }
+                Release::Never => std::future::pending::<()>().await,
+            }
+        })
+    }
+}
+
+/// The archive test points. Each armed pause is taken by the first task that meets it.
+pub struct Hooks {
+    /// A pause before the export entry whose name ends with the string.
+    export_pause: Mutex<Option<(String, Hold)>>,
+    exports_ended: watch::Sender<usize>,
+    upload_pause: Mutex<Option<Hold>>,
+    commit_pause: Mutex<Option<Hold>>,
+    /// Staging writes of entries whose name ends with the string fail as on a full disk.
+    failing_write: Mutex<Option<String>>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Hooks {
+            export_pause: Mutex::default(),
+            exports_ended: watch::channel(0).0,
+            upload_pause: Mutex::default(),
+            commit_pause: Mutex::default(),
+            failing_write: Mutex::default(),
+        }
+    }
+}
+
+fn hold(release: Release) -> (Hold, oneshot::Receiver<()>) {
+    let (reached, at) = oneshot::channel();
+    (Hold { reached, release }, at)
+}
+
+impl Hooks {
+    /// Pauses the next export before the entry whose name ends with `suffix`. The receiver
+    /// resolves when it got there; sending on the sender lets it go on.
+    pub fn pause_export_at(&self, suffix: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (release, released) = oneshot::channel();
+        let (held, at) = hold(Release::Gate(released));
+        *self.export_pause.lock().unwrap() = Some((suffix.to_owned(), held));
+        (at, release)
+    }
+
+    /// Waits until `count` export streams ended.
+    pub async fn until_exports_ended(&self, count: usize) {
+        let mut ended = self.exports_ended.subscribe();
+        ended
+            .wait_for(|seen| *seen >= count)
+            .await
+            .expect("the hooks hold the sender");
+    }
+
+    pub fn exports_ended(&self) -> usize {
+        *self.exports_ended.borrow()
+    }
+
+    /// The next import stops for good once its upload is in staging, as a process that died.
+    pub fn die_after_upload(&self) -> oneshot::Receiver<()> {
+        let (held, at) = hold(Release::Never);
+        *self.upload_pause.lock().unwrap() = Some(held);
+        at
+    }
+
+    /// The next import stops for good after its first sortie's files moved, before that commit.
+    pub fn die_before_commit(&self) -> oneshot::Receiver<()> {
+        let (held, at) = hold(Release::Never);
+        *self.commit_pause.lock().unwrap() = Some(held);
+        at
+    }
+
+    pub fn fail_staging_writes_of(&self, suffix: &str) {
+        *self.failing_write.lock().unwrap() = Some(suffix.to_owned());
+    }
+}
+
+impl ArchiveHooks for Hooks {
+    fn before_export_entry(&self, name: &str) -> BoxFuture<'static, ()> {
+        let mut pause = self.export_pause.lock().unwrap();
+        match pause.take() {
+            Some((suffix, held)) if name.ends_with(&suffix) => held.wait(),
+            other => {
+                *pause = other;
+                Box::pin(async {})
+            }
+        }
+    }
+
+    fn export_ended(&self) {
+        self.exports_ended.send_modify(|count| *count += 1);
+    }
+
+    fn after_upload(&self) -> BoxFuture<'static, ()> {
+        match self.upload_pause.lock().unwrap().take() {
+            Some(held) => held.wait(),
+            None => Box::pin(async {}),
+        }
+    }
+
+    fn before_import_commit(&self, _: &SortieKey) -> BoxFuture<'static, ()> {
+        match self.commit_pause.lock().unwrap().take() {
+            Some(held) => held.wait(),
+            None => Box::pin(async {}),
+        }
+    }
+
+    fn staging_write(&self, name: &str) -> std::io::Result<()> {
+        match self.failing_write.lock().unwrap().as_deref() {
+            Some(suffix) if name.ends_with(suffix) => Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "the test filled the disk",
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

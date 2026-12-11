@@ -10,5 +10,5 @@ pub mod key;
 pub mod pairing;
 pub mod pin;
 
-pub use key::{GcsIdentity, IdentityError, KeyOrigin};
+pub use key::{GcsIdentity, IdentityError, KeyOrigin, RecordDomain};
 pub use pin::{PinRefusal, PinVerifier};

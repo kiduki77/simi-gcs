@@ -380,10 +380,15 @@ pub(crate) enum SlotHolder {
     Retrieval,
     Release,
     Deletion,
+    /// An export stream, from before its manifest until it ends, drops or stalls.
+    Export,
+    /// An import's commit of the sortie.
+    Import,
 }
 
 /// Why [`Inner::reserve`] refused. `Held(Retrieval)` answers `retrieval_in_progress`,
-/// `Held(Release)` `release_in_progress`, `Held(Deletion)` `sortie_deletion_in_progress`, `Closed`
+/// `Held(Release)` `release_in_progress`, `Held(Deletion)` `sortie_deletion_in_progress`,
+/// `Held(Export)` `sortie_export_in_progress`, `Held(Import)` `sortie_import_in_progress`, `Closed`
 /// `internal_error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
@@ -398,6 +403,8 @@ impl From<Refused> for RecordsError {
             Refused::Held(SlotHolder::Retrieval) => RecordsError::RetrievalInProgress,
             Refused::Held(SlotHolder::Release) => RecordsError::ReleaseInProgress,
             Refused::Held(SlotHolder::Deletion) => RecordsError::SortieDeletionInProgress,
+            Refused::Held(SlotHolder::Export) => RecordsError::SortieExportInProgress,
+            Refused::Held(SlotHolder::Import) => RecordsError::SortieImportInProgress,
             Refused::Closed => RecordsError::Storage,
         }
     }
@@ -1510,7 +1517,7 @@ pub struct ArchiveUsage {
         (status = 202, body = RetrievalJob),
         (status = 400, description = "unknown_sortie_file or no_files_chosen"),
         (status = 404, description = "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"),
-        (status = 409, description = "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, sortie_generation_regressed or gcs_storage_insufficient"),
         (status = 502, description = "companion_listing_failed"),
         (status = 503, description = "companion_unreachable"),
     ))]

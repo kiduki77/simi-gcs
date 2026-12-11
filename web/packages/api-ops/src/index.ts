@@ -515,6 +515,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/survey/road-zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roads in and around the area as candidate avoid zones, from imported world packages' road
+         *     layers when one meets the area, else from the V-World road layers kept on this PC. Never calls V-World.
+         */
+        post: operations["survey_road_zones"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts an automatic survey run. Refusals, the plan and progress come with the run: read it
+         *     with `GET /missions/survey/runs/{id}` or follow the app stream's `ops` `survey_run`.
+         */
+        post: operations["start_survey_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/survey/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One run: its stage and progress, then its plan or refusal. */
+        get: operations["get_survey_run"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancels a running run; its workers stop at their next check and it ends `cancelled`. A
+         *     finished run is left as it was.
+         */
+        delete: operations["cancel_survey_run"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/survey/split": {
         parameters: {
             query?: never;
@@ -779,6 +840,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Held sorties, newest first, then those without a time. */
+        get: operations["list_sorties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sortie counts and flight seconds per local day of a month. */
+        get: operations["sortie_calendar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/delete": {
         parameters: {
             query?: never;
@@ -813,7 +908,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
+    "/api/ops/v1/sorties/export": {
         parameters: {
             query?: never;
             header?: never;
@@ -821,6 +916,64 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
+        /**
+         * Exports held sorties to one signed `.simisortie` file, streamed. Every chosen sortie stays
+         *     reserved until the stream ends, drops, or its client reads nothing for 60 s.
+         */
+        post: operations["export_sorties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imports a `.simisortie` file. Nothing is published before the signature and every entry
+         *     verified; each sortie then commits on its own and answers its outcome.
+         */
+        post: operations["import_sorties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The precomputed map tracks of up to 50 sorties. */
+        get: operations["sortie_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One held sortie and the sorties it is compared with. */
+        get: operations["sortie_view"];
         put?: never;
         post?: never;
         /**
@@ -1754,6 +1907,17 @@ export interface components {
         CacheRebuildRequest: {
             keys?: components["schemas"]["SortieKeyRef"][] | null;
         };
+        CalendarDay: {
+            /** Format: int64 */
+            count: number;
+            /** @description `YYYY-MM-DD`, local. */
+            day: string;
+            /**
+             * Format: int64
+             * @description The day's summed arm-to-disarm milliseconds, rounded to whole seconds.
+             */
+            flight_s: number;
+        };
         Capture: {
             /** Format: int64 */
             bytes: number;
@@ -2048,6 +2212,18 @@ export interface components {
             /** @enum {string} */
             verb: "motor_stop";
         };
+        /** @description A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling. */
+        CompareEntry: {
+            key: string;
+            /** @enum {string} */
+            state: "missing";
+        } | {
+            key: string;
+            reach: components["schemas"]["Reach"];
+            sortie: components["schemas"]["SortieSummary"];
+            /** @enum {string} */
+            state: "held";
+        };
         /** @enum {string} */
         ConfirmedBy: "ack" | "telemetry";
         /**
@@ -2070,6 +2246,7 @@ export interface components {
         };
         /** @description A corridor survey: passes parallel to `geometry.centerline`, flown back and forth. */
         CorridorIntent: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
             capture: components["schemas"]["SurveyCapture"];
             geometry: components["schemas"]["CorridorGeometry"];
             path?: components["schemas"]["CorridorPath"] | null;
@@ -2086,6 +2263,8 @@ export interface components {
             /** @description The line as drawn, from its start. Flight starts on the first pass at this end. */
             centerline: components["schemas"]["PlanPoint"][];
             pattern: components["schemas"]["SurveyPattern"];
+            /** @description Names the survey in the plan's basis. */
+            survey_id: string;
             /**
              * Format: double
              * @description Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.
@@ -2248,7 +2427,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -2257,6 +2436,11 @@ export interface components {
              * @description Pass as `before` for the next older page. `None` when this page is the last.
              */
             next_before?: number | null;
+        };
+        /** @description Which media to include. Every other file of each sortie is always included. */
+        ExportMedia: {
+            photos: boolean;
+            video: boolean;
         };
         FeatureList: {
             features: components["schemas"]["FeatureView"][];
@@ -2390,6 +2574,247 @@ export interface components {
         FixType: "no_gps" | "no_fix" | "fix2d" | "fix3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp" | {
             /** Format: int32 */
             other: number;
+        };
+        /** @description The closest two vehicles come. */
+        FleetApproach: {
+            a: string;
+            at: components["schemas"]["PlanPoint"];
+            b: string;
+            conflict: boolean;
+            /** Format: double */
+            horizontal_m: number;
+            /** Format: double */
+            vertical_m: number;
+        };
+        /** @description Two vehicles whose survey stretches come within the horizontal minimum, separated in time. */
+        FleetBoundaryTiming: {
+            /** @description Index of the vehicle that passes first. */
+            first: number;
+            ok: boolean;
+            second: number;
+            /**
+             * Format: int64
+             * @description The gap left at worst: flight times off by 30 % and launches 120 s apart.
+             */
+            worst_gap_s: number;
+        };
+        FleetChecks: {
+            /** @description Each pair of vehicles' closest approach, closest first. */
+            approaches: components["schemas"]["FleetApproach"][];
+            boundary_timings: components["schemas"]["FleetBoundaryTiming"][];
+            coverage: components["schemas"]["FleetCoverage"];
+            /**
+             * Format: double
+             * @description The least horizontal gap between two vehicles' paths outside 50 m of the homes. `null`
+             *     for one vehicle.
+             */
+            horizontal_margin_m?: number | null;
+            /**
+             * Format: double
+             * @description Survey route length more than 1 m outside the area.
+             */
+            outside_area_m: number;
+            /** Format: double */
+            soft_zone_m: number;
+        };
+        FleetCoverage: {
+            /**
+             * Format: double
+             * @description Area samples seen by at least five photos.
+             */
+            multi_view_pct: number;
+            /** Format: int32 */
+            photos: number;
+            /**
+             * Format: double
+             * @description Area samples seen by at least one photo.
+             */
+            seen_once_pct: number;
+        };
+        /** @description A point of a vehicle's flight, altitude above its home. */
+        FleetFlightPoint: {
+            /** Format: double */
+            alt_m: number;
+            /** Format: double */
+            lat_deg: number;
+            /** Format: double */
+            lon_deg: number;
+        };
+        /** @enum {string} */
+        FleetObjective: "fastest" | "max_separation";
+        FleetPattern: {
+            /** @enum {string} */
+            kind: "parallel";
+        } | {
+            datum: components["schemas"]["PlanPoint"];
+            /** @enum {string} */
+            kind: "expanding_square";
+        };
+        /**
+         * @description The route engine is the same; the judgement differs. A search sweeps once; ortho and 3D need
+         *     several views of every point.
+         * @enum {string}
+         */
+        FleetPurpose: "ortho" | "model3d" | "search";
+        /** @description A refusal and the facts that explain it. */
+        FleetRejection: {
+            code: components["schemas"]["FleetRejectionCode"];
+            params: Record<string, unknown>;
+        };
+        /**
+         * @description Why no plan came out.
+         * @enum {string}
+         */
+        FleetRejectionCode: "survey_request_invalid" | "survey_vehicle_count" | "survey_homes_too_close" | "survey_home_too_far" | "survey_area_invalid" | "survey_zone_invalid" | "survey_area_all_excluded" | "survey_altitude_out_of_range" | "survey_camera_invalid" | "survey_transit_layers_short" | "survey_no_allocation" | "survey_no_feasible_plan" | "survey_boundary_time_gap_short" | "survey_battery_exceeded" | "survey_terrain_incomplete" | "survey_terrain_clearance" | "survey_terrain_ceiling" | "survey_cross_pass_items" | "survey_cross_pass_conflict";
+        /** @description A checked automatic survey plan. */
+        FleetSurveyPlan: {
+            /** Format: double */
+            alt_m: number;
+            candidates_considered: number;
+            checks: components["schemas"]["FleetChecks"];
+            /**
+             * Format: double
+             * @description The speed the times assume; the plan sets it before the survey (PX4's default 5 m/s took
+             *     twice as long as a 10 m/s plan).
+             */
+            cruise_speed_ms: number;
+            engine_version: string;
+            /**
+             * Format: double
+             * @description The fastest plan that passed every check, before the separation objective chose.
+             */
+            fastest_feasible_s: number;
+            /** Format: double */
+            gsd_m_per_px: number;
+            /** @description SHA-256 of the engine version, the request and the terrain window. */
+            input_hash: string;
+            landing_order: number[];
+            launch_order: number[];
+            /** Format: double */
+            launch_spread_s: number;
+            line_count: number;
+            /** Format: double */
+            line_spacing_m: number;
+            /** Format: double */
+            makespan_s: number;
+            /** Format: double */
+            sweep_deg: number;
+            terrain: components["schemas"]["FleetTerrainCheck"];
+            /** @description The operator must launch every vehicle within `launch_spread_s` of the first. */
+            time_separated_boundary: boolean;
+            /** Format: double */
+            trigger_distance_m: number;
+            vehicles: components["schemas"]["FleetVehiclePlan"][];
+        };
+        /** @description A request for an automatic survey run: `POST /missions/survey/runs`. */
+        FleetSurveyRequest: {
+            /** @description The polygon ring as drawn, not closed, 3 to 200 points. */
+            area: components["schemas"]["PlanPoint"][];
+            /**
+             * @description Places flown over less where it can be helped, not forbidden (a geofence forbids). The
+             *     operator approved each one.
+             */
+            avoid_zones?: components["schemas"]["PlanPoint"][][];
+            /**
+             * Format: double
+             * @description 3 to 60 minutes. Left out, flight time is not limited.
+             */
+            battery_minutes?: number | null;
+            /** @description The camera every vehicle carries (old issue #504: the mounted camera decides). */
+            camera: components["schemas"]["SurveyCamera"];
+            /**
+             * Format: double
+             * @description 2 to 15 m/s. The plan puts a speed change before the survey so the vehicles fly it.
+             */
+            cruise_speed_ms: number;
+            /**
+             * Format: double
+             * @description -90 is nadir, down to -30.
+             */
+            gimbal_pitch_deg: number;
+            /** Format: double */
+            max_alt_m: number;
+            /**
+             * Format: double
+             * @description The altitude the GSD asks for must fall in `min_alt_m..=max_alt_m`; transit layers fit
+             *     under `max_alt_m`.
+             */
+            min_alt_m: number;
+            objective: components["schemas"]["FleetObjective"];
+            overlap: components["schemas"]["Overlap"];
+            pattern: components["schemas"]["FleetPattern"];
+            purpose: components["schemas"]["FleetPurpose"];
+            /** Format: double */
+            target_gsd_m_per_px: number;
+            /** @description One to four. Each vehicle takes off from and lands at its home. */
+            vehicles: components["schemas"]["FleetVehicle"][];
+        };
+        /**
+         * @description Whether the plan was checked against the ground. Unchecked is never reported as clear: the
+         *     plan then assumes flat ground and says so.
+         */
+        FleetTerrainCheck: {
+            /** @enum {string} */
+            kind: "checked";
+            /** Format: double */
+            min_clearance_m: number;
+            source: string;
+            surface_kind: string;
+        } | {
+            /** @enum {string} */
+            kind: "not_checked";
+            reason: components["schemas"]["FleetTerrainGap"];
+        };
+        /**
+         * @description Why the plan was not checked against the ground.
+         * @enum {string}
+         */
+        FleetTerrainGap: "no_data" | "too_large";
+        FleetVehicle: {
+            home: components["schemas"]["PlanPoint"];
+            /** @description 1 to 40 characters. */
+            name: string;
+        };
+        /** @description One vehicle's share. */
+        FleetVehiclePlan: {
+            basis?: components["schemas"]["SurveyBasis"] | null;
+            cells: number;
+            /**
+             * @description The sweep lines it flies, from 1. An expanding square puts the spiral piece (from the
+             *     inside, 1) in both.
+             */
+            first_line: number;
+            /** @description Home to home, altitudes above this vehicle's home. */
+            flight_path: components["schemas"]["FleetFlightPoint"][];
+            /** Format: double */
+            flight_s: number;
+            /**
+             * Format: double
+             * @description Its home's ground above the first vehicle's home's ground; 0 without terrain.
+             */
+            home_offset_m: number;
+            index: number;
+            last_line: number;
+            /**
+             * Format: double
+             * @description Its transit layer above its home.
+             */
+            layer_m: number;
+            name: string;
+            /** @description The line end nearest its home. */
+            rally: components["schemas"]["PlanPoint"];
+            /** @description Whether it leaves and rejoins the layer on a slope rather than straight up and down. */
+            slope_in: boolean;
+            slope_out: boolean;
+            /**
+             * Format: double
+             * @description Length flown inside avoid zones.
+             */
+            soft_zone_m: number;
+            /** Format: double */
+            survey_length_m: number;
+            /** @description The survey stretch at the survey altitude. */
+            survey_route: components["schemas"]["PlanPoint"][];
         };
         /** @description `POST /vehicles/{sysid}/flight-log/yield` answer. */
         FlightLogYield: {
@@ -2558,6 +2983,16 @@ export interface components {
              * @description A `.simiworld` archive of profile `gcs`.
              */
             file: string;
+        };
+        /** @enum {string} */
+        ImportOutcome: "indexed" | "replaced" | "repaired" | "unchanged" | "refused";
+        ImportRefusal: {
+            code: string;
+            params: Record<string, unknown>;
+        };
+        ImportSigner: {
+            fingerprint: string;
+            trust: components["schemas"]["SignerTrust"];
         };
         Imported: {
             mission: components["schemas"]["Mission"];
@@ -2827,6 +3262,27 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "listing_invalid";
+        };
+        /** @description A sortie's map track at its held generation. */
+        MapTrack: {
+            /** @description `[lat, lon]` of the first located sample. */
+            arm?: number[] | null;
+            bounds?: components["schemas"]["TrackBounds"] | null;
+            end?: components["schemas"]["TrackEnd"] | null;
+            /** Format: int64 */
+            generation: number;
+            /** Format: double */
+            max_alt_rel_m?: number | null;
+            /** @description `[lat, lon]` of every `stride`-th located sample, at most 1000. */
+            points: number[][];
+            position: components["schemas"]["TrackPosition"];
+            /** Format: int32 */
+            stride: number;
+            /**
+             * Format: int64
+             * @description Located samples before thinning.
+             */
+            total: number;
         };
         /** @description What MediaMTX sends (`authMethod: http`). */
         MediaAuthRequest: {
@@ -3676,6 +4132,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Whether a compared sortie stays in the group: it must chain within 500 m of the first placed
+         *     sortie of the group, the viewed one first.
+         * @enum {string}
+         */
+        Reach: "chosen" | "too_far" | "no_position" | "not_ready";
         /** @description Why one read gave nothing. */
         ReadFailure: {
             /** @enum {string} */
@@ -3863,6 +4325,30 @@ export interface components {
             revisions: components["schemas"]["RevisionInfo"][];
         };
         /**
+         * @description What a zone was made from.
+         * @enum {string}
+         */
+        RoadShape: "area" | "link";
+        /**
+         * @description Which data the zones came from.
+         * @enum {string}
+         */
+        RoadSource: "world_package" | "vworld" | "none";
+        RoadZone: {
+            label: string;
+            /** @description The ring, not closed. */
+            polygon: components["schemas"]["PlanPoint"][];
+            shape: components["schemas"]["RoadShape"];
+        };
+        RoadZones: {
+            source: components["schemas"]["RoadSource"];
+            zones: components["schemas"]["RoadZone"][];
+        };
+        RoadZonesRequest: {
+            /** @description The survey area ring as drawn, not closed, 3 to 200 points. */
+            area: components["schemas"]["PlanPoint"][];
+        };
+        /**
          * @description Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
          *     as fields, so a version 1 document reads as "nothing set".
          */
@@ -3956,6 +4442,8 @@ export interface components {
         };
         /** @enum {string} */
         ShapeKind: "polygon" | "polyline" | "point";
+        /** @enum {string} */
+        SignerTrust: "own" | "accepted";
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -3988,6 +4476,23 @@ export interface components {
             refusal?: components["schemas"]["DeleteRefusal"] | null;
             release_state?: components["schemas"]["SortieReleaseState"] | null;
             sortie_id: string;
+        };
+        /** @description One month's sorties by local start day, or `unavailable` when the index could not be read. */
+        SortieCalendar: {
+            /** @description Only days with a sortie, in order. */
+            days: components["schemas"]["CalendarDay"][];
+            /** @description `YYYY-MM`. */
+            month: string;
+            /** @enum {string} */
+            storage: "ok";
+            /**
+             * Format: int64
+             * @description Matching sorties without an arm time, which no day can hold.
+             */
+            undated: number;
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
         };
         /** @description One key of a batch delete. */
         SortieDeleteKey: {
@@ -4023,6 +4528,12 @@ export interface components {
             release_state?: components["schemas"]["SortieReleaseState"] | null;
             sortie_id: string;
         };
+        /** @description `POST /sorties/export`. */
+        SortieExportRequest: {
+            /** @description 1 to 200 held sorties. */
+            keys: components["schemas"]["SortieKeyRef"][];
+            media: components["schemas"]["ExportMedia"];
+        };
         /**
          * @description A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
          *     in lowercase hex, and its size.
@@ -4034,10 +4545,45 @@ export interface components {
             role: string;
             sha256: string;
         };
+        SortieImport: {
+            /** @description sha256 of the uploaded file, lowercase hex. */
+            archive_sha256: string;
+            results: components["schemas"]["SortieImportResult"][];
+            signer: components["schemas"]["ImportSigner"];
+        };
+        SortieImportResult: {
+            device_id: string;
+            /**
+             * Format: int64
+             * @description Files of the archive a held generation does not hold and that were not added.
+             */
+            files_not_added: number;
+            /** Format: int64 */
+            generation: number;
+            outcome: components["schemas"]["ImportOutcome"];
+            refusal?: components["schemas"]["ImportRefusal"] | null;
+            sortie_id: string;
+        };
         /** @description A sortie key as a request names it. It may not parse. */
         SortieKeyRef: {
             device_id: string;
             sortie_id: string;
+        };
+        /** @description A page of held sorties, or `unavailable` when the index could not be read. */
+        SortiePage: {
+            items: components["schemas"]["SortieSummary"][];
+            /** @description Pass as `cursor` for the next page. `None` when this page is the last. */
+            next_cursor?: string | null;
+            /** @enum {string} */
+            storage: "ok";
+            /**
+             * Format: int64
+             * @description Every match, not only this page.
+             */
+            total: number;
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
         };
         SortieProblem: {
             device_id: string;
@@ -4097,6 +4643,47 @@ export interface components {
         SortieReleaseState: "pending" | "released" | "unknown" | "refused";
         /** @enum {string} */
         SortieReleaseVehicleReason: "released_by_gcs" | "disk_floor" | "unknown";
+        /** @description A held sortie in a list. */
+        SortieSummary: {
+            archive_state: components["schemas"]["ArchiveState"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds, only when the vehicle stamped it on GPS UTC.
+             */
+            armed_at_ms?: number | null;
+            device_id: string;
+            /** Format: int64 */
+            disarmed_at_ms?: number | null;
+            end_reason: components["schemas"]["EndReason"];
+            /**
+             * Format: int64
+             * @description Whole seconds from arm to disarm, when both are stamped and the disarm is not earlier.
+             */
+            flight_s?: number | null;
+            /** Format: int64 */
+            generation: number;
+            holding: components["schemas"]["Holding"];
+            origin: components["schemas"]["RecordOrigin"];
+            sortie_id: string;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
+        /** @description The tracks of the named sorties, or `unavailable` when the index or the cache could not be read. */
+        SortieTracks: {
+            /** @enum {string} */
+            storage: "ok";
+            /** @description One per distinct key, in request order. */
+            tracks: components["schemas"]["TrackEntry"][];
+        } | {
+            /** @enum {string} */
+            storage: "unavailable";
+        };
+        /** @description One held sortie and the sorties compared with it. */
+        SortieView: {
+            sortie: components["schemas"]["SortieSummary"];
+            /** @description One per distinct `with` key other than the sortie itself, in request order. */
+            with: components["schemas"]["CompareEntry"][];
+        };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";
         SourceSwitch: {
@@ -4290,6 +4877,33 @@ export interface components {
             kind: "camera";
             overlap: components["schemas"]["Overlap"];
         };
+        /** @description One automatic survey run. */
+        SurveyRun: {
+            /** @description Asked to stop; the workers stop at their next check. */
+            cancel_requested: boolean;
+            /** @description Progress within the stage. */
+            done: number;
+            /** Format: int64 */
+            finished_at?: number | null;
+            id: string;
+            plan?: components["schemas"]["FleetSurveyPlan"] | null;
+            rejection?: components["schemas"]["FleetRejection"] | null;
+            stage: components["schemas"]["SurveyRunStage"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            status: components["schemas"]["SurveyRunStatus"];
+            total: number;
+        };
+        /**
+         * @description Where a run is.
+         * @enum {string}
+         */
+        SurveyRunStage: "input" | "terrain" | "search" | "check" | "coverage";
+        /** @enum {string} */
+        SurveyRunStatus: "running" | "done" | "rejected" | "cancelled" | "failed";
         /** @description One vehicle's piece and its survey. */
         SurveyShare: {
             area: components["schemas"]["PlanPoint"][];
@@ -4328,6 +4942,49 @@ export interface components {
         TerrainSurface: "dsm" | "dtm";
         /** @enum {string} */
         TileLayer: "base" | "satellite";
+        /** @description The box around every located sample, including those the thinning dropped. */
+        TrackBounds: {
+            /** Format: double */
+            east: number;
+            /** Format: double */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
+        /** @description The last located sample, unthinned. */
+        TrackEnd: {
+            kind: components["schemas"]["TrackEndKind"];
+            /** @description `[lat, lon]`. */
+            point: number[];
+        };
+        /**
+         * @description How the track ends. Only a disarm the vehicle saw is a landing; any other end is the last
+         *     sample, which may be where the link was lost (spec REC-03).
+         * @enum {string}
+         */
+        TrackEndKind: "disarm" | "last_sample";
+        /** @description One sortie's track. `key` is `device_id/sortie_id` in its one spelling. */
+        TrackEntry: {
+            key: string;
+            /** @enum {string} */
+            state: "ready";
+            track: components["schemas"]["MapTrack"];
+        } | {
+            key: string;
+            /** @enum {string} */
+            state: "not_ready";
+        } | {
+            key: string;
+            /** @enum {string} */
+            state: "missing";
+        };
+        /**
+         * @description Whether the sortie's position channel is in the archive.
+         * @enum {string}
+         */
+        TrackPosition: "held" | "not_held";
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -5335,7 +5992,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -6031,6 +6688,194 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CorridorSurveyResult"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    survey_road_zones: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoadZonesRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoadZones"];
+                };
+            };
+            /** @description `survey_area_invalid` or `road_layer_unreadable` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetSurveyRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_busy` with the running run's `id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_survey_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyRun"];
+                };
+            };
+            /** @description `survey_run_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -6823,6 +7668,116 @@ export interface operations {
             };
         };
     };
+    list_sorties: {
+        parameters: {
+            query?: {
+                /** @description First local day, `YYYY-MM-DD`. Needs `tz_offset_minutes`. */
+                from?: string;
+                /** @description Last local day, `YYYY-MM-DD`, inclusive. Needs `tz_offset_minutes`. */
+                to?: string;
+                /** @description Minutes east of UTC of the local days, -720 to 840. */
+                tz_offset_minutes?: number;
+                /** @description Comma-separated sysids, 1 to 250. */
+                sysid?: string;
+                origin?: "real" | "sim";
+                /** @description The `next_cursor` of the page before. */
+                cursor?: string;
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortiePage"];
+                };
+            };
+            /** @description invalid_query or bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_calendar: {
+        parameters: {
+            query: {
+                /** @description `YYYY-MM`. */
+                month: string;
+                /** @description Minutes east of UTC of the local days, -720 to 840. */
+                tz_offset_minutes?: number;
+                /** @description Comma-separated sysids, 1 to 250. */
+                sysid?: string;
+                origin?: "real" | "sim";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieCalendar"];
+                };
+            };
+            /** @description invalid_query or bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     delete_sorties: {
         parameters: {
             query?: never;
@@ -6920,6 +7875,275 @@ export interface operations {
             };
         };
     };
+    export_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SortieExportRequest"];
+            };
+        };
+        responses: {
+            /** @description The archive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description no_sorties_chosen, too_many_sorties or sortie_export_too_large */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held with device_id and sortie_id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_verified, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress, each with device_id and sortie_id */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_sorties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The certificate fingerprint of a signer that is not this GCS, which an admin accepts. */
+                accept_signer: string | null;
+                /** @description Imports a sortie this GCS deleted. */
+                include_deleted: boolean;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieImport"];
+                };
+            };
+            /** @description upload_incomplete */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description accept_signer named by an operator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description upload_timeout */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_signer_unknown, archive_import_running or gcs_storage_insufficient */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no Content-Length */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description archive_signature_invalid, archive_invalid, archive_version_unsupported or archive_corrupt */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_tracks: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated `device_id/sortie_id`, at most 50 distinct. */
+                keys?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieTracks"];
+                };
+            };
+            /** @description sortie_keys_empty, sortie_keys_too_many or invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_view: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated `device_id/sortie_id` to compare with, at most 11 distinct. */
+                with?: string;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieView"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_keys_too_many or invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     delete_sortie: {
         parameters: {
             query?: never;
@@ -6958,7 +8182,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed */
+            /** @description retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7023,7 +8247,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
+            /** @description vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8309,7 +9533,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
+            /** @description vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, sortie_generation_regressed or gcs_storage_insufficient */
             409: {
                 headers: {
                     [name: string]: unknown;

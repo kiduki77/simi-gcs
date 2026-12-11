@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
+use crate::cards::{CardState, StaleReason};
 use crate::settings::ProviderId;
 
 #[derive(Debug)]
@@ -28,7 +29,24 @@ pub enum AssistantError {
     /// A tool call found the operator's session ended (logout, expiry, or a role change), so the
     /// conversation is closed.
     SessionEnded,
+    /// No card by that id belongs to the caller.
+    CardNotFound,
+    /// The card was approved at or after its expiry. Nothing was sent.
+    CardExpired,
+    /// The card already ran, is running, or can no longer run.
+    CardNotPending(CardState),
+    /// A basis value changed or could not be read. Nothing was sent.
+    CardStale {
+        source_id: String,
+        path: String,
+        reason: StaleReason,
+    },
+    /// The tool of one of the card's requests is no longer a card tool for the same route.
+    /// Nothing was sent.
+    CardRouteUnavailable(String),
     Storage,
+    /// The card's task panicked; the card ended `interrupted`.
+    Internal,
 }
 
 impl AssistantError {
@@ -57,15 +75,24 @@ impl DomainError for AssistantError {
             AssistantError::LocalOnly => "local_only",
             AssistantError::BrowserRefused => "browser_refused",
             AssistantError::SessionEnded => "assistant_session_ended",
-            AssistantError::Storage => "internal_error",
+            AssistantError::CardNotFound => "card_not_found",
+            AssistantError::CardExpired => "card_expired",
+            AssistantError::CardNotPending(_) => "card_not_pending",
+            AssistantError::CardStale { .. } => "card_stale",
+            AssistantError::CardRouteUnavailable(_) => "card_route_unavailable",
+            AssistantError::Storage | AssistantError::Internal => "internal_error",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            AssistantError::ConversationNotFound | AssistantError::UnknownProvider => {
-                StatusCode::NOT_FOUND
-            }
+            AssistantError::ConversationNotFound
+            | AssistantError::UnknownProvider
+            | AssistantError::CardNotFound => StatusCode::NOT_FOUND,
+            AssistantError::CardExpired
+            | AssistantError::CardNotPending(_)
+            | AssistantError::CardStale { .. }
+            | AssistantError::CardRouteUnavailable(_) => StatusCode::CONFLICT,
             AssistantError::NoProvider | AssistantError::Unreachable(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -75,7 +102,7 @@ impl DomainError for AssistantError {
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
             AssistantError::LocalOnly | AssistantError::BrowserRefused => StatusCode::FORBIDDEN,
             AssistantError::SessionEnded => StatusCode::UNAUTHORIZED,
-            AssistantError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+            AssistantError::Storage | AssistantError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -83,6 +110,24 @@ impl DomainError for AssistantError {
         let mut params = Params::new();
         if let Some(provider) = self.provider() {
             params.insert("provider".to_owned(), provider.as_str().into());
+        }
+        match self {
+            AssistantError::CardNotPending(state) => {
+                params.insert("state".to_owned(), state.as_str().into());
+            }
+            AssistantError::CardStale {
+                source_id,
+                path,
+                reason,
+            } => {
+                params.insert("source_id".to_owned(), source_id.as_str().into());
+                params.insert("path".to_owned(), path.as_str().into());
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            AssistantError::CardRouteUnavailable(tool) => {
+                params.insert("tool".to_owned(), tool.as_str().into());
+            }
+            _ => {}
         }
         params
     }

@@ -142,6 +142,21 @@ fn custom_mode_flag() -> f32 {
     f32::from(MavModeFlag::MAV_MODE_FLAG_CUSTOM_MODE_ENABLED.bits())
 }
 
+/// What one MAV_CMD_PREFLIGHT_CALIBRATION calibrates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CalibrationSensor {
+    Gyro,
+    /// PX4's compass calibration. ArduPilot calibrates compasses with
+    /// [`CommandLong::start_mag_cal`].
+    Compass,
+    /// Six-side accelerometer calibration.
+    Accel,
+    /// Board level, from one flat attitude.
+    Level,
+    /// ArduPilot's simple accelerometer calibration, from one flat attitude.
+    SimpleAccel,
+}
+
 impl CommandLong {
     fn new(command: MavCmd, params: [f32; 7]) -> Self {
         Self { command, params }
@@ -233,6 +248,54 @@ impl CommandLong {
             ],
         };
         Ok(Self::new(MavCmd::MAV_CMD_CONDITION_YAW, params))
+    }
+
+    /// Reboots the autopilot. Param 6 stays 0: the vehicle keeps its own refusal while armed.
+    pub fn reboot_autopilot() -> Self {
+        Self::new(
+            MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+    }
+
+    /// Starts one sensor calibration with MAV_CMD_PREFLIGHT_CALIBRATION.
+    pub fn preflight_calibration(sensor: CalibrationSensor) -> Self {
+        let mut params = [0.0; 7];
+        match sensor {
+            CalibrationSensor::Gyro => params[0] = 1.0,
+            CalibrationSensor::Compass => params[1] = 1.0,
+            CalibrationSensor::Accel => params[4] = 1.0,
+            CalibrationSensor::Level => params[4] = 2.0,
+            CalibrationSensor::SimpleAccel => params[4] = 4.0,
+        }
+        Self::new(MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, params)
+    }
+
+    /// Puts the vehicle in RC calibration: ArduPilot and PX4 ignore RC input until
+    /// [`CommandLong::calibration_cancel`].
+    pub fn rc_calibration() -> Self {
+        Self::new(
+            MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        )
+    }
+
+    /// The all-zero MAV_CMD_PREFLIGHT_CALIBRATION. PX4 cancels a running sensor calibration with
+    /// it, and both firmwares leave RC calibration.
+    pub fn calibration_cancel() -> Self {
+        Self::new(MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, [0.0; 7])
+    }
+
+    /// ArduPilot's onboard compass calibration of every compass, saved when it succeeds.
+    pub fn start_mag_cal() -> Self {
+        Self::new(
+            MavCmd::MAV_CMD_DO_START_MAG_CAL,
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        )
+    }
+
+    pub fn cancel_mag_cal() -> Self {
+        Self::new(MavCmd::MAV_CMD_DO_CANCEL_MAG_CAL, [0.0; 7])
     }
 
     /// Asks for one message once. Harmless on every firmware, so it also probes a command path.

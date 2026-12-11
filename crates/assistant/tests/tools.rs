@@ -618,14 +618,16 @@ async fn forbidden_routes_absent() {
             "ops_get_vehicle",
             "ops_list_missions",
             "ops_list_vehicles",
+            "ops_put_param",
         ],
-        "a Proposal is never offered as a call, nor an admin route to an operator"
+        "a Proposal is offered as a card tool, never an admin route to an operator"
     );
     assert_eq!(payload(&replies[1]), json!({ "error": "unknown_tool" }));
     assert_eq!(payload(&replies[2]), json!({ "error": "unknown_tool" }));
     assert_eq!(
         payload(&replies[3]),
-        json!({ "error": "needs_approval_card" })
+        json!({ "error": "invalid_basis" }),
+        "a Proposal call without a basis drafts nothing (G7-03)"
     );
     assert_eq!(
         payload(&replies[4]),
