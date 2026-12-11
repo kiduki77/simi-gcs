@@ -6,10 +6,13 @@ observer = "tcp:127.0.0.1:15761"
 # PX4 shares mavp2p's network namespace, so its GCS instance's default target
 # 127.0.0.1:14550 is mavp2p's UDP server. The image entrypoint is bypassed because
 # it rewrites that target to host.docker.internal on Docker Desktop.
+# stdin_open: without it stdin is at EOF, and the pxh shell reprints its prompt on every
+# EOF read, spinning a core and flooding the log (#143). An open stdin blocks the read.
 [services.px4]
 image = "px4"
 entrypoint = ["/opt/px4/bin/px4"]
 network_mode = "service:mavp2p"
+stdin_open = true
 environment = { PX4_HOME_LAT = "34.611195370122324", PX4_HOME_LON = "127.2059363287375", PX4_HOME_ALT = "10" }
 
 [services.mavp2p]
