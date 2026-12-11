@@ -886,7 +886,7 @@ async fn uploads_and_deletes_wait_for_a_move() {
     let server = server_with(copy_held(&hold)).await;
     let (approve_sha, _) = server.onnx(1).await;
     let (archive_sha, _) = server.onnx(2).await;
-    let (revoke_sha, _) = server.onnx(3).await;
+    let (revoke_sha, _) = server.approved(3).await;
     let (delete_sha, _) = server.onnx(4).await;
     let (status, body) = server.archive(&delete_sha).await;
     assert_eq!(status, StatusCode::OK, "{body}");
