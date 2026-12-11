@@ -954,7 +954,7 @@ fn parse_cursor(cursor: &str) -> Option<(i64, String, String)> {
         (status = 200, body = SortieDeletion),
         (status = 400, description = "invalid_reason"),
         (status = 404, description = "sortie_not_held"),
-        (status = 409, description = "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed"),
+        (status = 409, description = "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed"),
         (status = 500, description = "internal_error"),
     ))]
 pub(crate) async fn delete_sortie(

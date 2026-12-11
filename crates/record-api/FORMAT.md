@@ -92,3 +92,100 @@ Studio가 모델 하나의 시뮬레이션 검증 결과에 서명해 내보내�
 | `UnsupportedVersion { version }` | `version`이 1이 아니다 |
 | `InvalidCertificate` | 인증서가 DER로 읽히지 않는다 |
 | `SignatureInvalid` | 서명이 인증서 키로 맞지 않는다 |
+
+# 소티 보관 묶음 형식 (`.simisortie`, 판 1)
+
+GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GCS가 들여오고 Simi Studio가 읽는다. 정의와 함수는 `record-api`의 `archive` 모듈이다. GCS는 `write`로 쓰고 `open`과 `VerifiedArchive::extract`로 읽는다. 시험 파일은 `tests/fixtures/minimal.simisortie`이고, 그 파일이 풀리는 내용은 `tests/fixtures/minimal.expected.json`이다. 이 파일은 `write`가 시험의 입력으로 만든 것이다. 판을 올리는 단위는 이 파일을 `minimal-v1.simisortie`로 남긴다.
+
+## 그릇
+
+- ZIP 파일 하나다. ZIP64를 쓸 수 있다. 이름은 UTF-8이고 구분자는 `/`다.
+- 항목은 이름 순서로 놓인다. `manifest.json`, `signature.json`, 그 뒤에 소티 항목이 온다.
+- 모든 항목의 시각은 1980-01-01 00:00:00이다. 같은 입력은 같은 바이트가 된다.
+- JSON과 JSONL 항목은 Deflate로, 나머지는 Stored로 담는다.
+- JSON 항목은 `serde_json`이 쓰는 짧은 꼴이고 끝에 줄바꿈이 없다. JSONL 줄은 `\n`으로 끝난다.
+- 모든 JSON 객체는 모르는 키를 받지 않는다. 모든 키가 있어야 한다. 값이 없으면 `null`을 적는다.
+- 상한은 항목 100 000개, 소티 200개, `manifest.json`과 `sortie.json` 각각 16 MiB, 항목 크기의 합 512 GiB다.
+
+## `manifest.json`
+
+```json
+{
+  "format": "simi-sortie-archive",
+  "version": 1,
+  "export_id": "<32 소문자 hex>",
+  "created_at_ms": 1765200000000,
+  "exporter": { "gcs_id": "gcs-…", "software_version": "…" },
+  "media": { "photos": true, "video": false },
+  "sorties": [ { "device_id": "dx-0123456789ABCDEF", "sortie_id": "3-20261208T101500Z", "generation": 2 } ],
+  "entries": [ { "name": "sorties/…/sortie.json", "sha256": "<64 소문자 hex>", "bytes": 1023 } ]
+}
+```
+
+- `entries`는 `manifest.json`과 `signature.json`을 뺀 모든 항목을 이름 순서로 한 번씩 적는다. `sha256`과 `bytes`는 풀어낸 바이트의 값이다.
+- `device_id`는 기체 장치의 한 가지 표기다. 첫 `-`까지 소문자이고 그 뒤는 대문자다.
+- `sortie_id`는 기체가 붙인 이름이다. 옛 꼴 `<sysid>-<yyyymmdd>T<hhmmss>Z`이거나 소문자 UUID다.
+- 한 묶음에 같은 `(device_id, sortie_id)`는 한 번만 온다.
+
+## `signature.json`
+
+```json
+{
+  "format": "simi-sortie-archive-signature",
+  "version": 1,
+  "signer": { "certificate": "<GCS 인증서 DER의 base64url, 패딩 없음>" },
+  "signature": "<64바이트 서명의 base64url, 패딩 없음>"
+}
+```
+
+- 알고리즘은 Ed25519 하나다. 서명하는 바이트는 `simi-sortie-archive-v1\0`(`DOMAIN`) 뒤에 `manifest.json`의 바이트를 이은 것이다. GCS 키로는 `GcsIdentity::sign_record(RecordDomain::SortieArchiveV1, ..)`가 이 서명을 만든다.
+- 서명자는 인증서 DER의 sha256(소문자 16진수)으로 부른다. 믿을지는 읽는 쪽이 정한다.
+- 서명이 `manifest.json`을 덮고 매니페스트가 모든 항목의 sha256을 적으므로, 서명은 묶음의 모든 바이트를 덮는다.
+
+## 소티 항목
+
+소티 하나의 항목은 `sorties/<device_id>/<sortie_id>/g<generation>/` 아래에 있다.
+
+- `sortie.json`은 소티의 사실과 파일 목록이다. 아래를 본다.
+- `files/<path>`는 기체 파일 하나다. 기체가 적은 경로 그대로다.
+- `gcs_events.jsonl`은 그 소티의 sysid가 무장부터 해제까지 GCS가 기록한 사건이다. 줄마다 `{at_wall, kind, origin, params}`다.
+- `cameras.json`은 `{basis: "mounted_at_export", cameras: [{station, component, part_id, revision, spec}]}`다. 장착 이력이 아니라 내보낼 때 달린 카메라다. `spec`은 카탈로그 판의 JSON 그대로다.
+- `flown_plan.json`은 `{firmware, uploaded_at_ms, source, items}`다. `items`는 올린 `MISSION_ITEM_INT`의 필드이고 실수는 f64다.
+
+```json
+{
+  "device_id": "dx-0123456789ABCDEF", "sortie_id": "3-20261208T101500Z", "generation": 2,
+  "origin": "real", "source_sysid": 3,
+  "armed_at_ms": 1765188900000, "disarmed_at_ms": 1765189500000, "end_reason": "disarm",
+  "holding_at_source": "all",
+  "files": [ { "path": "events.jsonl", "role": "events", "sha256": "…", "bytes": 79 } ],
+  "omitted": [ { "path": "video/0001.mp4", "role": "video", "sha256": "…", "bytes": 1024 } ],
+  "context": { "gcs_events": {"status": "included"}, "cameras": {"status": "included"}, "flown_plan": {"status": "none"} }
+}
+```
+
+- `files`는 `files/` 아래 담긴 파일이고 `omitted`는 내보낸 GCS가 알지만 담지 않은 파일이다. 둘 다 경로 순서다. 두 목록을 합쳐 Windows에서 같은 파일이 되는 경로가 둘 있으면 안 되고, 파일 아래에 파일이 있어도 안 된다.
+- `role`이 `capture`인 파일은 사진이고 `video`는 영상이다. 내보낼 때 고르는 매체는 이 둘이다. 다른 역할의 파일은 언제나 담는다.
+- `source_sysid`는 내보낸 GCS의 색인 sysid이고 모르면 `null`이다. 들여온 GCS의 색인 sysid도 이 값이다.
+- 들여온 GCS의 `holding`은 `omitted`가 비고 `holding_at_source`가 `all`일 때만 `all`이다.
+- `context`의 상태는 `included`(항목이 있다), `none`(넣을 것이 없다), `unavailable`(내보낸 GCS가 알 수 없었다) 가운데 하나다. `included`인 것만 항목이 있다.
+- 들여온 소티를 다시 내보내면 `files`와 `omitted`는 지금 색인과 고른 매체로 새로 짠다. 출처 필드(`origin`, `source_sysid`, 무장과 해제 시각, `end_reason`, `holding_at_source`)와 세 맥락 파일은 처음 들여온 그대로다.
+
+## 검사 순서
+
+`open`은 ZIP 디렉터리, 상한, 서명, `format`과 `version`, 항목 이름과 종류, 각 `sortie.json` 순서로 본다. `sortie.json`은 해시를 맞춘 뒤에 파싱한다. 다른 항목의 바이트는 `extract`가 풀면서 해시를 맞춘다. `extract`는 서명된 크기에서 한 바이트를 더 읽으면 멈춘다.
+
+- 묶음 안의 이름은 경로로 쓰지 않는다. 각 항목 이름은 매니페스트의 소티와 `sortie.json`의 경로로 계산한 이름과 같아야 한다.
+- 디렉터리, 심볼릭 링크, 암호화된 항목, Stored와 Deflate가 아닌 압축은 거절한다.
+- 압축률 상한은 없다. 서명된 크기와 들여오는 쪽의 디스크 검사가 풀린 크기를 막는다. 그래서 쓰는 쪽은 언제나 자기가 쓴 파일을 읽는다.
+
+| 오류 | 뜻 |
+|---|---|
+| `Invalid { reason }` | 모양이 틀렸다. `reason`은 `size_mismatch`, `too_large`, `not_zip`, `manifest`, `signature`, `entry_name`, `entry_kind`, `duplicate_entry`, `unlisted_entry`, `missing_entry`, `sortie_key`, `sortie_json`, `file_path`, `listing` 가운데 하나다 |
+| `NotThisFormat` | `format`이 다른 단어다 |
+| `UnsupportedVersion { version, max }` | 이 판이 읽지 않는 `version`이다 |
+| `SignatureInvalid` | 서명이 인증서 키로 맞지 않는다 |
+| `EntryCorrupt { name }` | 항목의 바이트가 서명된 sha256과 다르다 |
+| `Output { kind }` | `extract`가 출력에 쓰지 못했다 |
+
+뒤의 판을 읽는 쪽은 판 1도 계속 읽는다.

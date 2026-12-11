@@ -440,9 +440,10 @@ pub fn check_files(files: &[SortieFile]) -> Result<(), PutError> {
 }
 
 /// Indexes `sortie`, replacing what was held for its key: a new generation replaces the old one and
-/// its file list. Write it in the transaction that placed the files. A file list the archive could
-/// not hold under the sortie directory is refused before anything is written. Call it only while
-/// holding the sortie's slot, so no other writer replaces the row between its read and this write.
+/// its file list. The origin stays the one the key was first indexed with (REC-05). Write it in the
+/// transaction that placed the files. A file list the archive could not hold under the sortie
+/// directory is refused before anything is written. Call it only while holding the sortie's slot,
+/// so no other writer replaces the row between its read and this write.
 pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<(), PutError> {
     check_files(&sortie.files)?;
     let row = &sortie.row;
@@ -456,7 +457,7 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
              disarmed_at_ms, end_reason, holding, archive_state, indexed_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT (device_id, sortie_id) DO UPDATE SET
-             generation = excluded.generation, origin = excluded.origin, sysid = excluded.sysid,
+             generation = excluded.generation, sysid = excluded.sysid,
              armed_at_ms = excluded.armed_at_ms, disarmed_at_ms = excluded.disarmed_at_ms,
              end_reason = excluded.end_reason, holding = excluded.holding,
              archive_state = excluded.archive_state, indexed_at_ms = excluded.indexed_at_ms",
@@ -473,6 +474,11 @@ pub fn put(tx: &Transaction<'_>, sortie: &IndexedSortie, now_ms: i64) -> Result<
             row.archive.as_str(),
             now_ms,
         ],
+    )?;
+    // An imported sortie's context belongs to its generation; the UPSERT above cascades nothing.
+    tx.execute(
+        "DELETE FROM sortie_context WHERE device_id = ?1 AND sortie_id = ?2 AND generation != ?3",
+        params![device, id, generation_column(row.generation)?],
     )?;
     let mut insert = tx.prepare(
         "INSERT INTO sortie_files (device_id, sortie_id, path, role, sha256, bytes)

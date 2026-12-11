@@ -182,7 +182,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, &var, &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -281,6 +281,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let retrievals =
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
+    let sortie_archives =
+        assembly::records::sortie_archives(&retrievals, &var, &registry, &catalog).await?;
     let records_tasks =
         assembly::records::RecordsTasks::start(retrievals.clone(), &registry, &agent, &ops);
     let landing = records_tasks.auto.landing();
@@ -332,8 +334,10 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             deletions: &records_tasks.deletions,
             archive_checks: &records_tasks.checks,
             sortie_cache: &filler.handle(),
+            sortie_archives: &sortie_archives,
             video: &video,
             basemap: &basemap,
+            derived_cache: &sortie_cache,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -725,7 +729,7 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::records::retrievals(&store, dir.path(), &registry, &agent, &ops, Arc::new(|| {}))
             .await?;
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, dir.path(), &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -761,8 +765,16 @@ async fn print_openapi() -> Result<(), Error> {
             deletions: &assembly::records::deletions(&retrievals),
             archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
             sortie_cache: &filler.handle(),
+            sortie_archives: &assembly::records::sortie_archives(
+                &retrievals,
+                dir.path(),
+                &registry,
+                &catalog,
+            )
+            .await?,
             video: &video,
             basemap: &basemap,
+            derived_cache: &sortie_cache,
         },
         dir.path(),
         AllowedHosts::new(&[]),
