@@ -9,7 +9,7 @@
 //! Writers take a [`Transaction`] so the step that fetched or imported the files indexes them in
 //! the same transaction as its own record.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,16 @@ use std::path::{Path, PathBuf};
 use ops_api::Sysid;
 use serde::{Deserialize, Serialize};
 use simi_store::StoreError;
-use simi_store::rusqlite::{Connection, Transaction, params};
+use simi_store::rusqlite::{Connection, Transaction, params, params_from_iter};
 use utoipa::ToSchema;
 
 use crate::RecordOrigin;
 
 /// The archive's directory under `var/`.
 pub const ARCHIVE_DIR: &str = "sorties";
+/// The file under the archive root that a restore leaves (G8-03). While it exists, no automatic
+/// path removes a generation directory.
+pub const RESTORED_MARKER: &str = ".restored";
 
 /// The longest device or sortie id. Real ones are 19 (`dx-` and 16 digits) and 36 (a UUID).
 const MAX_ID_BYTES: usize = 64;
@@ -154,7 +157,8 @@ impl EndReason {
 }
 
 /// Whether the GCS took every file the vehicle offered at the held generation, or chose some.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Holding {
     All,
     Some,
@@ -185,7 +189,7 @@ pub enum ArchiveState {
 }
 
 impl ArchiveState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             ArchiveState::Ok => "ok",
             ArchiveState::FilesMissing => "files_missing",
@@ -193,7 +197,7 @@ impl ArchiveState {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [
             ArchiveState::Ok,
             ArchiveState::FilesMissing,
@@ -236,6 +240,13 @@ pub struct IndexedSortie {
     pub files: Vec<SortieFile>,
 }
 
+/// A sortie key as a request names it. It may not parse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SortieKeyRef {
+    pub device_id: String,
+    pub sortie_id: String,
+}
+
 /// Where the archive keeps sortie files.
 #[derive(Debug, Clone)]
 pub struct Archive {
@@ -261,6 +272,15 @@ impl Archive {
     /// The directory of one generation of a sortie. Its files sit under it at their listed paths.
     pub fn generation_dir(&self, key: &SortieKey, generation: NonZeroU64) -> PathBuf {
         self.sortie_dir(key).join(generation_dir_name(generation))
+    }
+
+    /// Whether the restore marker is present, or its metadata cannot be read for a reason other
+    /// than its absence.
+    pub fn restored(&self) -> bool {
+        match std::fs::symlink_metadata(self.root.join(RESTORED_MARKER)) {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 }
 
@@ -362,23 +382,17 @@ fn is_portable_part(part: &str) -> bool {
         && !short_alias
 }
 
+/// The bidi controls a name or a reason must not hold.
+pub(crate) fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Control characters, Windows' reserved punctuation, and the bidi controls.
 fn is_forbidden(c: char) -> bool {
     matches!(
         c,
-        '\0'..='\u{1f}'
-            | '\u{7f}'
-            | '<'
-            | '>'
-            | ':'
-            | '"'
-            | '\\'
-            | '|'
-            | '?'
-            | '*'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-    )
+        '\0'..='\u{1f}' | '\u{7f}' | '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*'
+    ) || is_bidi_control(c)
 }
 
 fn is_sha256_hex(text: &str) -> bool {
@@ -498,6 +512,64 @@ pub fn mark_archive(
     Ok(())
 }
 
+/// The `indexed_at_ms` of every held sortie.
+pub fn stamps(conn: &Connection) -> Result<HashMap<SortieKey, i64>, StoreError> {
+    let mut statement = conn.prepare("SELECT device_id, sortie_id, indexed_at_ms FROM sorties")?;
+    let mut found = statement.query([])?;
+    let mut stamps = HashMap::new();
+    while let Some(raw) = found.next()? {
+        let key = key(&raw.get::<_, String>(0)?, &raw.get::<_, String>(1)?)?;
+        stamps.insert(key, raw.get(2)?);
+    }
+    Ok(stamps)
+}
+
+/// One held sortie with its files and its `indexed_at_ms`.
+pub fn get_stamped(
+    conn: &Connection,
+    key: &SortieKey,
+) -> Result<Option<(IndexedSortie, i64)>, StoreError> {
+    let Some(held) = get(conn, key)? else {
+        return Ok(None);
+    };
+    let stamp = conn.query_row(
+        "SELECT indexed_at_ms FROM sorties WHERE device_id = ?1 AND sortie_id = ?2",
+        params![key.device.as_str(), key.sortie.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(Some((held, stamp)))
+}
+
+/// Writes `state` for the sortie only when its row still equals `seen` (generation, files,
+/// `archive_state` and `indexed_at_ms`). `true` when it wrote.
+pub fn mark_checked(
+    tx: &Transaction<'_>,
+    seen: &(IndexedSortie, i64),
+    state: ArchiveState,
+) -> Result<bool, StoreError> {
+    let (sortie, stamp) = seen;
+    let unchanged = get_stamped(tx, &sortie.row.key)?
+        .is_some_and(|(now, now_stamp)| now == *sortie && now_stamp == *stamp);
+    if unchanged {
+        mark_archive(tx, &sortie.row.key, sortie.row.generation, state)?;
+    }
+    Ok(unchanged)
+}
+
+/// Removes the sortie's index row and its file rows. `true` when a row was there.
+pub fn remove(tx: &Transaction<'_>, key: &SortieKey) -> Result<bool, StoreError> {
+    let (device, id) = (key.device.as_str(), key.sortie.as_str());
+    tx.execute(
+        "DELETE FROM sortie_files WHERE device_id = ?1 AND sortie_id = ?2",
+        params![device, id],
+    )?;
+    let removed = tx.execute(
+        "DELETE FROM sorties WHERE device_id = ?1 AND sortie_id = ?2",
+        params![device, id],
+    )?;
+    Ok(removed > 0)
+}
+
 /// The bytes of every held file, summed.
 pub fn held_bytes(conn: &Connection) -> Result<u64, StoreError> {
     let total: i64 = conn.query_row(
@@ -519,6 +591,11 @@ pub fn get(conn: &Connection, key: &SortieKey) -> Result<Option<IndexedSortie>, 
     Ok(found.into_iter().next())
 }
 
+/// Every held sortie with its files, in key order.
+pub fn all(conn: &Connection) -> Result<Vec<IndexedSortie>, StoreError> {
+    read(conn, None, None)
+}
+
 /// Every held sortie without its files, in key order.
 pub fn rows(conn: &Connection) -> Result<Vec<SortieIndexRow>, StoreError> {
     let mut rows = conn.prepare(&format!("{SELECT_ROWS} ORDER BY device_id, sortie_id"))?;
@@ -533,27 +610,37 @@ pub fn rows(conn: &Connection) -> Result<Vec<SortieIndexRow>, StoreError> {
 const SELECT_ROWS: &str = "SELECT device_id, sortie_id, generation, origin, sysid, armed_at_ms,
     disarmed_at_ms, end_reason, holding, archive_state FROM sorties";
 
-/// Held sorties of `device`, or every one, narrowed to `sortie` when given.
+/// The held sorties of one device, of one sortie, or all. Each given column narrows by equality,
+/// so both queries use the `(device_id, sortie_id)` primary keys instead of scanning every held
+/// file.
 fn read(
     conn: &Connection,
     device: Option<&str>,
     sortie: Option<&str>,
 ) -> Result<Vec<IndexedSortie>, StoreError> {
-    let narrowed = "(?1 IS NULL OR device_id = ?1) AND (?2 IS NULL OR sortie_id = ?2)";
+    let (narrowed, args): (&str, Vec<&str>) = match (device, sortie) {
+        (Some(device), Some(sortie)) => (
+            "WHERE device_id = ?1 AND sortie_id = ?2",
+            vec![device, sortie],
+        ),
+        (Some(device), None) => ("WHERE device_id = ?1", vec![device]),
+        (None, Some(sortie)) => ("WHERE sortie_id = ?1", vec![sortie]),
+        (None, None) => ("", Vec::new()),
+    };
     let mut rows = conn.prepare(&format!(
-        "{SELECT_ROWS} WHERE {narrowed} ORDER BY device_id, sortie_id"
+        "{SELECT_ROWS} {narrowed} ORDER BY device_id, sortie_id"
     ))?;
     let mut held = BTreeMap::new();
-    let mut found = rows.query(params![device, sortie])?;
+    let mut found = rows.query(params_from_iter(&args))?;
     while let Some(raw) = found.next()? {
         let row = index_row(raw)?;
         held.insert(row.key.clone(), (row, Vec::new()));
     }
     let mut files = conn.prepare(&format!(
         "SELECT device_id, sortie_id, path, role, sha256, bytes FROM sortie_files
-         WHERE {narrowed} ORDER BY device_id, sortie_id, path"
+         {narrowed} ORDER BY device_id, sortie_id, path"
     ))?;
-    let mut found = files.query(params![device, sortie])?;
+    let mut found = files.query(params_from_iter(&args))?;
     while let Some(raw) = found.next()? {
         let key = key(&raw.get::<_, String>(0)?, &raw.get::<_, String>(1)?)?;
         let file = SortieFile {
@@ -608,4 +695,43 @@ fn corrupt(column: &'static str) -> StoreError {
         simi_store::rusqlite::types::Type::Text,
         format!("sorties.{column} holds a value this build does not read").into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_marker_counts_as_present() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join(ARCHIVE_DIR);
+        std::fs::create_dir_all(&root).unwrap();
+        let archive = Archive::new(&root);
+        assert!(!archive.restored(), "no marker");
+        std::fs::write(root.join(RESTORED_MARKER), b"").unwrap();
+        assert!(archive.restored(), "a marker");
+
+        let unreadable = Archive::new(dir.path().join("bad\0root"));
+        assert!(
+            unreadable.restored(),
+            "metadata that fails for a reason other than absence counts as present"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::write(locked.join(RESTORED_MARKER), b"").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let denied = std::fs::symlink_metadata(locked.join(RESTORED_MARKER)).is_err();
+            if denied {
+                assert!(
+                    Archive::new(&locked).restored(),
+                    "permission denied counts as present"
+                );
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
 }
