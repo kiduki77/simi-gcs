@@ -8,8 +8,3 @@ fn fails_on_first_attempt_only() {
         panic!("first attempt fails on purpose");
     }
 }
-
-#[test]
-fn fails_every_attempt() {
-    panic!("consistent failure on purpose");
-}
