@@ -1188,6 +1188,7 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
         Arc::new(link.clone()),
         rig.fences.subscribe(),
         None,
+        Arc::new(FakeSafety::default()),
     );
     let east = || Command::Goto {
         lat: Lat::new(37.5).unwrap(),

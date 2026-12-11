@@ -1,0 +1,514 @@
+//! G4-22 section 2.9 in `Commander`: every GCS entry into the mission runs the safety check
+//! first (spec C-8), emergency verbs never wait for it, and a pad order backs off a refused resume.
+
+mod support;
+
+use std::time::Duration;
+
+use ops_api::{IdentityState, PadHold, RejectReason, UnverifiedCause, UnverifiedKind, VerifyReuse};
+use ops_vehicle::{Command, CommandSource, Commander, IssueError, ItemNo, Layer, ModeName, Mps};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{
+    GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
+};
+use support::*;
+
+const HOME_LAT_E7: i32 = 375_000_000;
+const AUTO: u32 = 3;
+const LOITER: u32 = 5;
+const BRAKE: u32 = 17;
+/// No ArduCopter mode has this number.
+const UNKNOWN_MODE: u32 = 99;
+
+fn report(alt_m: f64) -> MavMessage {
+    MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA {
+        lat: HOME_LAT_E7,
+        lon: 1_270_000_000,
+        relative_alt: (alt_m * 1000.0) as i32,
+        hdg: 9_000,
+        ..GLOBAL_POSITION_INT_DATA::DEFAULT
+    })
+}
+
+/// Armed in `custom_mode`, 20 m up, heartbeating once a second.
+async fn flying(rig: &Rig, id: u8, custom_mode: u32) -> Pulse {
+    rig.identity(id, IdentityState::Ok);
+    let pulse = rig.pulse(L1, id, custom_mode);
+    rig.send(L1, id, home(HOME_LAT_E7));
+    rig.send(L1, id, report(20.0));
+    settle().await;
+    pulse
+}
+
+/// Disarmed on the ground in `custom_mode`, one heartbeat.
+async fn on_ground(rig: &Rig, id: u8, custom_mode: u32) {
+    rig.identity(id, IdentityState::Ok);
+    rig.send(L1, id, heartbeat(custom_mode, false));
+    rig.send(L1, id, home(HOME_LAT_E7));
+    rig.send(L1, id, report(0.0));
+    settle().await;
+}
+
+fn mission_start() -> Command {
+    Command::MissionStart {
+        first_item: ItemNo(0),
+    }
+}
+
+fn set_mode(name: &str) -> Command {
+    Command::SetMode {
+        mode: ModeName::new(name).unwrap(),
+    }
+}
+
+fn fresh(id: u8) -> Verified {
+    Verified {
+        sysid: sysid(id),
+        reuse: VerifyReuse::Fresh,
+    }
+}
+
+async fn operator(commander: &Commander, id: u8, command: Command) -> Result<(), IssueError> {
+    commander
+        .issue(sysid(id), command, CommandSource::Operator)
+        .await
+        .map(drop)
+}
+
+fn unverified(cause: UnverifiedCause) -> Result<(), IssueError> {
+    Err(IssueError::Rejected(RejectReason::SafetyUnverified(cause)))
+}
+
+fn set_modes(link: &FakeControl, id: u8) -> Vec<u32> {
+    link.sent()
+        .iter()
+        .filter(|sent| sent.sysid == sysid(id))
+        .filter_map(|sent| match sent.message() {
+            MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_DO_SET_MODE => {
+                Some(c.param2 as u32)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// V1.
+#[tokio::test(start_paused = true)]
+async fn mission_start_verifies_safety() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, mavlink_guided()).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    operator(&commander, 1, mission_start()).await.unwrap();
+    assert_eq!(safety.calls(), vec![fresh(1)]);
+    assert_eq!(link.sent().len(), 1, "the start went out after the check");
+
+    let cause = UnverifiedCause::Differs {
+        name: ops_api::ParamName::new("RTL_ALT").unwrap(),
+    };
+    safety.answer(Err(cause.clone()));
+    assert_eq!(
+        operator(&commander, 1, mission_start()).await,
+        unverified(cause)
+    );
+    assert_eq!(link.sent().len(), 1, "nothing went out");
+}
+
+fn mavlink_guided() -> u32 {
+    GUIDED
+}
+
+/// V9.
+#[tokio::test(start_paused = true)]
+async fn emergency_verbs_never_verify_safety() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, mavlink_guided()).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    // A check that never ends: anything that waits for it would hang.
+    let _never = safety.hold();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    for command in [
+        Command::Rtl,
+        Command::Land,
+        Command::ChangeSpeed {
+            mps: Mps::new(5.0).unwrap(),
+        },
+        Command::Pause,
+        set_mode("LOITER"),
+        set_mode("GUIDED"),
+    ] {
+        let label = format!("{command:?}");
+        let issued =
+            tokio::time::timeout(Duration::from_secs(5), operator(&commander, 1, command)).await;
+        assert!(issued.is_ok(), "{label} waited for the safety check");
+    }
+    assert!(safety.calls().is_empty(), "{:?}", safety.calls());
+}
+
+/// V11.
+#[tokio::test(start_paused = true)]
+async fn mission_mode_entries_verify_safety() {
+    let rig = Rig::new();
+    let pulse = flying(&rig, 1, mavlink_guided()).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    operator(&commander, 1, mission_start()).await.unwrap();
+    assert_eq!(safety.calls().len(), 1, "mission_start");
+    operator(&commander, 1, set_mode("AUTO")).await.unwrap();
+    assert_eq!(safety.calls().len(), 2, "set_mode into the mission");
+    pulse.set(BRAKE);
+    run_for(Duration::from_secs(2)).await;
+    operator(&commander, 1, Command::Continue).await.unwrap();
+    assert_eq!(safety.calls().len(), 3, "continue resumes the mission");
+    operator(&commander, 1, set_mode("LOITER")).await.unwrap();
+    assert_eq!(safety.calls().len(), 3, "not a mission mode");
+    assert!(safety.calls().iter().all(|call| *call == fresh(1)));
+}
+
+/// V14.
+#[tokio::test(start_paused = true)]
+async fn newer_command_wins_over_verifying_start() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, mavlink_guided()).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let release = safety.hold();
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    let start = tokio::spawn({
+        let commander = commander.clone();
+        async move { operator(&commander, 1, mission_start()).await }
+    });
+    settle().await;
+    assert_eq!(safety.calls().len(), 1, "the start is being checked");
+    operator(&commander, 1, Command::Rtl).await.unwrap();
+    release.notify_one();
+    assert_eq!(start.await.unwrap(), Err(IssueError::Overtaken));
+    let sent: Vec<_> = link.messages();
+    assert_eq!(sent.len(), 1, "only the RTL went out: {sent:?}");
+}
+
+/// V15.
+#[tokio::test(start_paused = true)]
+async fn continue_refused_when_unverified_stays_held() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, BRAKE).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    safety.answer(Err(UnverifiedCause::NeverPushed));
+    assert_eq!(
+        operator(&commander, 1, Command::Continue).await,
+        unverified(UnverifiedCause::NeverPushed)
+    );
+    assert!(link.sent().is_empty(), "the vehicle stays in its hold");
+    operator(&commander, 1, Command::Rtl)
+        .await
+        .expect("RTL always goes");
+    operator(&commander, 1, Command::Land)
+        .await
+        .expect("land always goes");
+    assert_eq!(safety.calls().len(), 1);
+}
+
+/// V16.
+#[tokio::test(start_paused = true)]
+async fn start_revalidates_after_verify() {
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(0.0));
+    settle().await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let release = safety.hold();
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    let start = tokio::spawn({
+        let commander = commander.clone();
+        async move { operator(&commander, 1, mission_start()).await }
+    });
+    settle().await;
+    // The vehicle disarms while the check reads.
+    rig.send(L1, 1, heartbeat(GUIDED, false));
+    settle().await;
+    release.notify_one();
+    let result = start.await.unwrap();
+    assert!(
+        matches!(result, Err(IssueError::Rejected(ref reason)) if !matches!(reason, RejectReason::SafetyUnverified(_))),
+        "the start is judged again on the vehicle as it is now: {result:?}"
+    );
+    assert!(link.sent().is_empty());
+}
+
+/// V21.
+#[tokio::test(start_paused = true)]
+async fn operator_commands_always_verify_fresh() {
+    let rig = Rig::new();
+    let _pulse = flying(&rig, 1, BRAKE).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    operator(&commander, 1, Command::Continue).await.unwrap();
+    operator(&commander, 1, mission_start()).await.unwrap();
+    assert_eq!(
+        safety.calls(),
+        vec![fresh(1), fresh(1)],
+        "an armed vehicle, still fresh"
+    );
+
+    // A pad order's resume of an armed vehicle may reuse a recent pass.
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let _pulses = two_on_one_pad(&rig, &commander).await;
+    hold_low(&rig, &link).await;
+    rig.send(L1, 1, report(36.0));
+    settle().await;
+    assert_eq!(set_modes(&link, 2), vec![BRAKE, AUTO]);
+    assert_eq!(
+        safety.calls(),
+        vec![Verified {
+            sysid: sysid(2),
+            reuse: VerifyReuse::RecentPass
+        }]
+    );
+}
+
+/// Vehicle 1 flies the higher layer at 40 m, vehicle 2 the lower at 20 m.
+async fn two_on_one_pad(rig: &Rig, commander: &Commander) -> (Pulse, Pulse) {
+    let pulses = (flying(rig, 1, GUIDED).await, flying(rig, 2, GUIDED).await);
+    rig.send(L1, 1, report(5.0));
+    rig.send(L1, 2, report(5.0));
+    settle().await;
+    let layers = [
+        Layer {
+            sysid: sysid(1),
+            layer_m: 40.0,
+        },
+        Layer {
+            sysid: sysid(2),
+            layer_m: 20.0,
+        },
+    ];
+    commander.register_pad_order(&layers, 15.0);
+    settle().await;
+    pulses
+}
+
+/// The low vehicle reaches its layer under the high one: the order holds it.
+async fn hold_low(rig: &Rig, link: &FakeControl) {
+    rig.send(L1, 1, report(25.0));
+    rig.send(L1, 2, report(18.0));
+    settle().await;
+    assert_eq!(set_modes(link, 2), vec![BRAKE]);
+    assert_eq!(
+        rig.vehicle(2).pending.pad_order.and_then(|wait| wait.hold),
+        Some(PadHold::Held)
+    );
+}
+
+fn resume_refused(rig: &Rig, id: u8) -> Option<UnverifiedKind> {
+    rig.vehicle(id)
+        .pending
+        .pad_order
+        .and_then(|wait| wait.resume_refused)
+}
+
+/// Fleet changes for `span`: both vehicles report every 100 ms.
+async fn churn(rig: &Rig, span: Duration) {
+    let step = Duration::from_millis(100);
+    let mut left = span;
+    while !left.is_zero() {
+        rig.send(L1, 1, report(36.0));
+        rig.send(L1, 2, report(18.0));
+        advance(step).await;
+        left = left.saturating_sub(step);
+    }
+}
+
+/// V22, V6c.
+#[tokio::test(start_paused = true)]
+async fn pad_order_stops_on_permanent_refusal() {
+    for (cause, kind) in [
+        (UnverifiedCause::NeverPushed, UnverifiedKind::NeverPushed),
+        (
+            UnverifiedCause::Differs {
+                name: ops_api::ParamName::new("RTL_ALT").unwrap(),
+            },
+            UnverifiedKind::Differs,
+        ),
+        (UnverifiedCause::BoardChanged, UnverifiedKind::BoardChanged),
+    ] {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let safety = FakeSafety::default();
+        safety.always(Err(cause.clone()));
+        let commander = commander_safety(&rig, &link, None, &safety);
+        let _pulses = two_on_one_pad(&rig, &commander).await;
+        hold_low(&rig, &link).await;
+        rig.send(L1, 1, report(36.0));
+        settle().await;
+        assert_eq!(set_modes(&link, 2), vec![BRAKE], "{kind:?}: not resumed");
+        assert_eq!(resume_refused(&rig, 2), Some(kind));
+        churn(&rig, Duration::from_secs(30)).await;
+        assert_eq!(safety.calls().len(), 1, "{kind:?}: never asked again");
+        assert_eq!(set_modes(&link, 2), vec![BRAKE], "{kind:?}: stays held");
+        assert_eq!(resume_refused(&rig, 2), Some(kind));
+    }
+}
+
+/// V23.
+#[tokio::test(start_paused = true)]
+async fn pad_order_backs_off_on_transient_refusal() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    safety.answer(Err(UnverifiedCause::Unreadable { name: None }));
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let _pulses = two_on_one_pad(&rig, &commander).await;
+    hold_low(&rig, &link).await;
+    rig.send(L1, 1, report(36.0));
+    settle().await;
+    assert_eq!(safety.calls().len(), 1);
+    assert_eq!(resume_refused(&rig, 2), Some(UnverifiedKind::Unreadable));
+    churn(&rig, Duration::from_millis(4800)).await;
+    assert_eq!(safety.calls().len(), 1, "no resend before 5 s");
+    assert_eq!(resume_refused(&rig, 2), Some(UnverifiedKind::Unreadable));
+    churn(&rig, Duration::from_millis(400)).await;
+    assert_eq!(
+        safety.calls().len(),
+        2,
+        "resent on the first judgment after 5 s"
+    );
+    assert_eq!(set_modes(&link, 2), vec![BRAKE, AUTO]);
+    assert_eq!(resume_refused(&rig, 2), None);
+}
+
+/// V24.
+#[tokio::test(start_paused = true)]
+async fn operator_command_releases_refused_member() {
+    for release in [Command::Continue, Command::Rtl] {
+        let rig = Rig::new();
+        let link = FakeControl::default();
+        let safety = FakeSafety::default();
+        safety.answer(Err(UnverifiedCause::NeverPushed));
+        let commander = commander_safety(&rig, &link, None, &safety);
+        let _pulses = two_on_one_pad(&rig, &commander).await;
+        hold_low(&rig, &link).await;
+        rig.send(L1, 1, report(36.0));
+        settle().await;
+        assert_eq!(resume_refused(&rig, 2), Some(UnverifiedKind::NeverPushed));
+
+        let label = format!("{release:?}");
+        operator(&commander, 2, release)
+            .await
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        settle().await;
+        assert_eq!(
+            rig.vehicle(2).pending.pad_order,
+            None,
+            "{label} takes it out of the order"
+        );
+    }
+}
+
+/// V25.
+#[tokio::test(start_paused = true)]
+async fn pad_order_never_floods_verify() {
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    safety.always(Err(UnverifiedCause::Timeout));
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let _pulses = two_on_one_pad(&rig, &commander).await;
+    hold_low(&rig, &link).await;
+    churn(&rig, Duration::from_secs(20)).await;
+    let calls = safety.calls().len();
+    assert!(
+        (1..=5).contains(&calls),
+        "at most one check per 5 s: {calls}"
+    );
+
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    safety.always(Err(UnverifiedCause::NeverPushed));
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let _pulses = two_on_one_pad(&rig, &commander).await;
+    hold_low(&rig, &link).await;
+    churn(&rig, Duration::from_secs(20)).await;
+    assert_eq!(safety.calls().len(), 1, "a permanent refusal is asked once");
+}
+
+/// V27.
+#[tokio::test(start_paused = true)]
+async fn arm_in_mission_mode_verifies_safety() {
+    let rig = Rig::new();
+    on_ground(&rig, 1, AUTO).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    safety.answer(Err(UnverifiedCause::NeverPushed));
+    assert_eq!(
+        operator(&commander, 1, Command::Arm).await,
+        unverified(UnverifiedCause::NeverPushed)
+    );
+    assert!(link.sent().is_empty());
+    operator(&commander, 1, Command::Arm).await.unwrap();
+    assert_eq!(safety.calls(), vec![fresh(1), fresh(1)]);
+    assert_eq!(link.sent().len(), 1);
+}
+
+/// V28.
+#[tokio::test(start_paused = true)]
+async fn arm_with_unknown_mode_verifies_safety() {
+    let rig = Rig::new();
+    on_ground(&rig, 1, UNKNOWN_MODE).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    operator(&commander, 1, Command::Arm).await.unwrap();
+    assert_eq!(
+        safety.calls(),
+        vec![fresh(1)],
+        "a mode not in the table may be the mission"
+    );
+
+    // A mode last seen long ago is stale: it may have changed to AUTO since.
+    let rig = Rig::new();
+    on_ground(&rig, 1, LOITER).await;
+    advance(Duration::from_secs(30)).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let _ = operator(&commander, 1, Command::Arm).await;
+    assert_eq!(safety.calls(), vec![fresh(1)], "a stale mode is checked");
+}
+
+/// V29.
+#[tokio::test(start_paused = true)]
+async fn arm_outside_mission_mode_skips_verify() {
+    for mode in [GUIDED, LOITER] {
+        let rig = Rig::new();
+        on_ground(&rig, 1, mode).await;
+        let link = FakeControl::default();
+        let safety = FakeSafety::default();
+        let _never = safety.hold();
+        let commander = commander_safety(&rig, &link, None, &safety);
+        let armed = tokio::time::timeout(
+            Duration::from_secs(5),
+            operator(&commander, 1, Command::Arm),
+        )
+        .await;
+        assert!(matches!(armed, Ok(Ok(()))), "mode {mode}: {armed:?}");
+        assert!(safety.calls().is_empty(), "mode {mode}");
+    }
+}

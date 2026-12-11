@@ -1,6 +1,7 @@
 //! What the server's own sequencers are waiting to do for a vehicle (spec OPS-09, FLT-11, A-5,
 //! A-22). The vehicle snapshot carries it so every reader sees the same wait.
 
+use crate::safety::UnverifiedKind;
 use crate::time::Stamp;
 use crate::vehicle::{Position, Sysid};
 
@@ -35,6 +36,8 @@ pub struct PadOrderWait {
     pub hold: Option<PadHold>,
     /// The vehicle it waits for. `None` before the first judgment or when nothing blocks it.
     pub waiting_for: Option<PadBlocker>,
+    /// Why the order's last resume of this vehicle was refused by the safety check (spec C-8).
+    pub resume_refused: Option<UnverifiedKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

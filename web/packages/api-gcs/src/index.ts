@@ -1111,6 +1111,7 @@ export interface components {
             /** Format: int64 */
             order: number;
             phase: components["schemas"]["PadPhase"];
+            resume_refused?: components["schemas"]["UnverifiedKind"] | null;
             waiting_for?: components["schemas"]["PadBlocker"] | null;
         };
         /** @enum {string} */
@@ -1538,6 +1539,11 @@ export interface components {
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch" | "record_lost" | "changed_after_failure";
+        /**
+         * @description Why the safety check refused a mission entry (spec C-8).
+         * @enum {string}
+         */
+        UnverifiedKind: "never_pushed" | "differs" | "board_changed" | "unreadable" | "timeout" | "busy" | "battery_monitor_unsuitable";
         /** @description One vehicle as the server read it at one moment. */
         Vehicle: {
             altitude: components["schemas"]["Observed_Altitude"];

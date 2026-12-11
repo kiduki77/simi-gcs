@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ops_api::{
     FieldGroup, LinkUnavailable, ParamFault, QueuedBy, RejectReason, SendError, Sysid,
-    VehicleResult,
+    UnverifiedCause, VehicleResult,
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{
@@ -29,7 +29,7 @@ use crate::command::types::{
     TestSecs, ThrottlePct, TurnDeg, YawTarget,
 };
 use crate::fence::http::FenceBlockName;
-use crate::http::Position;
+use crate::http::{Position, UnverifiedKind};
 
 /// One operator command. Ranges are checked on arrival.
 #[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
@@ -291,6 +291,16 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         } => {
             params.insert("waiting_for".to_owned(), peer.get().into());
         }
+        RejectReason::SafetyUnverified(cause) => {
+            let kind = serde_json::to_value(UnverifiedKind::from(cause.kind()))
+                .expect("an enum serializes");
+            params.insert("cause".to_owned(), kind);
+            if let UnverifiedCause::Differs { name }
+            | UnverifiedCause::Unreadable { name: Some(name) } = cause
+            {
+                params.insert("name".to_owned(), name.as_str().into());
+            }
+        }
         _ => {}
     }
     (reject_code(reason), params)
@@ -319,6 +329,7 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::PointingUnavailable => "pointing_unavailable",
         RejectReason::InvalidParam(ParamFault::UnknownMode) => "unknown_mode",
         RejectReason::InvalidParam(ParamFault::MotorRequired) => "invalid_param",
+        RejectReason::SafetyUnverified(_) => "safety_unverified",
     }
 }
 
