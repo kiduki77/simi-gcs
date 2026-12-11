@@ -1620,7 +1620,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **의존.** G6-02
 - **만든다.** 두 PR로 나눈다. 설계는 `designs/G6-10.md` 하나다.
   - G6-10a. `DELETE /api/ops/v1/sorties/{key}`(사유 필수, 원본을 해제했거나 해제했을 수 있으면 `confirm_last_copy`), `POST /sorties/delete`(여러 건), `GET /sorties/deletion-candidates`, `POST /api/ops/v1/archive/check`(`ok | files_missing | hash_mismatch`와 고아 파일, 시작마다 빠른 점검), `GET /archive/check`, `POST /archive/check/cancel`, `POST /archive/orphans/remove`(마지막 점검이 보인 경로만), `POST /archive/cache/rebuild`, `GET /archive/cache`. 지운 기록은 `sortie_deletions`(마이그레이션 0008)에 남는다. 스트림 `records`에 `sortie_deleted`, `archive_check`, `cache_fill`. GCS 이벤트 `archive_problems_found`. 받기 커밋은 증거가 있는 세대 디렉터리만 지우고, `var/sorties/.restored`가 있으면 자동으로 세대 디렉터리를 지우지 않는다.
-  - G6-10b. `assembly/platform/retention.rs`(보존 정책, 영역별 파일 사용량, 정리 작업, 디스크 부족 알림). 설정 «백업·보존» 절.
+  - G6-10b. `assembly/platform/retention.rs`(보존 정책, 영역별 파일 사용량, 정리 작업, 디스크 부족 알림). 설정 «백업·보존» 절(`retention`의 `flight_events_days`, `audit_events_days`, `disk_low_below_gib`). `GET /api/platform/v1/retention`, `POST /retention/run`. 실행 기록은 `retention_runs`(마이그레이션 0003)에 남는다. 정리는 0에서 24시간 사이의 백업이 있고 행 id가 그 백업의 워터마크 이하일 때만 지운다. 묶음마다 감사 행 `platform.retention_batch`를 같은 트랜잭션에 쓴다. 보관 중인 소티의 비행 구간 안 사건은 남기고, 각 표의 가장 새 행도 남긴다. G8-01 전에는 백업이 없으므로 늘 미룬다. GCS 이벤트 `storage_low`, `storage_recovered`.
 - **검증.** `check_finds_orphans`, `rebuild_equals_original_cache`, `retention_respects_unretrieved`.
 - **끝.** 파일 하나를 지우면 점검이 찾고 캐시를 지워도 다시 만든다.
 

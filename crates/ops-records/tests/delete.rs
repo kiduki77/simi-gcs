@@ -1406,3 +1406,31 @@ async fn stop_ends_cleanup_and_the_next_start_finishes_it() {
     assert_untouched(&gcs, S2, &files, "a key the stopped batch never reached").await;
     assert_untouched(&gcs, S3, &files, "a key the stopped batch never reached").await;
 }
+
+/// G6-10b row D39 (verification 1, N-1). A batch deduplicates keys by the parsed sortie key, so
+/// two spellings of one device id answer once.
+#[tokio::test]
+async fn a_batch_answers_two_spellings_of_one_sortie_once() {
+    let gcs = gcs().await;
+    gcs.hold(S1, 1, &three_files()).await;
+
+    let keys = json!([
+        {"device_id": DEVICE, "sortie_id": S1},
+        {"device_id": "DX-0123456789abcdef", "sortie_id": S1},
+    ]);
+    let (status, batch) = gcs.delete_batch(json!({"keys": keys, "reason": "x"})).await;
+    assert_eq!(status, StatusCode::OK, "{batch}");
+    let results = batch["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "one sortie, one answer: {batch}");
+    assert_eq!(results[0]["sortie_id"], S1);
+    assert_eq!(results[0]["deletion"]["outcome"], "deleted");
+    assert_eq!(gcs.tombstones(&key(S1)).await.len(), 1);
+    let audits = gcs.audits(AUDIT).await;
+    assert_eq!(
+        audits
+            .iter()
+            .filter(|audit| audit["sortie_id"] == S1)
+            .count(),
+        1
+    );
+}

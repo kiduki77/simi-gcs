@@ -5,6 +5,7 @@
 //! chunks into lines, and writes both to the store in batches. Whatever it could not keep, because
 //! a sender fell behind or its queue was full, becomes an event of its own.
 
+pub mod archive_io;
 pub mod auto;
 pub mod cache;
 pub mod check;
@@ -13,8 +14,10 @@ mod events;
 pub mod index;
 pub mod listing;
 mod message_log;
+pub mod query;
 pub mod release;
 pub mod retrieval;
+pub mod tracks;
 pub mod yield_port;
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -23,7 +26,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use simi_http::EventKind as AuditKind;
 use simi_http::{ApiError, AssistantClass, Audit, Auth, DomainError, Role, RouteSpec, Routes};
-use simi_store::{Store, StoreError};
+use simi_store::{Store, StoreError, rusqlite};
 
 pub use events::{
     EventKind, EventKindName, EventPage, GcsEvent, RecordOrigin, RecordedEvent, Recorder,
@@ -42,7 +45,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0005_retrieval_jobs",
         "0006_auto_release",
         "0007_retrieval_job_ids",
-        "0008_sortie_deletions"
+        "0008_sortie_deletions",
+        "0009_sortie_context"
     ]
 );
 
@@ -71,6 +75,22 @@ pub fn sortie_routes(sorties: Sorties) -> Routes {
             },
         )
         .with_state(sorties)
+}
+
+/// `GET /sorties`, `/sorties/calendar`, `/sorties/tracks` and `/sorties/{device_id}/{sortie_id}`,
+/// to nest under `/api/ops/v1`. They read the index in `gcs.db` and the derived cache only.
+pub fn query_routes(index: Store, cache: cache::SortieCache) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(query::list_sorties), read)
+        .route(simi_http::handler!(query::sortie_calendar), read)
+        .route(simi_http::handler!(query::sortie_tracks), read)
+        .route(simi_http::handler!(query::sortie_view), read)
+        .with_state(query::Queries::new(index, cache))
 }
 
 /// The retrieval routes: start, list, cancel, and the archive's usage, to nest under
@@ -128,6 +148,26 @@ pub fn deletion_routes(deletions: delete::Deletions) -> Routes {
         .route(simi_http::handler!(delete::delete_sorties), write)
         .route(simi_http::handler!(delete::deletion_candidates), read)
         .with_state(deletions)
+}
+
+/// `POST /sorties/export` and `POST /sorties/import`, to nest under `/api/ops/v1`. Operators may;
+/// accepting a foreign signer on import is for admins.
+pub fn archive_routes(archives: archive_io::SortieArchives) -> Routes {
+    let transfer = |audit| RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited(audit),
+        assistant: AssistantClass::Forbidden,
+    };
+    Routes::new()
+        .route(
+            simi_http::handler!(archive_io::export_sorties),
+            transfer("audited when the stream starts and ends, with the sysids"),
+        )
+        .route(
+            simi_http::handler!(archive_io::import_sorties),
+            transfer("audited in each sortie's commit transaction, with the sysid"),
+        )
+        .with_state(archives)
 }
 
 /// The archive check and orphan removal routes, to nest under `/api/ops/v1`. Operators read the
@@ -306,6 +346,18 @@ pub enum RecordsError {
     CompanionYieldFailed {
         reason: YieldFailure,
     },
+    /// `keys` is empty or absent.
+    SortieKeysEmpty,
+    /// More distinct sortie keys than one request may name.
+    SortieKeysTooMany {
+        limit: usize,
+        count: usize,
+    },
+    InvalidSortieKey {
+        value: String,
+    },
+    /// The index or the cache could not be read, so the answer would be a guess.
+    RecordsUnavailable,
     /// A deletion or orphan removal reason that is empty, too long, or holds a control character.
     InvalidReason,
     NoSortiesChosen,
@@ -328,6 +380,55 @@ pub enum RecordsError {
     TooManyPaths {
         max: usize,
     },
+    SortieExportInProgress,
+    SortieImportInProgress,
+    /// `error` about one sortie of a batch, with its key in the params.
+    ForSortie {
+        device_id: String,
+        sortie_id: String,
+        error: Box<RecordsError>,
+    },
+    SortieExportTooLarge {
+        entries: u64,
+        bytes: u64,
+    },
+    /// A request part only an admin may send, such as `accept_signer`.
+    AdminRequired,
+    LengthRequired,
+    ArchiveTooLarge {
+        max: u64,
+    },
+    UploadTimeout,
+    /// The upload ended before or after its Content-Length.
+    UploadIncomplete,
+    ArchiveSignatureInvalid,
+    ArchiveInvalid {
+        reason: &'static str,
+    },
+    ArchiveVersionUnsupported {
+        version: u32,
+        max: u32,
+    },
+    ArchiveCorrupt {
+        entry: String,
+    },
+    /// The archive verified under a key this GCS does not trust, and no admin named it.
+    ArchiveSignerUnknown {
+        signer_fingerprint: String,
+        claimed_gcs_id: String,
+    },
+    ArchiveImportRunning,
+}
+
+impl RecordsError {
+    /// `error` about the sortie `key` names, which the params then carry.
+    pub(crate) fn for_sortie(key: &index::SortieKeyRef, error: RecordsError) -> RecordsError {
+        RecordsError::ForSortie {
+            device_id: key.device_id.clone(),
+            sortie_id: key.sortie_id.clone(),
+            error: Box::new(error),
+        }
+    }
 }
 
 impl DomainError for RecordsError {
@@ -363,6 +464,10 @@ impl DomainError for RecordsError {
             RecordsError::ReleaseNotApplied { .. } => "release_not_applied",
             RecordsError::CompanionYieldUnsupported => "companion_yield_unsupported",
             RecordsError::CompanionYieldFailed { .. } => "companion_yield_failed",
+            RecordsError::SortieKeysEmpty => "sortie_keys_empty",
+            RecordsError::SortieKeysTooMany { .. } => "sortie_keys_too_many",
+            RecordsError::InvalidSortieKey { .. } => "invalid_sortie_key",
+            RecordsError::RecordsUnavailable => "records_unavailable",
             RecordsError::InvalidReason => "invalid_reason",
             RecordsError::NoSortiesChosen => "no_sorties_chosen",
             RecordsError::TooManySorties { .. } => "too_many_sorties",
@@ -372,11 +477,35 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveCheckRunning { .. } => "archive_check_running",
             RecordsError::ArchiveCheckNotRunning => "archive_check_not_running",
             RecordsError::TooManyPaths { .. } => "too_many_paths",
+            RecordsError::SortieExportInProgress => "sortie_export_in_progress",
+            RecordsError::SortieImportInProgress => "sortie_import_in_progress",
+            RecordsError::ForSortie { error, .. } => error.code(),
+            RecordsError::SortieExportTooLarge { .. } => "sortie_export_too_large",
+            RecordsError::AdminRequired => "forbidden",
+            RecordsError::LengthRequired => "length_required",
+            RecordsError::ArchiveTooLarge { .. } => "archive_too_large",
+            RecordsError::UploadTimeout => "upload_timeout",
+            RecordsError::UploadIncomplete => "upload_incomplete",
+            RecordsError::ArchiveSignatureInvalid => "archive_signature_invalid",
+            RecordsError::ArchiveInvalid { .. } => "archive_invalid",
+            RecordsError::ArchiveVersionUnsupported { .. } => "archive_version_unsupported",
+            RecordsError::ArchiveCorrupt { .. } => "archive_corrupt",
+            RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
+            RecordsError::ArchiveImportRunning => "archive_import_running",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
+            RecordsError::ForSortie { error, .. } => error.status(),
+            RecordsError::AdminRequired => StatusCode::FORBIDDEN,
+            RecordsError::LengthRequired => StatusCode::LENGTH_REQUIRED,
+            RecordsError::ArchiveTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            RecordsError::UploadTimeout => StatusCode::REQUEST_TIMEOUT,
+            RecordsError::ArchiveSignatureInvalid
+            | RecordsError::ArchiveInvalid { .. }
+            | RecordsError::ArchiveVersionUnsupported { .. }
+            | RecordsError::ArchiveCorrupt { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::UnknownVehicle
             | RecordsError::DeviceNotPaired
             | RecordsError::SortieNotOnVehicle
@@ -388,7 +517,9 @@ impl DomainError for RecordsError {
             | RecordsError::InvalidReason
             | RecordsError::NoSortiesChosen
             | RecordsError::TooManySorties { .. }
-            | RecordsError::TooManyPaths { .. } => StatusCode::BAD_REQUEST,
+            | RecordsError::TooManyPaths { .. }
+            | RecordsError::SortieExportTooLarge { .. }
+            | RecordsError::UploadIncomplete => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
@@ -406,13 +537,22 @@ impl DomainError for RecordsError {
             | RecordsError::LastCopyUnconfirmed { .. }
             | RecordsError::DeleteGenerationChanged { .. }
             | RecordsError::ArchiveCheckRunning { .. }
-            | RecordsError::ArchiveCheckNotRunning => StatusCode::CONFLICT,
+            | RecordsError::ArchiveCheckNotRunning
+            | RecordsError::SortieExportInProgress
+            | RecordsError::SortieImportInProgress
+            | RecordsError::ArchiveSignerUnknown { .. }
+            | RecordsError::ArchiveImportRunning => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
             | RecordsError::CompanionYieldUnsupported
             | RecordsError::CompanionYieldFailed { .. } => StatusCode::BAD_GATEWAY,
-            RecordsError::CompanionUnreachable => StatusCode::SERVICE_UNAVAILABLE,
+            RecordsError::SortieKeysEmpty
+            | RecordsError::SortieKeysTooMany { .. }
+            | RecordsError::InvalidSortieKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             RecordsError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -450,6 +590,10 @@ impl DomainError for RecordsError {
             RecordsError::CompanionYieldFailed { reason } => {
                 serde_json::json!({ "reason": reason.as_str() })
             }
+            RecordsError::SortieKeysTooMany { limit, count } => {
+                serde_json::json!({ "limit": limit, "count": count })
+            }
+            RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
             RecordsError::InvalidReason => {
                 serde_json::json!({ "min_chars": delete::REASON_MIN_CHARS, "max_chars": delete::REASON_MAX_CHARS })
             }
@@ -463,6 +607,35 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "held_generation": held })
             }
             RecordsError::ArchiveCheckRunning { depth } => serde_json::json!({ "depth": depth }),
+            RecordsError::ForSortie {
+                device_id,
+                sortie_id,
+                error,
+            } => {
+                let mut params = error.params();
+                params.insert("device_id".to_owned(), serde_json::json!(device_id));
+                params.insert("sortie_id".to_owned(), serde_json::json!(sortie_id));
+                return params;
+            }
+            RecordsError::SortieExportTooLarge { entries, bytes } => serde_json::json!({
+                "entries": entries,
+                "bytes": bytes,
+                "max_entries": record_api::archive::MAX_ENTRIES,
+                "max_bytes": record_api::archive::MAX_TOTAL_BYTES,
+            }),
+            RecordsError::ArchiveTooLarge { max } => serde_json::json!({ "max": max }),
+            RecordsError::ArchiveInvalid { reason } => serde_json::json!({ "reason": reason }),
+            RecordsError::ArchiveVersionUnsupported { version, max } => {
+                serde_json::json!({ "version": version, "max": max })
+            }
+            RecordsError::ArchiveCorrupt { entry } => serde_json::json!({ "entry": entry }),
+            RecordsError::ArchiveSignerUnknown {
+                signer_fingerprint,
+                claimed_gcs_id,
+            } => serde_json::json!({
+                "signer_fingerprint": signer_fingerprint,
+                "claimed_gcs_id": claimed_gcs_id,
+            }),
             _ => return simi_http::Params::new(),
         };
         match params {
@@ -493,6 +666,131 @@ impl IntoResponse for RecordsError {
     fn into_response(self) -> Response {
         ApiError::from(self).into_response()
     }
+}
+
+/// One id per flight-event table: a backup's watermark, or where a prune stopped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlightIds {
+    pub gcs_events: i64,
+    pub message_log: i64,
+}
+
+/// What one [`prune_flight_events_before`] batch did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlightPruned {
+    pub deleted: usize,
+    /// Rows past the cutoff it looked at, deleted or kept. Fewer than the limit means nothing
+    /// past `after` is left to look at.
+    pub examined: usize,
+    /// Pass it as `after` to the next batch, so kept rows are not looked at again.
+    pub after: FlightIds,
+}
+
+/// Deletes `gcs_events` rows, then `message_log` rows, stamped before `cutoff_ms`, with an id
+/// above `after` and at most `max_ids`, looking at `limit` rows at most. It keeps a row that lies
+/// in the armed window `[armed_at_ms, disarmed_at_ms or armed_at_ms]` of a held sortie of its own
+/// sysid, because sorties are kept forever. It never deletes a table's newest row, so SQLite
+/// cannot give a deleted id to the next row below a backup's watermark. Only the retention job
+/// calls it, and it audits the deletion in the same transaction.
+pub fn prune_flight_events_before(
+    tx: &rusqlite::Transaction<'_>,
+    cutoff_ms: i64,
+    max_ids: FlightIds,
+    after: FlightIds,
+    limit: usize,
+) -> Result<FlightPruned, StoreError> {
+    let windows = held_windows(tx)?;
+    let mut pruned = FlightPruned {
+        deleted: 0,
+        examined: 0,
+        after,
+    };
+    let tables = [
+        (
+            "SELECT id, sysid, at_wall FROM gcs_events
+             WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM gcs_events)
+                 AND at_wall < ?3
+             ORDER BY id LIMIT ?4",
+            "DELETE FROM gcs_events WHERE id = ?1",
+        ),
+        (
+            "SELECT id, sysid, at_wall FROM message_log
+             WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM message_log)
+                 AND at_wall < ?3
+             ORDER BY id LIMIT ?4",
+            "DELETE FROM message_log WHERE id = ?1",
+        ),
+    ];
+    for (index, (select, delete)) in tables.into_iter().enumerate() {
+        let room = limit - pruned.examined;
+        if room == 0 {
+            break;
+        }
+        let (cursor, max_id) = if index == 0 {
+            (&mut pruned.after.gcs_events, max_ids.gcs_events)
+        } else {
+            (&mut pruned.after.message_log, max_ids.message_log)
+        };
+        let rows = tx
+            .prepare(select)?
+            .query_map(
+                (
+                    *cursor,
+                    max_id,
+                    cutoff_ms,
+                    i64::try_from(room).unwrap_or(i64::MAX),
+                ),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut delete = tx.prepare(delete)?;
+        for (id, sysid, at_wall) in &rows {
+            let kept = sysid
+                .and_then(|sysid| windows.get(&sysid))
+                .is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|(from, to)| (*from..=*to).contains(at_wall))
+                });
+            if !kept {
+                delete.execute([id])?;
+                pruned.deleted += 1;
+            }
+            *cursor = *id;
+        }
+        pruned.examined += rows.len();
+    }
+    Ok(pruned)
+}
+
+/// The armed windows of held sorties with a sysid and an arm time, per sysid.
+fn held_windows(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<std::collections::HashMap<i64, Vec<(i64, i64)>>, StoreError> {
+    let mut windows: std::collections::HashMap<i64, Vec<(i64, i64)>> =
+        std::collections::HashMap::new();
+    let mut statement = tx.prepare(
+        "SELECT sysid, armed_at_ms, COALESCE(disarmed_at_ms, armed_at_ms) FROM sorties
+         WHERE sysid IS NOT NULL AND armed_at_ms IS NOT NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (sysid, from, to) = row?;
+        windows.entry(sysid).or_default().push((from, to));
+    }
+    Ok(windows)
 }
 
 /// Rows per page when the request names no limit, and the most it may name.

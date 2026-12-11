@@ -21,6 +21,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `survey/area.json` | `MissionService.plan`(면적 측량), `survey_photo_coverage.photo_coverage` | 면적 측량 400건 | G4-03 |
 | `survey/split.json` | `MissionService.plan_shares`, `survey_photo_coverage.photo_coverage` | 분담 측량 100건 | G4-03 |
 | `survey/separation.json` | 옛 화면 `plan_separation.ts`의 `buildLegPaths`, `MissionService.leg_separation` | 구간 이격 120건 | G4-03 |
+| `survey/fleet_run.json` | `fleet_survey_planner.plan_fleet_survey`(옛 `POST /fleet-survey/runs`의 요청 조립 그대로, `workers=1`) | 기체 여러 대 자동 측량 47건(거절 23건 포함) | G4-04 |
 | `corridor/corridor.json` | `MissionService.plan`(회랑 측량, `corridor_survey_planner.plan_corridor_survey`), `survey_photo_coverage.photo_coverage` | 회랑 측량 881건(적대적 퍼즈 561건 포함) | G4-25 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
 | `telemetry/merge.json` | `backend.telemetry.decode`, `TelemetryStore`, `mavlink_only_part`, `collect_samples_to_events`, `derive_status` | 텔레메트리 디코드·병합·원천 우선·상태 47건 | G2-11 |
@@ -255,3 +256,7 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 구간 이격 사례는 옛 화면 모양의 계획(레인 1~4개, 측량은 옛 계획기가 만든 waypoint)을 Node로 옛 `buildLegPaths`에 넣고, 나온 구간을 옛 `leg_separation`으로 잰다. `plan`은 같은 계획의 Simi `MissionPlan` v1이다.
 - 허용오차는 좌표 1 mm(`1e-8`도), 거리 1 mm, 장수·판정·코드는 그대로다. 옛 `invalid_input`은 값, 구역, 격자 수를 모두 뜻했으므로 시험은 `value_out_of_range`, `survey_area_invalid`, `share_grid_invalid` 중 하나면 맞다고 본다.
 - 옛 계획기는 UTM-K 사용 범위 밖 구역도 그대로 계획했다. Simi는 펜스와 같은 `simi_geo::ValidPolygon`으로 구역을 읽으므로 범위 밖을 `survey_area_invalid`로 거절한다. 이 차이는 fixture가 아니라 `crates/ops-mission/tests/survey.rs`가 시험한다.
+- 자동 측량(`fleet_run.json`)은 옛 `plan_fleet_survey`를 옛 라우트의 `engine_request`처럼 조립한 요청으로 `workers=1`로 돌린다. 구역은 볼록, L자, U자이고 기체는 1~4대다. 경계 시간 분리, 탐색, 피함 구역, 사선 촬영, 지형, 3D 모델, 확장 사각형, 입력 거절 사례가 섞여 있다.
+- `request`는 같은 요청의 Simi `POST /missions/survey/runs` 본문이다. 지형 사례는 합성 지형 창(`terrain`, 북쪽 줄부터)을 싣고, 옛 엔진과 Rust가 같은 높이를 읽는다.
+- `expect`는 옛 라우트의 `plan_json`을 Simi 이름으로 쓴 것이다. 지형을 보지 않은 계획은 `terrain`이 `null`이다. Simi는 이것을 `not_checked`로 낸다.
+- 허용오차는 좌표 `1e-8`도, 옛 코드가 반올림한 값은 그 반올림 한 단위, 개수와 판정과 코드는 그대로다.

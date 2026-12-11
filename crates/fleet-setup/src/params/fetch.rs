@@ -274,6 +274,24 @@ impl Params {
             changed
         });
     }
+
+    /// Drops the vehicle's list of `epoch` because its autopilot was told to reboot, and holds the
+    /// automatic fetch until `hold_until`: until the vehicle shows it restarted, a fetch would read
+    /// the values from before the reboot.
+    pub(crate) fn forget(&self, sysid: Sysid, epoch: LinkEpoch, hold_until: Instant) {
+        self.inner.book.send_if_modified(|book| {
+            let Some(entry) = book.vehicles.get_mut(&sysid) else {
+                return false;
+            };
+            if entry.epoch != epoch {
+                return false;
+            }
+            entry.list = None;
+            entry.fetch = FetchState::NotFetched;
+            entry.auto_retry_at = Some(hold_until);
+            true
+        });
+    }
 }
 
 /// A vehicle's list in the epoch it was fetched in, which is the fleet's epoch now.

@@ -62,6 +62,9 @@ pub const MIGRATIONS: simi_store::MigrationSet =
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The artifact directory under `var/`. Storage usage measures it; only the gate reads it.
+pub const ARTIFACT_DIR: &str = "model-artifacts";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// `var/model-artifacts/`.
