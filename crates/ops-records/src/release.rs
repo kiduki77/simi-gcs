@@ -168,6 +168,33 @@ pub(crate) fn release_states(
         .collect())
 }
 
+/// The release state of one generation of a sortie, folded as [`release_states`] folds it. `None`
+/// when no attempt of the generation has a row.
+pub(crate) fn release_state(
+    conn: &Connection,
+    key: &SortieKey,
+    generation: NonZeroU64,
+) -> Result<Option<SortieReleaseState>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT state FROM sortie_releases WHERE device_id = ?1 AND sortie_id = ?2
+             AND generation = ?3 ORDER BY id",
+    )?;
+    let rows = statement.query_map(
+        params![
+            key.device.as_str(),
+            key.sortie.as_str(),
+            generation_column(generation)?
+        ],
+        |row| row.get::<_, String>(0),
+    )?;
+    let mut attempts = Attempts::default();
+    for row in rows {
+        let state = SortieReleaseState::parse(&row?).ok_or_else(unreadable)?;
+        attempts.add(state);
+    }
+    Ok(attempts.state())
+}
+
 fn unreadable() -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         0,
@@ -450,10 +477,11 @@ struct Unverified {
 }
 
 impl Retrievals {
-    /// Releases the vehicle's copy of one generation of a held sortie. A `released` row of it
-    /// answers before the slot is asked for. Everything after the slot runs in a task that holds
-    /// it, so a client that goes away does not stop the attempt; the task writes its outcome, frees
-    /// the slot, and only then answers.
+    /// Releases the vehicle's copy of one generation of a held sortie. A `released` row of it, or
+    /// a sortie the index does not hold, answers before the slot is asked for, so a release right
+    /// after a deletion answers `sortie_not_held` while the cleanup still holds the slot.
+    /// Everything after the slot runs in a task that holds it, so a client that goes away does not
+    /// stop the attempt; the task writes its outcome, frees the slot, and only then answers.
     async fn release(
         &self,
         actor: &Actor,
@@ -467,13 +495,21 @@ impl Retrievals {
             .ok_or(RecordsError::SortieNotHeld)?;
         let generation = request.generation;
         let found = key.clone();
-        if let Some(released) = self
+        let (released, held) = self
             .parts()
             .store
-            .read(move |conn| released_row(conn, &found, generation))
-            .await?
-        {
+            .read(move |conn| {
+                Ok::<_, StoreError>((
+                    released_row(conn, &found, generation)?,
+                    index::get(conn, &found)?.is_some(),
+                ))
+            })
+            .await?;
+        if let Some(released) = released {
             return Ok(released);
+        }
+        if !held {
+            return Err(RecordsError::SortieNotHeld);
         }
         let guard = self.reserve(&key, SlotHolder::Release)?;
         let (answer, answered) = oneshot::channel();
@@ -603,8 +639,9 @@ impl Retrievals {
         Err(RecordsError::SortieNotVerified { path, problem })
     }
 
-    /// Checks the index row is the one hashed, turns a leftover `pending` row of the key into
-    /// `unknown`, and inserts this attempt's `pending` row with its audit row. Returns its id.
+    /// Checks the index row is the one hashed and still `ok`, turns a leftover `pending` row of the
+    /// key into `unknown`, and inserts this attempt's `pending` row with its audit row. Returns its
+    /// id.
     async fn write_intent(
         &self,
         actor: &Actor,
@@ -618,8 +655,11 @@ impl Retrievals {
         self.parts()
             .store
             .write(Durability::Critical, move |tx| {
-                let hashed = index::get(tx, &key)?
-                    .is_some_and(|held| held.row.generation == generation && held.files == files);
+                let hashed = index::get(tx, &key)?.is_some_and(|held| {
+                    held.row.generation == generation
+                        && held.files == files
+                        && held.row.archive == ArchiveState::Ok
+                });
                 if !hashed {
                     return Err(RecordsError::SortieChanged);
                 }
@@ -941,7 +981,7 @@ fn absence(
 }
 
 /// The actor as the audit log names it.
-fn requested_by(actor: &Actor) -> String {
+pub(crate) fn requested_by(actor: &Actor) -> String {
     match actor {
         Actor::User { username, .. } => format!("user:{username}"),
         Actor::Service { name, .. } => format!("service:{name}"),
@@ -956,7 +996,7 @@ fn requested_by(actor: &Actor) -> String {
     responses(
         (status = 200, body = SortieRelease),
         (status = 404, description = "sortie_not_held, device_not_paired or sortie_not_on_vehicle"),
-        (status = 409, description = "vehicle_armed, retrieval_in_progress, release_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"),
         (status = 500, description = "internal_error"),
         (status = 502, description = "release_unknown, release_not_applied or companion_listing_failed"),
         (status = 503, description = "companion_unreachable"),
