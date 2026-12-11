@@ -4,6 +4,70 @@
  */
 
 export interface paths {
+    "/api/fleet/v1/ai-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ai_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/model-store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["move_store"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/model-store/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adopt_store"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/thresholds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_thresholds"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/candidates/{device_id}/hidden": {
         parameters: {
             query?: never;
@@ -84,6 +148,38 @@ export interface paths {
          */
         post: operations["enroll"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/model-record-signers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_record_signers"];
+        put?: never;
+        post: operations["add_record_signer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/model-record-signers/{fingerprint}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_record_signer"];
         options?: never;
         head?: never;
         patch?: never;
@@ -242,6 +338,23 @@ export interface paths {
             cookie?: never;
         };
         get: operations["evidence_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads the model file. `HEAD` answers the headers only. */
+        get: operations["download"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1987,6 +2100,27 @@ export interface components {
             uploaded_by: string;
             version?: string | null;
         };
+        ModelAiSettings: {
+            model_store: components["schemas"]["ModelStoreView"];
+            thresholds: components["schemas"]["ModelAiThresholds"];
+        };
+        ModelAiThresholds: {
+            /**
+             * Format: double
+             * @description 0 to 100.
+             */
+            drop_pct: number;
+            /**
+             * Format: double
+             * @description Above 0, at most 1.
+             */
+            fps_ratio: number;
+            /**
+             * Format: int32
+             * @description 1 to 10 000.
+             */
+            latency_ms: number;
+        };
         ModelApproval: {
             /** @enum {string} */
             state: "pending";
@@ -2120,6 +2254,8 @@ export interface components {
         ModelEvidenceSigner: {
             /** @description Lowercase hex sha256 of the certificate DER. */
             fingerprint: string;
+            /** @description The record-trust list entry's name while the list holds this fingerprint. */
+            listed_name?: string | null;
             /** @description The pairing token's name while the pairing is live. */
             paired_name?: string | null;
             trusted: boolean;
@@ -2174,6 +2310,25 @@ export interface components {
             /** Format: int32 */
             pass: number;
         };
+        ModelRecordSigner: {
+            /** Format: int64 */
+            added_at_ms: number;
+            added_by: string;
+            fingerprint: string;
+            name: string;
+        };
+        ModelRecordSignerAdded: {
+            created: boolean;
+            signer: components["schemas"]["ModelRecordSigner"];
+        };
+        ModelRecordSignerList: {
+            /** @description Newest first. */
+            signers: components["schemas"]["ModelRecordSigner"][];
+        };
+        ModelRecordSignerRequest: {
+            fingerprint: string;
+            name: string;
+        };
         ModelRevocation: {
             /** Format: int64 */
             at_ms: number;
@@ -2186,6 +2341,87 @@ export interface components {
         ModelRevokeResult: {
             approval: components["schemas"]["ModelApprovalView"];
             changed: boolean;
+        };
+        ModelStoreMove: components["schemas"]["ModelStoreMoveState"] & {
+            /** Format: int64 */
+            started_at_ms: number;
+            started_by: string;
+            target: string;
+        };
+        ModelStoreMoveFailure: {
+            /** @enum {string} */
+            reason: "source_corrupt";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "source_missing";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "source_unreadable";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "insufficient_storage";
+        } | {
+            /** @enum {string} */
+            reason: "io";
+        } | {
+            /** @enum {string} */
+            reason: "stopped";
+        };
+        ModelStoreMoveRequest: {
+            discard_missing?: boolean;
+            path: string;
+        };
+        ModelStoreMoveState: {
+            /** Format: int64 */
+            copied_bytes: number;
+            /** @enum {string} */
+            state: "copying";
+            /** Format: int64 */
+            total_bytes: number;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            discarded: string[];
+            /** @enum {string} */
+            state: "done";
+        } | (components["schemas"]["ModelStoreMoveFailure"] & {
+            /** Format: int64 */
+            at_ms: number;
+        } & {
+            /** @enum {string} */
+            state: "failed";
+        });
+        ModelStoreState: {
+            /** @enum {string} */
+            state: "available";
+        } | {
+            reason: components["schemas"]["ModelStoreUnavailableReason"];
+            /** @enum {string} */
+            state: "unavailable";
+        };
+        /** @enum {string} */
+        ModelStoreUnavailableReason: "missing" | "not_this_store" | "unreadable" | "unreachable" | "unwritable" | "linked";
+        ModelStoreView: {
+            default: boolean;
+            /**
+             * Format: int64
+             * @description `None` when unreadable, slower than 2 s, or the store is unavailable.
+             */
+            free_bytes?: number | null;
+            move?: components["schemas"]["ModelStoreMove"] | null;
+            /** @description Absolute, as configured. */
+            path: string;
+            /** @description The folder the last move left with its files. */
+            previous_path?: string | null;
+            state: components["schemas"]["ModelStoreState"];
+            /**
+             * Format: int64
+             * @description Sum of model sizes from gcs.db.
+             */
+            used_bytes: number;
         };
         ModelStudioRun: {
             instance_id: string;
@@ -3879,6 +4115,221 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    ai_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAiSettings"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_store: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelStoreMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The path is the current store */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description The move started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description `model_store_busy` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_model_store_path` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_storage` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    adopt_store: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description `model_store_not_adoptable` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_thresholds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelAiThresholds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAiThresholds"];
+                };
+            };
+            /** @description `invalid_ai_thresholds` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     hide_candidate: {
         parameters: {
             query?: never;
@@ -4099,6 +4550,152 @@ export interface operations {
             };
         };
     };
+    list_record_signers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_record_signer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelRecordSignerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerAdded"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerAdded"];
+                };
+            };
+            /** @description `record_signer_exists` or `too_many_record_signers` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_record_signer` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_record_signer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fingerprint: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSigner"];
+                };
+            };
+            /** @description `unknown_record_signer` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: never;
@@ -4164,6 +4761,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Model"];
                 };
+            };
+            /** @description `model_revoked` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -4665,6 +5276,81 @@ export interface operations {
                 content?: never;
             };
             /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model file as uploaded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description `unauthenticated` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unknown_model` or `model_file_missing` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_revoked` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_file_corrupt` or `model_file_unreadable` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_downloads_busy` or `model_store_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
