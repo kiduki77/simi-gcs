@@ -23,6 +23,7 @@ DUMPS = {
     "readiness.py": ("readiness.json",),
     "terrain.py": ("elevations.json", "glo30_N37E127.tif", "area_lzw_nodata.tif", "int16_tiled.tif"),
     "fleet_readiness.py": ("fleet_readiness.json",),
+    "assistant_speech.py": ("speech_mel.json",),
 }
 
 

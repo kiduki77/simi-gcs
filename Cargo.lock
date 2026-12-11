@@ -82,6 +82,7 @@ name = "assistant"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
  "percent-encoding",
@@ -97,6 +98,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "unicode-normalization",
  "utoipa",
 ]

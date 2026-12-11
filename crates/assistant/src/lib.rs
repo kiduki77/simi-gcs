@@ -19,6 +19,7 @@ mod settings;
 mod tools;
 mod turn;
 mod unit;
+pub mod voice;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -208,6 +209,17 @@ impl Assistant {
             self.inner.vehicles.set(vehicles).is_ok(),
             "the assistant's vehicles are connected once"
         );
+    }
+
+    /// Gives the assistant its speech routes. Until this is called, transcribe answers
+    /// `speech_model_missing` and synthesize answers `speech_voice_missing`.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn connect_voice(&self, voice: voice::Voice) {
+        let _unused = voice;
+        todo!("G7-05: connect the speech workers")
     }
 
     fn known_vehicles(&self) -> Fleet {
