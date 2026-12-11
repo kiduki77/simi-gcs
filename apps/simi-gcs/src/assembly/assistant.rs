@@ -180,6 +180,9 @@ mod tests {
         ("ops_list_captures", "device_not_paired"),
         ("ops_list_features", "spatial_invalid_query"),
         ("ops_search_places", "basemap_search_failed"),
+        ("ops_sortie_calendar", "invalid_query"),
+        ("ops_sortie_tracks", "sortie_keys_empty"),
+        ("ops_sortie_view", "sortie_not_held"),
         ("ops_vehicle_diagnostics", "device_not_paired"),
         ("ops_vehicle_sorties", "device_not_paired"),
     ];

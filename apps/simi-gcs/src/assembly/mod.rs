@@ -105,6 +105,8 @@ pub struct Domains<'a> {
     pub sortie_cache: &'a ops_records::cache::FillerHandle,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
+    /// Derived sortie data: the map tracks the sortie queries read.
+    pub derived_cache: &'a ops_records::cache::SortieCache,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -145,12 +147,14 @@ pub fn assemble(
         sortie_cache,
         video,
         basemap,
+        derived_cache,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let sortie_queries = ops_records::query_routes(store.clone(), derived_cache.clone());
     let sorties = ops_records::Sorties::new(
         store.clone(),
         Arc::new(records::AgentSorties {
@@ -300,6 +304,7 @@ pub fn assemble(
         .nest(OPS_API, video.routes())
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
+        .nest(OPS_API, sortie_queries)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))
