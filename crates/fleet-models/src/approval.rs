@@ -11,8 +11,11 @@ use crate::compat::{Held, Holding, STALE_AFTER, holding, observed_age};
 use crate::error::ModelsError;
 use crate::evidence::{
     EvidenceRow, ModelEvidence, RowSource, TrustMap, evidence_verdict, evidence_views, read_rows,
+    relist,
 };
 use crate::ports::{OpenJob, VehicleAi};
+use crate::seams::Point;
+use crate::trust::listed_names;
 use crate::{FleetModels, Model, actor_name, now_ms, read_model};
 
 /// The stored approval. `Revoked` is reachable only from `Approved`.
@@ -657,7 +660,9 @@ impl FleetModels {
             .inner
             .store
             .write(Durability::Critical, move |tx| {
-                let trust = write_trust;
+                let mut trust = write_trust;
+                let listed = listed_names(tx, trust.keys())?;
+                relist(&mut trust, &listed);
                 let (_, lifecycle) = read_model(tx, &sha)?.ok_or(ModelsError::UnknownModel)?;
                 if let Step::Refuse(error) = transition(&lifecycle, action) {
                     return Err(error);
@@ -723,35 +728,45 @@ impl FleetModels {
         let at_ms = now_ms();
         let sha = sha256.to_owned();
         let reason = reason.to_owned();
-        let (committed, changed) = self
-            .inner
-            .store
-            .write(Durability::Critical, move |tx| {
-                let (_, lifecycle) = read_model(tx, &sha)?.ok_or(ModelsError::UnknownModel)?;
-                let changed = match transition(&lifecycle, Action::Revoke) {
-                    Step::Refuse(error) => return Err(error),
-                    Step::Unchanged => false,
-                    Step::Proceed => {
-                        tx.execute(
-                            "INSERT INTO model_revocations (sha256, revoked_by, revoked_at, reason) \
+        let write = self.inner.store.write(Durability::Critical, move |tx| {
+            let (_, lifecycle) = read_model(tx, &sha)?.ok_or(ModelsError::UnknownModel)?;
+            let changed = match transition(&lifecycle, Action::Revoke) {
+                Step::Refuse(error) => return Err(error),
+                Step::Unchanged => false,
+                Step::Proceed => {
+                    tx.execute(
+                        "INSERT INTO model_revocations (sha256, revoked_by, revoked_at, reason) \
                              VALUES (?1, ?2, ?3, ?4)",
-                            params![sha, by, at_ms, reason],
-                        )?;
-                        true
-                    }
-                };
-                let (model, lifecycle) = read_model(tx, &sha)?.ok_or(ModelsError::Storage)?;
-                let rows = read_rows(tx, &sha)?;
-                Ok::<_, ModelsError>((
-                    Committed {
-                        model,
-                        lifecycle,
-                        rows,
-                    },
-                    changed,
-                ))
-            })
-            .await?;
+                        params![sha, by, at_ms, reason],
+                    )?;
+                    true
+                }
+            };
+            let (model, lifecycle) = read_model(tx, &sha)?.ok_or(ModelsError::Storage)?;
+            let rows = read_rows(tx, &sha)?;
+            Ok::<_, ModelsError>((
+                Committed {
+                    model,
+                    lifecycle,
+                    rows,
+                },
+                changed,
+            ))
+        });
+        // The write and the signal bump run in one task: a client that leaves after the commit
+        // must not skip the bump that cuts downloads in flight.
+        let models = self.clone();
+        let revoked = sha256.to_owned();
+        let (committed, changed) = tokio::spawn(async move {
+            let written = write.await?;
+            models
+                .point(Point::RevokeCommitted { sha256: revoked })
+                .await;
+            models.inner.revocations.send_modify(|bumps| *bumps += 1);
+            Ok::<_, ModelsError>(written)
+        })
+        .await
+        .map_err(|_| ModelsError::Storage)??;
         let approval = self.build_view(committed, &trust).await;
         let sysids = approval.usage.sysids();
         Ok((ModelRevokeResult { approval, changed }, sysids))

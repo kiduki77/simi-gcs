@@ -18,10 +18,11 @@ use utoipa::ToSchema;
 use crate::archive::parse_acknowledgement;
 use crate::error::ModelsError;
 use crate::format::{ModelFormat, SNIFF_BYTES};
+use crate::settings::Located;
 use crate::{
     CompatibilityReport, FleetModels, Model, ModelApprovalView, ModelApproveRequest,
     ModelArchiveResult, ModelDeleted, ModelEvidence, ModelEvidenceDetail, ModelInfo, ModelList,
-    ModelPersonRecordRequest, ModelRevokeRequest, ModelRevokeResult, Stored,
+    ModelPersonRecordRequest, ModelRevokeRequest, ModelRevokeResult, Stored, audit_outcome,
 };
 
 const UPLOAD: EventKind = EventKind::setting("fleet.models.upload");
@@ -183,12 +184,13 @@ fn new_id() -> String {
 /// behind on failure.
 async fn store_file(
     models: &FleetModels,
+    located: &Located,
     mut field: multer::Field<'static>,
 ) -> Result<Stored, ModelsError> {
     let raw_name = field.file_name().ok_or(ModelsError::BadUpload)?;
     let format = ModelFormat::from_filename(raw_name).ok_or(ModelsError::UnsupportedFile)?;
     let filename = display_name(raw_name);
-    let temp = models.temp_path(&new_id());
+    let temp = models.temp_path_in(&located.root, &new_id());
     let written = async {
         let mut file = tokio::fs::File::create(&temp)
             .await
@@ -241,6 +243,7 @@ async fn store_file(
 
 async fn read_form(
     models: &FleetModels,
+    located: &Located,
     form: &mut multer::Multipart<'static>,
     stored: &mut Option<Stored>,
     info: &mut ModelInfo,
@@ -255,7 +258,7 @@ async fn read_form(
             if stored.is_some() {
                 return Err(ModelsError::BadUpload);
             }
-            *stored = Some(store_file(models, field).await?);
+            *stored = Some(store_file(models, located, field).await?);
             continue;
         }
         let text = field
@@ -277,13 +280,15 @@ async fn read_form(
 /// stored when the same file was uploaded before.
 #[utoipa::path(post, path = "/models",
     request_body(content = UploadForm, content_type = "multipart/form-data"),
-    responses((status = 201, body = Model), (status = 200, body = Model)))]
+    responses((status = 201, body = Model), (status = 200, body = Model),
+        (status = 409, description = "`model_revoked` or `model_store_moving`"),
+        (status = 503, description = "`model_store_unavailable`")))]
 async fn upload(
     actor: Actor,
     State(models): State<FleetModels>,
     headers: HeaderMap,
     body: Body,
-) -> Result<(StatusCode, Json<Model>), ModelsError> {
+) -> Result<(StatusCode, Option<Extension<AuditOutcome>>, Json<Model>), ModelsError> {
     let limit = models.max_upload_bytes() + FORM_OVERHEAD_BYTES;
     let declared = headers
         .get(header::CONTENT_LENGTH)
@@ -304,22 +309,30 @@ async fn upload(
     let constraints = multer::Constraints::new().size_limit(size_limit);
     let mut form =
         multer::Multipart::with_constraints(body.into_data_stream(), boundary, constraints);
+    let _store_use = models.store_user().await?;
+    let located = models.usable_store().await?;
     let mut stored = None;
     let mut info = ModelInfo::default();
-    if let Err(error) = read_form(&models, &mut form, &mut stored, &mut info).await {
+    if let Err(error) = read_form(&models, &located, &mut form, &mut stored, &mut info).await {
         if let Some(stored) = stored {
             let _ = tokio::fs::remove_file(&stored.temp).await;
+        }
+        if matches!(error, ModelsError::Storage) && !models.still_available(&located).await {
+            return Err(FleetModels::unavailable(&located.root));
         }
         return Err(error);
     }
     let stored = stored.ok_or(ModelsError::BadUpload)?;
-    let (model, created) = models.add(stored, info, &actor).await?;
-    let status = if created {
+    let added = models.add(stored, info, &actor).await?;
+    let status = if added.created {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(model)))
+    let outcome = added
+        .restored
+        .then(|| audit_outcome(json!({ "file_restored": true })));
+    Ok((status, outcome, Json(added.model)))
 }
 
 #[utoipa::path(get, path = "/models", responses((status = 200, body = ModelList)))]
@@ -441,13 +454,6 @@ fn evidence_outcome(evidence: &ModelEvidence, created: Option<bool>) -> Extensio
         outcome["created"] = json!(created);
     }
     audit_outcome(outcome)
-}
-
-fn audit_outcome(value: serde_json::Value) -> Extension<AuditOutcome> {
-    match value {
-        serde_json::Value::Object(map) => Extension(AuditOutcome(map)),
-        _ => unreachable!("audit outcomes are objects"),
-    }
 }
 
 /// Records a bench or field test result an admin enters by hand. It is a person's statement,

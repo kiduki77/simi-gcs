@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 use crate::approval::{Action, EvidenceVerdict, Step, transition};
 use crate::error::{MAX_EVIDENCE_PER_MODEL, MAX_SIGNED_BYTES_PER_MODEL, ModelsError};
 use crate::ports::SignerTrust;
+use crate::trust::{SignerStanding, listed_names};
 use crate::{FleetModels, Model, actor_name, now_ms, read_model};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -164,8 +165,8 @@ const MAX_METRIC_NAME_CHARS: usize = 128;
 const MAX_UNIT_CHARS: usize = 32;
 const PERSON_DIGEST_DOMAIN: &[u8] = b"simi-model-person-record-v1\0";
 
-/// Trust of each signer fingerprint (lowercase hex), gathered for one request.
-pub(crate) type TrustMap = HashMap<String, SignerTrust>;
+/// Standing of each signer fingerprint (lowercase hex), gathered for one request.
+pub(crate) type TrustMap = HashMap<String, SignerStanding>;
 
 /// One stored evidence item.
 #[derive(Debug, Clone)]
@@ -256,10 +257,9 @@ impl EvidenceRow {
         match &self.source {
             RowSource::Studio {
                 signer_fingerprint, ..
-            } => matches!(
-                trust.get(signer_fingerprint),
-                Some(SignerTrust::Trusted { .. })
-            ),
+            } => trust
+                .get(signer_fingerprint)
+                .is_some_and(SignerStanding::trusted),
             RowSource::Person => true,
         }
     }
@@ -273,10 +273,7 @@ impl EvidenceRow {
             } => {
                 let summary: StudioSummary =
                     serde_json::from_str(&self.summary).expect("stored summaries parse");
-                let paired_name = match trust.get(signer_fingerprint) {
-                    Some(SignerTrust::Trusted { name }) => Some(name.clone()),
-                    _ => None,
-                };
+                let standing = trust.get(signer_fingerprint).cloned().unwrap_or_default();
                 ModelEvidence::StudioSimulation {
                     id: self.id,
                     added_by: self.added_by.clone(),
@@ -284,9 +281,9 @@ impl EvidenceRow {
                     counts,
                     signer: ModelEvidenceSigner {
                         fingerprint: signer_fingerprint.clone(),
-                        trusted: paired_name.is_some(),
-                        paired_name,
-                        listed_name: None,
+                        trusted: standing.trusted(),
+                        paired_name: standing.paired,
+                        listed_name: standing.listed,
                     },
                     claimed_name: summary.studio.name.clone(),
                     studio: summary.studio,
@@ -513,6 +510,8 @@ pub(crate) struct Imported {
 }
 
 impl FleetModels {
+    /// Asks the pairing port about every signer of `rows`, then reads the record-trust list.
+    /// A port failure is an error whatever the list holds.
     pub(crate) async fn gather_trust(&self, rows: &[EvidenceRow]) -> Result<TrustMap, ModelsError> {
         let mut trust = TrustMap::new();
         for row in rows {
@@ -523,17 +522,46 @@ impl FleetModels {
                 if trust.contains_key(signer_fingerprint) {
                     continue;
                 }
-                let answer = self
-                    .inner
-                    .ports
-                    .signers
-                    .trust(parse_fingerprint(signer_fingerprint)?)
-                    .await
-                    .map_err(|_| ModelsError::SignerTrustUnavailable)?;
-                trust.insert(signer_fingerprint.clone(), answer);
+                let paired = self
+                    .paired_name(parse_fingerprint(signer_fingerprint)?)
+                    .await?;
+                trust.insert(
+                    signer_fingerprint.clone(),
+                    SignerStanding {
+                        paired,
+                        listed: None,
+                    },
+                );
             }
         }
+        if trust.is_empty() {
+            return Ok(trust);
+        }
+        let fingerprints: Vec<String> = trust.keys().cloned().collect();
+        let listed = self
+            .inner
+            .store
+            .read(move |conn| Ok::<_, ModelsError>(listed_names(conn, &fingerprints)?))
+            .await?;
+        relist(&mut trust, &listed);
         Ok(trust)
+    }
+
+    async fn paired_name(
+        &self,
+        fingerprint: CertificateFingerprint,
+    ) -> Result<Option<String>, ModelsError> {
+        let answer = self
+            .inner
+            .ports
+            .signers
+            .trust(fingerprint)
+            .await
+            .map_err(|_| ModelsError::SignerTrustUnavailable)?;
+        Ok(match answer {
+            SignerTrust::Trusted { name } => Some(name),
+            SignerTrust::Untrusted => None,
+        })
     }
 
     pub(crate) async fn import_record(
@@ -559,18 +587,25 @@ impl FleetModels {
             });
         }
         let fingerprint = verified.signer_fingerprint.to_string();
-        let trust = self
-            .inner
-            .ports
-            .signers
-            .trust(verified.signer_fingerprint)
-            .await
-            .map_err(|_| ModelsError::SignerTrustUnavailable)?;
-        if trust == SignerTrust::Untrusted {
+        let paired = self.paired_name(verified.signer_fingerprint).await?;
+        let listed = {
+            let fingerprint = fingerprint.clone();
+            self.inner
+                .store
+                .read(move |conn| {
+                    Ok::<_, ModelsError>(
+                        listed_names(conn, std::iter::once(&fingerprint))?.remove(&fingerprint),
+                    )
+                })
+                .await?
+        };
+        let standing = SignerStanding { paired, listed };
+        if !standing.trusted() {
             return Err(ModelsError::ValidationRecordSignerUntrusted {
                 signer_fingerprint: fingerprint,
             });
         }
+        let list_only = standing.paired.is_none();
         let summary = serde_json::to_string(&StudioSummary {
             studio: ModelStudioRun {
                 instance_id: verified.payload.studio.instance_id.clone(),
@@ -602,6 +637,11 @@ impl FleetModels {
             .store
             .write(Durability::Normal, move |tx| {
                 accepts_evidence(tx, &sha)?;
+                if list_only && listed_names(tx, std::iter::once(&signer))?.is_empty() {
+                    return Err(ModelsError::ValidationRecordSignerUntrusted {
+                        signer_fingerprint: signer,
+                    });
+                }
                 let existing: Option<i64> = tx
                     .query_row(
                         "SELECT id FROM model_evidence WHERE model_sha256 = ?1 AND digest = ?2 \
@@ -648,7 +688,7 @@ impl FleetModels {
                 Ok((row, true))
             })
             .await?;
-        let trust = TrustMap::from([(fingerprint, trust)]);
+        let trust = TrustMap::from([(fingerprint, standing)]);
         Ok(Imported {
             evidence: row.view(&trust),
             created,
@@ -750,6 +790,13 @@ fn author(actor: &Actor) -> String {
     match actor {
         Actor::User { username, .. } => username.clone(),
         Actor::Service { .. } => actor_name(actor),
+    }
+}
+
+/// Replaces each entry's listed name with the list as `listed` holds it.
+pub(crate) fn relist(trust: &mut TrustMap, listed: &HashMap<String, String>) {
+    for (fingerprint, standing) in trust.iter_mut() {
+        standing.listed = listed.get(fingerprint).cloned();
     }
 }
 
