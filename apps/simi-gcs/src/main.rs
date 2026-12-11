@@ -163,7 +163,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, &var, &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -315,6 +315,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
+            derived_cache: &sortie_cache,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -698,7 +699,7 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::records::retrievals(&store, dir.path(), &registry, &agent, &ops, Arc::new(|| {}))
             .await?;
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, dir.path(), &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -736,6 +737,7 @@ async fn print_openapi() -> Result<(), Error> {
             sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
+            derived_cache: &sortie_cache,
         },
         dir.path(),
         AllowedHosts::new(&[]),

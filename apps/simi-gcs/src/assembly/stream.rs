@@ -1857,8 +1857,8 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let (_cache, filler) =
-            crate::assembly::records::sortie_cache(&store, dir.path(), &registry, &ops)
+        let (cache, filler) =
+            crate::assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops)
                 .await
                 .unwrap();
         let (router, _) = assemble(
@@ -1913,6 +1913,7 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap(),
+                derived_cache: &cache,
             },
             dir.path(),
             AllowedHosts::new(&[]),
