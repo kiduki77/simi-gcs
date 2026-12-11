@@ -20,6 +20,7 @@ members = [
     "crates/ops-records",
     "crates/ops-vehicle",
     "crates/ops-video",
+    "crates/record-api",
     "crates/sim-api",
     "crates/simi-geo",
     "crates/simi-http",

@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -63,6 +63,8 @@ class HostPort:
 class DroneCompose:
     repo_env: str
     path: str
+    # Compose service settings layered over the drone repo's file, as a second `-f`.
+    services: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -147,8 +149,9 @@ def up(stack: Stack) -> UpResult:
     started = time.monotonic()
     if isinstance(stack.compose, DroneCompose):
         compose_file, env = _drone_compose(stack.compose)
-        _docker(["compose", "-p", stack.project, "-f", str(compose_file), "up", "-d", "--build",
-                 "--remove-orphans"], env=env, what=f"up {stack.name}")
+        _docker(["compose", "-p", stack.project, "-f", str(compose_file), "-f", "-", "up", "-d", "--build",
+                 "--remove-orphans"], stdin=json.dumps({"services": stack.compose.services}), env=env,
+                what=f"up {stack.name}")
     else:
         if stack.builds_drone_image:
             _build_drone_image()
@@ -294,7 +297,8 @@ def _drone_compose(spec: DroneCompose) -> tuple[Path, dict[str, str]]:
     if not compose_file.is_file():
         raise HarnessError(f"{spec.repo_env}={repo}: {spec.path} not found")
     tag = pinned[:12]
-    return compose_file, {**os.environ, "DXSKY_IMAGE_TAG": tag, "DXSKY_PX4_TAG": tag, "BUILD_SHA": pinned}
+    return compose_file, {**os.environ, "DXSKY_IMAGE_TAG": tag, "DXSKY_PX4_TAG": tag, "BUILD_SHA": pinned,
+                          "PX4_VERSION": _pins()["drone_px4_version"]}
 
 
 def _drone_image_tag() -> str:

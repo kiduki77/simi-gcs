@@ -6,23 +6,28 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["json", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
+http-body-util = "0.1.5"
 multer = "3"
+record-api = { path = "../record-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 simi-http = { path = "../simi-http" }
 simi-store = { path = "../simi-store" }
-tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "rt"] }
+simi-wire = { path = "../simi-wire" }
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "rt", "sync", "time"] }
 tracing = "0.1"
 utoipa = "6.0.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+ed25519-dalek = "3"
+simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

@@ -59,6 +59,8 @@ zeroize = "1"
 
 [dev-dependencies]
 base64 = "0.22"
+ed25519-dalek = "3"
+record-api = { path = "../../crates/record-api" }
 sim-api = { path = "../../crates/sim-api", features = ["client"] }
 simi-mavlink = { path = "../../crates/simi-mavlink" }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
