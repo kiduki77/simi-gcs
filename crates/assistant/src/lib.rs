@@ -50,7 +50,7 @@ pub use turn::{
 pub use unit::FactUnit;
 
 pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("assistant", ["0001_settings"]);
+    simi_store::migrations!("assistant", ["0001_settings", "0002_cards"]);
 
 /// A turn that takes longer than this gives up.
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(60);

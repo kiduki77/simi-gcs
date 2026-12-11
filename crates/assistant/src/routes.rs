@@ -62,6 +62,16 @@ pub fn routes(assistant: Assistant) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(approve_card),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited(
+                    "each request is audited by its own route; the card row keeps the outcome",
+                ),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .route(simi_http::handler!(list_providers), read)
         .route(simi_http::handler!(get_settings), read)
         .route(simi_http::handler!(put_settings), admin(SETTINGS_UPDATE))
@@ -99,6 +109,19 @@ async fn post_turn(
         session: simi_http::session_cookie(&headers).map(|value| Secret::new(value.to_owned())),
     };
     Ok(Json(assistant.turn(caller, request).await?))
+}
+
+/// Run an approval card the caller drafted: re-read its basis, then send each request through
+/// its own route as the caller, in order, at most once.
+#[utoipa::path(post, path = "/cards/{card_id}/approve", params(("card_id" = String, Path)),
+    responses((status = 200, body = Object)))]
+async fn approve_card(
+    _actor: Actor,
+    State(_assistant): State<Assistant>,
+    _headers: HeaderMap,
+    Path(_card_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    todo!("G7-03 approve")
 }
 
 /// The JSON-RPC body is a short message; tool arguments are a few short values.
