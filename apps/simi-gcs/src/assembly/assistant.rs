@@ -298,7 +298,8 @@ mod tests {
             "params": { "name": name, "arguments": arguments } })
     }
 
-    /// Every Read tool an admin is offered, called against a server whose root is an absolute
+    /// Every Read tool an admin is offered (a card tool, which takes a `basis`, only drafts),
+    /// called against a server whose root is an absolute
     /// path. Every tool but those in [`MAY_FAIL`] answers with rows, and no result carries that
     /// path, so no account name reaches a provider. Asked about sysid 77, which is no vehicle, no
     /// tool that takes a sysid answers with a row that holds 77 as a sysid, and no leaf of what
@@ -319,7 +320,13 @@ mod tests {
                 vec![json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" })],
             )
             .await;
-        let tools = listed[0]["result"]["tools"].as_array().unwrap().clone();
+        let tools: Vec<Value> = listed[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["inputSchema"]["properties"].get("basis").is_none())
+            .cloned()
+            .collect();
         assert!(tools.len() > 40, "{} tools", tools.len());
         let mut calls = Vec::new();
         let mut strangers = Vec::new();
@@ -619,5 +626,373 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    /// Every property named `confirm` or `confirm_*` anywhere in `schema`, by where it is.
+    fn confirm_properties(schema: &Value, at: &str, found: &mut Vec<String>) {
+        match schema {
+            Value::Object(fields) => {
+                if let Some(Value::Object(properties)) = fields.get("properties") {
+                    for name in properties.keys() {
+                        if name == "confirm" || name.starts_with("confirm_") {
+                            found.push(format!("{at}/properties/{name}"));
+                        }
+                    }
+                }
+                for (key, value) in fields {
+                    confirm_properties(value, &format!("{at}/{key}"), found);
+                }
+            }
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    confirm_properties(item, &format!("{at}/{i}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// G7-03 R20. An admin is offered every tool of the assembled registry: nothing for the
+    /// approve route, `fleet_write_param` as a card tool whose body offers no confirmation, and
+    /// no card tool under `/api/sim/` (tool names start with their path's domain).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_assembled_registry_cannot_approve() {
+        let (prober, served, cookie, _) = probed().await;
+        let listed = prober
+            .turn(
+                &served.router,
+                &cookie,
+                &mut None,
+                vec![json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" })],
+            )
+            .await;
+        let tools = listed[0]["result"]["tools"].as_array().unwrap();
+        let name = |tool: &Value| tool["name"].as_str().unwrap().to_owned();
+        let own: Vec<String> = tools
+            .iter()
+            .map(name)
+            .filter(|name| name.starts_with("assistant_"))
+            .collect();
+        assert_eq!(
+            own,
+            ["assistant_get_settings", "assistant_list_providers"],
+            "no tool for the approve route"
+        );
+
+        let write = tools
+            .iter()
+            .find(|tool| tool["name"] == "fleet_write_param")
+            .unwrap_or_else(|| panic!("fleet_write_param is a card tool"));
+        let schema = &write["inputSchema"];
+        assert!(
+            schema["properties"]["basis"].is_object(),
+            "a card tool takes a basis: {schema}"
+        );
+        assert!(
+            schema["properties"]["body"]["properties"]["list_revision"].is_object(),
+            "the body is offered, resolved: {schema}"
+        );
+        let mut found = Vec::new();
+        confirm_properties(schema, "", &mut found);
+        assert!(
+            found.is_empty(),
+            "a confirmation is never offered: {found:?}"
+        );
+
+        let sim_cards: Vec<String> = tools
+            .iter()
+            .filter(|tool| tool["inputSchema"]["properties"].get("basis").is_some())
+            .map(name)
+            .filter(|name| name.starts_with("sim_"))
+            .collect();
+        assert!(sim_cards.is_empty(), "sim start/stop cards: {sim_cards:?}");
+    }
+
+    /// `Cookie: simi_session=admin` is the admin. Any other session has ended.
+    struct AdminCookie;
+
+    impl simi_http::Authenticator for AdminCookie {
+        fn identify<'a>(
+            &'a self,
+            headers: &'a axum::http::HeaderMap,
+        ) -> simi_http::BoxFuture<'a, Result<Option<simi_http::Actor>, simi_http::ApiError>>
+        {
+            let admin = headers
+                .get(header::COOKIE)
+                .and_then(|value| value.to_str().ok())
+                == Some("simi_session=admin");
+            let actor = admin.then(|| simi_http::Actor::User {
+                id: 1,
+                username: "admin".to_owned(),
+                role: simi_http::Role::Admin,
+            });
+            Box::pin(async move { Ok(actor) })
+        }
+
+        fn session_ended(
+            &self,
+            _: &simi_http::Actor,
+            _: &axum::http::HeaderMap,
+        ) -> simi_http::BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    const PARAM: &str = "WPNAV_SPEED";
+
+    /// A link to vehicle [`SYSID`], whose only parameter is [`PARAM`]. It keeps every write.
+    #[derive(Default)]
+    struct ParamLink {
+        writes: Mutex<Vec<String>>,
+    }
+
+    fn reading(value: f32) -> ops_api::ParamReading {
+        ops_api::ParamReading {
+            name: ops_api::ParamName::new(PARAM).unwrap(),
+            value: simi_mavlink::ParamValue::Real(value),
+            ty: simi_mavlink::ParamType::Real32,
+            index: 0,
+            count: 1,
+        }
+    }
+
+    impl ops_api::LinkControl for ParamLink {
+        fn add_link(
+            &self,
+            _: ops_api::LinkSpec,
+        ) -> simi_http::BoxFuture<'_, Result<ops_api::LinkId, ops_api::LinkAdminError>> {
+            unreachable!("not used by params")
+        }
+
+        fn remove_link(
+            &self,
+            _: ops_api::LinkId,
+        ) -> simi_http::BoxFuture<'_, Result<(), ops_api::LinkAdminError>> {
+            unreachable!("not used by params")
+        }
+
+        fn link_statuses(&self) -> Vec<ops_api::LinkStatus> {
+            Vec::new()
+        }
+
+        fn queue_command(
+            &self,
+            _: ops_api::Sysid,
+            _: ops_api::TargetComponent,
+            _: simi_mavlink::MavCommand,
+            _: ops_api::QueuedBy,
+            _: ops_api::EarlierCopies,
+        ) -> simi_http::BoxFuture<'_, ops_api::link::CommandAnswer> {
+            unreachable!("params never send commands")
+        }
+
+        fn stop_resends(
+            &self,
+            _: ops_api::Sysid,
+            _: Option<simi_mavlink::MavCommand>,
+        ) -> simi_http::BoxFuture<'_, ()> {
+            unreachable!("params never send commands")
+        }
+
+        fn read_param(
+            &self,
+            _: ops_api::Sysid,
+            _: ops_api::ParamName,
+        ) -> simi_http::BoxFuture<'_, Result<ops_api::ParamReading, ops_api::ParamError>> {
+            Box::pin(async { Ok(reading(1000.0)) })
+        }
+
+        fn write_param(
+            &self,
+            _: ops_api::Sysid,
+            name: ops_api::ParamName,
+            value: f64,
+            _: simi_mavlink::ParamType,
+        ) -> simi_http::BoxFuture<'_, Result<ops_api::ParamReading, ops_api::ParamError>> {
+            self.writes
+                .lock()
+                .unwrap()
+                .push(format!("{}={value}", name.as_str()));
+            #[allow(clippy::cast_possible_truncation)]
+            let stored = value as f32;
+            Box::pin(async move { Ok(reading(stored)) })
+        }
+
+        fn fetch_params(
+            &self,
+            _: ops_api::Sysid,
+        ) -> simi_http::BoxFuture<'_, Result<Vec<ops_api::ParamReading>, ops_api::ParamError>>
+        {
+            Box::pin(async { Ok(vec![reading(1000.0)]) })
+        }
+    }
+
+    struct ParamFleet {
+        fleet: tokio::sync::watch::Sender<ops_api::FleetSnapshot>,
+    }
+
+    impl ops_api::VehicleStates for ParamFleet {
+        fn snapshot(&self, sysid: ops_api::Sysid) -> Option<Arc<ops_api::VehicleSnapshot>> {
+            self.fleet.borrow().get(&sysid).cloned()
+        }
+
+        fn subscribe(&self) -> tokio::sync::watch::Receiver<ops_api::FleetSnapshot> {
+            self.fleet.subscribe()
+        }
+    }
+
+    /// Vehicle [`SYSID`] on a live, trusted ArduPilot link, `armed` as told by telemetry.
+    fn param_vehicle(armed: ops_api::Armed, epoch: ops_api::LinkEpoch) -> ops_api::VehicleSnapshot {
+        let sysid = ops_api::Sysid::new(SYSID).unwrap();
+        let route = ops_api::RouteSummary {
+            link: ops_api::LinkId::new(1),
+            autopilot_component: 1,
+            priority: ops_api::Priority(0),
+            signed: false,
+        };
+        let mut vehicle = ops_api::VehicleSnapshot::unobserved(
+            sysid,
+            ops_api::VehicleOrigin::Real,
+            ops_api::LinkState::Alive {
+                route,
+                last_heartbeat: Stamp::now(),
+            },
+            ops_api::IdentityState::Ok,
+            ops_api::Availabilities::from_fn(|_| ops_api::Availability::Allowed),
+            Stamp::now(),
+        );
+        vehicle.link_epoch = epoch;
+        vehicle.profile = simi_mavlink::Profile::Resolved {
+            firmware: simi_mavlink::Firmware::ArduPilot,
+        };
+        vehicle.armed =
+            ops_api::Fresh::observed((armed, ops_api::ArmedBasis::Telemetry), Stamp::now());
+        vehicle
+    }
+
+    /// G7-03 R19, the plan's 끝. The real parameter write route behind a card: an admin's
+    /// approved card for an armed vehicle meets the route's own armed check, and no PARAM_SET
+    /// leaves. `serve_with` wires the real link manager, which never loads a list, so this router
+    /// holds only the parameter routes over a fake link and the assistant's routes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_armed_param_write_card_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = simi_store::Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, ::assistant::MIGRATIONS])
+            .await
+            .unwrap();
+        let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+        let link = Arc::new(ParamLink::default());
+        let (fleet, _) = tokio::sync::watch::channel(ops_api::FleetSnapshot::default());
+        let (_frames, frames_rx) = tokio::sync::broadcast::channel(16);
+        let states: Arc<dyn ops_api::VehicleStates> = Arc::new(ParamFleet {
+            fleet: fleet.clone(),
+        });
+        let params =
+            fleet_setup::params::Params::spawn(link.clone(), Arc::clone(&states), frames_rx);
+        let guard = ops_api::ArmedGuard::new(states, Arc::new(ops_api::SystemClock));
+        let writes = fleet_setup::params::ParamWrites::new(params.clone(), guard, store.clone());
+
+        let prober = Arc::new(Prober::default());
+        let provider: Arc<dyn Provider> = prober.clone();
+        let assistant = Assistant::new(
+            store.clone(),
+            secrets,
+            Providers {
+                claude_code: Arc::clone(&provider),
+                codex: provider,
+            },
+            Arc::new(std::time::SystemTime::now),
+        );
+        let mut settings = assistant.settings().await.unwrap();
+        settings.enabled.claude_code = true;
+        settings.routes.lookup.tools = true;
+        assistant.replace_settings(settings).await.unwrap();
+        let api = simi_http::Api::new(simi_http::ApiContext::new(
+            store.clone(),
+            Arc::new(AdminCookie),
+        ))
+        .nest("/api/assistant/v1", assistant.routes())
+        .nest("/api/fleet/v1", params.routes())
+        .nest("/api/fleet/v1", writes.routes());
+        let routes: Vec<_> = api.routes().collect();
+        let (router, openapi) = api.into_parts();
+        assistant.connect_tools(
+            ::assistant::ToolRegistry::new(routes, &openapi),
+            router.clone(),
+        );
+        prober.router.set(router.clone()).ok().unwrap();
+        let cookie = "simi_session=admin";
+
+        let epoch = ops_api::LinkEpoch::fresh();
+        let put = |armed| {
+            fleet.send_modify(|snapshot| {
+                let mut vehicles = std::collections::BTreeMap::clone(snapshot);
+                vehicles.insert(
+                    ops_api::Sysid::new(SYSID).unwrap(),
+                    Arc::new(param_vehicle(armed, epoch)),
+                );
+                *snapshot = Arc::new(vehicles);
+            });
+        };
+        put(ops_api::Armed::Disarmed);
+        let params_path = format!("/api/fleet/v1/vehicles/{SYSID}/params");
+        // No time bound: a list that never loads hangs the test, and the CI job's limit ends it.
+        let revision = loop {
+            let (status, _, body) = call(&router, "GET", &params_path, Some(cookie), None).await;
+            if status == StatusCode::OK
+                && body["fetch"]["state"] == "fetched"
+                && body["list"].is_object()
+            {
+                break body["list"]["revision"].clone();
+            }
+            tokio::task::yield_now().await;
+        };
+        put(ops_api::Armed::Armed);
+
+        let (replies, _) = prober
+            .answered(
+                &router,
+                cookie,
+                &mut None,
+                vec![
+                    tools_call(1, &json!("fleet_list_params"), &json!({ "sysid": SYSID })),
+                    tools_call(
+                        2,
+                        &json!("fleet_write_param"),
+                        &json!({
+                            "sysid": SYSID,
+                            "body": { "name": PARAM, "value": 500.0, "list_revision": revision },
+                            "basis": [{ "source_id": "fleet_list_params#1", "path": "/list/revision" }],
+                        }),
+                    ),
+                ],
+            )
+            .await;
+        let text = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
+        let drafted: Value = serde_json::from_str(text).unwrap();
+        let card = drafted["card"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no card was drafted: {text}"));
+
+        let (status, _, outcome) = call(
+            &router,
+            "POST",
+            &format!("/api/assistant/v1/cards/{card}/approve"),
+            Some(cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        let step = &outcome["steps"][0];
+        assert_eq!(step["outcome"], "failed", "{outcome}");
+        assert_eq!(step["status"], 409, "{outcome}");
+        assert_eq!(step["code"], "vehicle_armed", "{outcome}");
+        assert_eq!(step["body"]["params"]["reason"], "armed", "{outcome}");
+        assert!(
+            link.writes.lock().unwrap().is_empty(),
+            "no PARAM_SET reached the vehicle"
+        );
     }
 }
