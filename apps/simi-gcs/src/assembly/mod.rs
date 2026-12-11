@@ -7,6 +7,7 @@ pub mod basemap;
 mod fleet;
 mod links;
 mod missions;
+pub mod models;
 pub mod ops;
 pub mod platform;
 pub mod records;

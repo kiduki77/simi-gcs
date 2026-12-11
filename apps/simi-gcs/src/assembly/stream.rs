@@ -1290,6 +1290,9 @@ pub(crate) mod tests {
         addr: SocketAddr,
         /// The GCS root, an absolute path.
         pub(crate) dir: tempfile::TempDir,
+        pub(crate) models: fleet_models::FleetModels,
+        pub(crate) accounts: Accounts,
+        pub(crate) registry: fleet_registry::Registry,
     }
 
     async fn serve(fleet: Arc<Fleet>) -> Served {
@@ -1360,15 +1363,6 @@ pub(crate) mod tests {
                 resync_every: accounts::RESYNC_EVERY,
             },
         );
-        let models = fleet_models::FleetModels::open(
-            store.clone(),
-            fleet_models::Config {
-                artifacts: dir.path().join("model-artifacts"),
-                max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
-            },
-        )
-        .await
-        .unwrap();
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
@@ -1399,6 +1393,21 @@ pub(crate) mod tests {
             &dir.path().join("gcs-identity.key"),
             Arc::new(RegistryAgents(registry.clone())),
         )
+        .unwrap();
+        let models = fleet_models::FleetModels::open(
+            store.clone(),
+            fleet_models::Config {
+                artifacts: dir.path().join("model-artifacts"),
+                max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
+            },
+            crate::assembly::models::ports(
+                registry.clone(),
+                agent.clone(),
+                accounts.clone(),
+                store.clone(),
+            ),
+        )
+        .await
         .unwrap();
         let configs = fleet_config::VehicleConfigs::open(
             store.clone(),
@@ -1541,7 +1550,14 @@ pub(crate) mod tests {
         )
         .await;
         assert!(created.0.is_success(), "first admin: {}", created.0);
-        Served { router, addr, dir }
+        Served {
+            router,
+            addr,
+            dir,
+            models,
+            accounts,
+            registry,
+        }
     }
 
     pub(crate) async fn call(

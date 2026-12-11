@@ -774,14 +774,19 @@ name = "fleet-models"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "ed25519-dalek",
  "getrandom 0.4.4",
  "hex",
+ "http-body-util",
  "multer",
+ "record-api",
  "serde",
  "serde_json",
  "sha2",
  "simi-http",
+ "simi-identity",
  "simi-store",
+ "simi-wire",
  "tempfile",
  "tokio",
  "tower",
@@ -1813,6 +1818,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "record-api"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simi-identity",
+ "tempfile",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2215,6 +2235,7 @@ dependencies = [
  "base64",
  "catalog",
  "design-api",
+ "ed25519-dalek",
  "fleet-agent",
  "fleet-config",
  "fleet-deploy",
@@ -2238,6 +2259,7 @@ dependencies = [
  "ops-records",
  "ops-vehicle",
  "ops-video",
+ "record-api",
  "rustls",
  "scrypt",
  "serde",

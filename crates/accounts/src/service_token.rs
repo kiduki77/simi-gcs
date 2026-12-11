@@ -224,6 +224,12 @@ impl Accounts {
         })
     }
 
+    /// The name of a live service token pinned to the certificate with this fingerprint
+    /// (lowercase hex sha256 of its DER): not revoked and not expired.
+    pub async fn live_studio(&self, _fingerprint_hex: &str) -> Result<Option<String>, AuthError> {
+        todo!("G5-22: Accounts::live_studio")
+    }
+
     async fn live_token(&self, hash: TokenHash) -> Result<Option<ServiceToken>, AuthError> {
         let now_ms = unix_ms(self.inner.clock.wall());
         let token = self

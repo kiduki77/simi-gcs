@@ -113,6 +113,15 @@ pub fn busy(conn: &Connection, sysids: &[Sysid]) -> Result<Vec<Sysid>, StoreErro
     Ok(busy)
 }
 
+/// Jobs not yet finished (`queued`, `dispatching`, `running`) whose artifacts include one with
+/// this sha256.
+pub fn open_jobs_with_artifact(
+    _conn: &Connection,
+    _sha256: &str,
+) -> Result<Vec<(JobId, RolloutId, Sysid)>, StoreError> {
+    todo!("G5-22: store::open_jobs_with_artifact")
+}
+
 pub fn insert_rollout(
     tx: &Transaction<'_>,
     rollout: &Rollout,
@@ -361,3 +370,6 @@ pub fn ticket_job(conn: &Connection, sha256: &str, now: i64) -> Result<Option<Jo
         )
         .optional()?)
 }
+
+#[cfg(test)]
+mod tests;

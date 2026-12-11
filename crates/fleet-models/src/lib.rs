@@ -5,10 +5,16 @@
 //! `tmp/` under `var/model-artifacts/`, then is renamed to
 //! `blobs/<sha256>`. A file uploaded twice is one model.
 
+mod approval;
+mod archive;
+mod compat;
 mod dxmodel;
 mod error;
+mod evidence;
 mod format;
+mod gate;
 mod onnx;
+mod ports;
 mod routes;
 
 use std::path::{Path, PathBuf};
@@ -21,13 +27,37 @@ use simi_store::rusqlite::{self, OptionalExtension, Row, params};
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
 
+pub use approval::{
+    ModelApproval, ModelApprovalBasis, ModelApprovalOptions, ModelApprovalRecord,
+    ModelApprovalStage, ModelApprovalView, ModelApproveRequest, ModelArchival,
+    ModelCountedEvidence, ModelLifecycle, ModelOpenJob, ModelRevocation, ModelRevokeRequest,
+    ModelRevokeResult, ModelUsage,
+};
+pub use archive::{ModelArchiveResult, ModelDeleted};
+pub use compat::{
+    CompatibilityAsked, CompatibilityCounts, CompatibilityReport, CompatibilityRow,
+    CompatibilitySetupReason, CompatibilitySlot, CompatibilityUnavailableReason,
+    CompatibilityUnknownReason, CompatibilityVehicleKind, CompatibilityVerdict, Judged, judge,
+};
 pub use dxmodel::DxmodelContents;
-pub use error::ModelsError;
+pub use error::{MAX_EVIDENCE_PER_MODEL, MAX_SIGNED_BYTES_PER_MODEL, ModelsError};
+pub use evidence::{
+    ModelCriteriaRef, ModelEvidence, ModelEvidenceDetail, ModelEvidenceSigner, ModelFidelityAxis,
+    ModelFileVerdict, ModelMetric, ModelPersonRecordKind, ModelPersonRecordRequest,
+    ModelRecordCounts, ModelStudioRun, ModelValidationCondition, ModelValidationEntry,
+    ModelValidationStatus,
+};
 pub use format::ModelFormat;
+pub use gate::{DeployableModel, GateError, Target};
 pub use onnx::{OnnxMetadata, TensorInfo};
+pub use ports::{
+    Asked, ModelDeployments, Observed, OpenJob, PortUnavailable, Ports, RecordSigners, Refreshed,
+    SignerTrust, VehicleAi, VehicleFacts, VehicleKind,
+};
+pub use record_api::model_validation::CertificateFingerprint;
 
 pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_models", ["0001_models"]);
+    simi_store::migrations!("fleet_models", ["0001_models", "0002_lifecycle"]);
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -77,6 +107,7 @@ pub struct Model {
     pub uploaded_by: String,
     /// Unix milliseconds.
     pub uploaded_at: i64,
+    pub lifecycle: ModelLifecycle,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -102,6 +133,7 @@ pub struct FleetModels {
 struct Inner {
     store: Store,
     config: Config,
+    ports: Ports,
 }
 
 const COLUMNS: &str = "sha256, format, size, filename, name, version, labels, notes, metadata, \
@@ -142,7 +174,15 @@ fn model_row(row: &Row<'_>) -> rusqlite::Result<Model> {
         metadata: metadata.map(|text| json_column(8, &text)).transpose()?,
         uploaded_by: row.get(9)?,
         uploaded_at: row.get(10)?,
+        lifecycle: pending_lifecycle(),
     })
+}
+
+fn pending_lifecycle() -> ModelLifecycle {
+    ModelLifecycle {
+        approval: ModelApproval::Pending,
+        archived: None,
+    }
 }
 
 fn actor_name(actor: &Actor) -> String {
@@ -164,9 +204,9 @@ fn read_metadata(format: ModelFormat, path: &Path) -> Option<Metadata> {
 }
 
 impl FleetModels {
-    /// Creates the artifact directories and drops whatever a stopped
-    /// upload left in `tmp/`.
-    pub async fn open(store: Store, config: Config) -> std::io::Result<FleetModels> {
+    /// Creates the artifact directories, drops whatever a stopped upload left in `tmp/`, and
+    /// removes every blob that has no model row.
+    pub async fn open(store: Store, config: Config, ports: Ports) -> std::io::Result<FleetModels> {
         let tmp = config.artifacts.join("tmp");
         match tokio::fs::remove_dir_all(&tmp).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
@@ -175,8 +215,27 @@ impl FleetModels {
         tokio::fs::create_dir_all(&tmp).await?;
         tokio::fs::create_dir_all(config.artifacts.join("blobs")).await?;
         Ok(FleetModels {
-            inner: Arc::new(Inner { store, config }),
+            inner: Arc::new(Inner {
+                store,
+                config,
+                ports,
+            }),
         })
+    }
+
+    /// The only way to a model's bytes. Every send of a model to a vehicle asks it first.
+    pub async fn gate(&self, sha256: &str, target: Target) -> Result<DeployableModel, GateError> {
+        let presence = self.presence(sha256, target).await?;
+        let approval_state = gate::deploy_gate(&presence, target)?;
+        let _ = approval_state;
+        todo!("G5-22: FleetModels::gate hands out the blob")
+    }
+
+    /// The row, the tombstone, and for a pending model sent to a sim vehicle the evidence
+    /// verdict, which needs one trust lookup.
+    async fn presence(&self, _sha256: &str, _target: Target) -> Result<gate::Presence, GateError> {
+        let _ = &self.inner.ports;
+        todo!("G5-22: FleetModels::presence")
     }
 
     pub fn routes(&self) -> simi_http::Routes {
@@ -275,6 +334,7 @@ impl FleetModels {
             metadata,
             uploaded_by: actor_name(actor),
             uploaded_at: now_ms(),
+            lifecycle: pending_lifecycle(),
         };
         let row = model.clone();
         let inserted = self
@@ -314,3 +374,6 @@ impl FleetModels {
         Ok((existing, false))
     }
 }
+
+#[cfg(test)]
+mod tests;

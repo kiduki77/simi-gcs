@@ -176,14 +176,6 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         steps: Vec::new(),
     }
     .spawn();
-    let models = FleetModels::open(
-        store.clone(),
-        fleet_models::Config {
-            artifacts: var.join("model-artifacts"),
-            max_upload_bytes: config.model_upload_max_bytes,
-        },
-    )
-    .await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -199,6 +191,20 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             resync_every: accounts::RESYNC_EVERY,
         },
     );
+    let models = FleetModels::open(
+        store.clone(),
+        fleet_models::Config {
+            artifacts: var.join("model-artifacts"),
+            max_upload_bytes: config.model_upload_max_bytes,
+        },
+        assembly::models::ports(
+            registry.clone(),
+            agent.clone(),
+            accounts.clone(),
+            store.clone(),
+        ),
+    )
+    .await?;
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
@@ -593,6 +599,7 @@ async fn print_openapi() -> Result<(), Error> {
             artifacts: dir.path().join("model-artifacts"),
             max_upload_bytes: fleet_models::DEFAULT_MAX_UPLOAD_BYTES,
         },
+        assembly::models::unavailable_ports(),
     )
     .await?;
     store
