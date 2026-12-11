@@ -28,6 +28,7 @@ use ops_records::release::{
 use ops_records::retrieval::{
     CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
+use ops_records::tracks::MapTrackStep;
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
@@ -85,11 +86,12 @@ pub async fn retrievals(
 
 /// The derived sortie cache at `path` and the steps it is made for. The filler must run exactly
 /// these steps, so the tables it writes are the tables the cache has.
-#[cfg_attr(not(test), expect(dead_code, reason = "main.rs calls it with G6-04"))]
 pub async fn sortie_cache(
-    _path: &Path,
+    path: &Path,
 ) -> Result<(SortieCache, Vec<Arc<dyn DerivedStep>>), StoreError> {
-    todo!("G6-04 sortie_cache")
+    let steps: Vec<Arc<dyn DerivedStep>> = vec![Arc::new(MapTrackStep)];
+    let cache = SortieCache::open(path, &steps).await?;
+    Ok((cache, steps))
 }
 
 /// The records tasks that outlive a request, stopped together at shutdown.

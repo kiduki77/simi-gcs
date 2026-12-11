@@ -1526,6 +1526,12 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap(),
+                sortie_cache: &crate::assembly::records::sortie_cache(
+                    &dir.path().join(ops_records::cache::CACHE_FILE),
+                )
+                .await
+                .unwrap()
+                .0,
             },
             dir.path(),
             AllowedHosts::new(&[]),

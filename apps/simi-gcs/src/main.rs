@@ -15,7 +15,7 @@ use fleet_agent::discovery::Discovery;
 use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
-use ops_records::cache::{CACHE_FILE, Filler, SortieCache};
+use ops_records::cache::{CACHE_FILE, Filler};
 use ops_records::index::{ARCHIVE_DIR, Archive};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
@@ -165,7 +165,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     // Derived data only, outside the backup: deleting it rebuilds it from the archive.
-    let sortie_cache = SortieCache::open(&var.join(CACHE_FILE), &[]).await?;
+    let (sortie_cache, steps) = assembly::records::sortie_cache(&var.join(CACHE_FILE)).await?;
     let roster = registry.subscribe();
     let filler = Filler {
         cache: sortie_cache.clone(),
@@ -173,7 +173,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         archive: Archive::new(var.join(ARCHIVE_DIR)),
         guard: ops.guard.clone(),
         registered: Arc::new(move || roster.borrow().keys().copied().collect()),
-        steps: Vec::new(),
+        steps,
     }
     .spawn();
     let agent = FleetAgent::open(
@@ -324,6 +324,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             landing: &landing,
             video: &video,
             basemap: &basemap,
+            sortie_cache: &sortie_cache,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -703,6 +704,7 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
+    let (sortie_cache, _) = assembly::records::sortie_cache(&dir.path().join(CACHE_FILE)).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -745,11 +747,13 @@ async fn print_openapi() -> Result<(), Error> {
             landing: &watch::channel(ops_records::auto::LandingBook::new()).1,
             video: &video,
             basemap: &basemap,
+            sortie_cache: &sortie_cache,
         },
         dir.path(),
         AllowedHosts::new(&[]),
     );
     drop(router);
+    sortie_cache.close().await?;
     basemap.close().await?;
     store.close().await?;
     println!("{}", openapi.to_pretty_json()?);

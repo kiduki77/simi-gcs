@@ -625,6 +625,31 @@
         ],
         "type": "string"
       },
+      "CalendarDay": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "day": {
+            "description": "`YYYY-MM-DD`, local.",
+            "type": "string"
+          },
+          "flight_s": {
+            "description": "The day's summed arm-to-disarm milliseconds, rounded to whole seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "count",
+          "flight_s"
+        ],
+        "type": "object"
+      },
       "Capture": {
         "properties": {
           "bytes": {
@@ -1572,6 +1597,55 @@
             },
             "required": [
               "verb"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CompareEntry": {
+        "description": "A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling.",
+        "oneOf": [
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "missing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "reach": {
+                "$ref": "#/components/schemas/Reach"
+              },
+              "sortie": {
+                "$ref": "#/components/schemas/SortieSummary"
+              },
+              "state": {
+                "enum": [
+                  "held"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "sortie",
+              "reach",
+              "state"
             ],
             "type": "object"
           }
@@ -3077,6 +3151,14 @@
         ],
         "type": "string"
       },
+      "Holding": {
+        "description": "Whether the GCS took every file the vehicle offered at the held generation, or chose some.",
+        "enum": [
+          "all",
+          "some"
+        ],
+        "type": "string"
+      },
       "Home": {
         "description": "The altitude is above mean sea level.",
         "properties": {
@@ -4031,6 +4113,87 @@
             "type": "object"
           }
         ]
+      },
+      "MapTrack": {
+        "description": "A sortie's map track at its held generation.",
+        "properties": {
+          "arm": {
+            "description": "`[lat, lon]` of the first located sample.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "bounds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrackEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_alt_rel_m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "points": {
+            "description": "`[lat, lon]` of every `stride`-th located sample, at most 1000.",
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "position": {
+            "$ref": "#/components/schemas/TrackPosition"
+          },
+          "stride": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Located samples before thinning.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "position",
+          "points",
+          "total",
+          "stride"
+        ],
+        "type": "object"
       },
       "MediaAuthRequest": {
         "description": "What MediaMTX sends (`authMethod: http`).",
@@ -6817,6 +6980,16 @@
         ],
         "type": "object"
       },
+      "Reach": {
+        "description": "Whether a compared sortie stays in the group: it must chain within 500 m of the first placed\nsortie of the group, the viewed one first.",
+        "enum": [
+          "chosen",
+          "too_far",
+          "no_position",
+          "not_ready"
+        ],
+        "type": "string"
+      },
       "ReadFailure": {
         "description": "Why one read gave nothing.",
         "oneOf": [
@@ -7714,6 +7887,59 @@
           }
         ]
       },
+      "SortieCalendar": {
+        "description": "One month's sorties by local start day, or `unavailable` when the index could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "days": {
+                "description": "Only days with a sortie, in order.",
+                "items": {
+                  "$ref": "#/components/schemas/CalendarDay"
+                },
+                "type": "array"
+              },
+              "month": {
+                "description": "`YYYY-MM`.",
+                "type": "string"
+              },
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "undated": {
+                "description": "Matching sorties without an arm time, which no day can hold.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "month",
+              "days",
+              "undated",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SortieFile": {
         "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
         "properties": {
@@ -7739,6 +7965,60 @@
           "bytes"
         ],
         "type": "object"
+      },
+      "SortiePage": {
+        "description": "A page of held sorties, or `unavailable` when the index could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieSummary"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "description": "Pass as `cursor` for the next page. `None` when this page is the last.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "total": {
+                "description": "Every match, not only this page.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "total",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SortieRelease": {
         "description": "One release attempt, as stored.",
@@ -7888,6 +8168,137 @@
           "unknown"
         ],
         "type": "string"
+      },
+      "SortieSummary": {
+        "description": "A held sortie in a list.",
+        "properties": {
+          "archive_state": {
+            "$ref": "#/components/schemas/ArchiveState"
+          },
+          "armed_at_ms": {
+            "description": "UTC milliseconds, only when the vehicle stamped it on GPS UTC.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "disarmed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "end_reason": {
+            "$ref": "#/components/schemas/EndReason"
+          },
+          "flight_s": {
+            "description": "Whole seconds from arm to disarm, when both are stamped and the disarm is not earlier.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/Holding"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "origin",
+          "generation",
+          "end_reason",
+          "holding",
+          "archive_state"
+        ],
+        "type": "object"
+      },
+      "SortieTracks": {
+        "description": "The tracks of the named sorties, or `unavailable` when the index or the cache could not be read.",
+        "oneOf": [
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "tracks": {
+                "description": "One per distinct key, in request order.",
+                "items": {
+                  "$ref": "#/components/schemas/TrackEntry"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tracks",
+              "storage"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "storage": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "storage"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SortieView": {
+        "description": "One held sortie and the sorties compared with it.",
+        "properties": {
+          "sortie": {
+            "$ref": "#/components/schemas/SortieSummary"
+          },
+          "with": {
+            "description": "One per distinct `with` key other than the sortie itself, in request order.",
+            "items": {
+              "$ref": "#/components/schemas/CompareEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sortie",
+          "with"
+        ],
+        "type": "object"
       },
       "SourceKind": {
         "enum": [
@@ -8599,6 +9010,136 @@
         "enum": [
           "base",
           "satellite"
+        ],
+        "type": "string"
+      },
+      "TrackBounds": {
+        "description": "The box around every located sample, including those the thinning dropped.",
+        "properties": {
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "south",
+          "west",
+          "north",
+          "east"
+        ],
+        "type": "object"
+      },
+      "TrackEnd": {
+        "description": "The last located sample, unthinned.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TrackEndKind"
+          },
+          "point": {
+            "description": "`[lat, lon]`.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "point"
+        ],
+        "type": "object"
+      },
+      "TrackEndKind": {
+        "description": "How the track ends. Only a disarm the vehicle saw is a landing; any other end is the last\nsample, which may be where the link was lost (spec REC-03).",
+        "enum": [
+          "disarm",
+          "last_sample"
+        ],
+        "type": "string"
+      },
+      "TrackEntry": {
+        "description": "One sortie's track. `key` is `device_id/sortie_id` in its one spelling.",
+        "oneOf": [
+          {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              },
+              "track": {
+                "$ref": "#/components/schemas/MapTrack"
+              }
+            },
+            "required": [
+              "key",
+              "track",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held, but its track for the held generation is not built yet.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The archive holds no sortie under the key.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "missing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TrackPosition": {
+        "description": "Whether the sortie's position channel is in the archive.",
+        "enum": [
+          "held",
+          "not_held"
         ],
         "type": "string"
       },
@@ -12171,6 +12712,345 @@
           }
         ],
         "summary": "Reads a boundary or line file into WGS84 shapes. A refusal is one of the `ImportRefusal`\ncodes, with `index` or `crs` in its params."
+      }
+    },
+    "/api/ops/v1/sorties": {
+      "get": {
+        "operationId": "list_sorties",
+        "parameters": [
+          {
+            "description": "First local day, `YYYY-MM-DD`. Needs `tz_offset_minutes`.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last local day, `YYYY-MM-DD`, inclusive. Needs `tz_offset_minutes`.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minutes east of UTC of the local days, -720 to 840.",
+            "in": "query",
+            "name": "tz_offset_minutes",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated sysids, 1 to 250.",
+            "in": "query",
+            "name": "sysid",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin",
+            "required": false,
+            "schema": {
+              "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+              "enum": [
+                "real",
+                "sim"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The `next_cursor` of the page before.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 500. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortiePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query or bad_request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Held sorties, newest first, then those without a time."
+      }
+    },
+    "/api/ops/v1/sorties/calendar": {
+      "get": {
+        "operationId": "sortie_calendar",
+        "parameters": [
+          {
+            "description": "`YYYY-MM`.",
+            "in": "query",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minutes east of UTC of the local days, -720 to 840.",
+            "in": "query",
+            "name": "tz_offset_minutes",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated sysids, 1 to 250.",
+            "in": "query",
+            "name": "sysid",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin",
+            "required": false,
+            "schema": {
+              "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+              "enum": [
+                "real",
+                "sim"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieCalendar"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query or bad_request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Sortie counts and flight seconds per local day of a month."
+      }
+    },
+    "/api/ops/v1/sorties/tracks": {
+      "get": {
+        "operationId": "sortie_tracks",
+        "parameters": [
+          {
+            "description": "Comma-separated `device_id/sortie_id`, at most 50 distinct.",
+            "in": "query",
+            "name": "keys",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieTracks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "sortie_keys_empty, sortie_keys_too_many or invalid_sortie_key"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The precomputed map tracks of up to 50 sorties."
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
+      "get": {
+        "operationId": "sortie_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated `device_id/sortie_id` to compare with, at most 11 distinct.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "422": {
+            "description": "sortie_keys_too_many or invalid_sortie_key"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One held sortie and the sorties it is compared with."
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
