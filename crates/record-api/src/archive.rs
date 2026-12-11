@@ -671,6 +671,11 @@ fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
     Ok(planned)
 }
 
+/// Why [`write`] would refuse these inputs, checked before any byte is written.
+pub fn check(inputs: &ArchiveInputs) -> Result<(), InvalidReason> {
+    plan(inputs).map(|_| ())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignatureFile {

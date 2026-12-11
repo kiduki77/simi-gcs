@@ -831,9 +831,6 @@ impl SortieArchives {
             .flat_map(|input| &input.sortie.files)
             .map(|file| file.bytes)
             .fold(0, u64::saturating_add);
-        if entries > archive::MAX_ENTRIES as u64 || bytes > archive::MAX_TOTAL_BYTES {
-            return Err(RecordsError::SortieExportTooLarge { entries, bytes });
-        }
 
         let export_id = export_id()?;
         let signer = Arc::clone(&self.parts().signer);
@@ -850,6 +847,16 @@ impl SortieArchives {
             },
             sorties,
         };
+        match archive::check(&inputs) {
+            Ok(()) => {}
+            Err(archive::InvalidReason::TooLarge) => {
+                return Err(RecordsError::SortieExportTooLarge { entries, bytes });
+            }
+            Err(reason) => {
+                tracing::error!(?reason, "the index gave export inputs the archive refuses");
+                return Err(RecordsError::Storage);
+            }
+        }
         let prefixes: Prefixes = inputs
             .sorties
             .iter()

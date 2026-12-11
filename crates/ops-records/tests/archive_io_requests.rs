@@ -1,5 +1,5 @@
 //! Sortie archive request checks the design leaves to the implementer (G6-11): batch bounds, the
-//! upload's length header, the download name, and the camera list's basis.
+//! upload's length header, the export's size caps, the download name, and the camera list's basis.
 
 mod support;
 
@@ -117,6 +117,73 @@ async fn an_export_is_a_named_download_listing_the_mounted_cameras() {
     opened.extract(&name, &mut cameras).unwrap();
     let cameras: Value = serde_json::from_slice(&cameras).unwrap();
     assert_eq!(cameras["basis"], "mounted_at_export");
+}
+
+async fn hold_listing(gcs: &Gcs, sortie: &str, files: Vec<SortieFile>) {
+    gcs.put_row(
+        IndexedSortie {
+            row: SortieIndexRow {
+                key: key(sortie),
+                generation: generation(1),
+                origin: ops_records::RecordOrigin::Real,
+                sysid: ops_api::Sysid::new(3),
+                armed_at_ms: Some(ARMED_AT),
+                disarmed_at_ms: Some(DISARMED_AT),
+                end: ops_records::index::EndReason::Disarm,
+                holding: Holding::All,
+                archive: ArchiveState::Ok,
+            },
+            files,
+        },
+        now_ms(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_export_the_archive_could_not_hold_is_refused_before_the_first_byte() {
+    let gcs = gcs().await;
+    hold_listing(
+        &gcs,
+        S1,
+        vec![SortieFile {
+            path: "fc/00000001.BIN".to_owned(),
+            role: "fc_log".to_owned(),
+            sha256: sha_hex(b"x"),
+            bytes: archive::MAX_TOTAL_BYTES + 1,
+        }],
+    )
+    .await;
+    let photos = (0..60_000)
+        .map(|at| SortieFile {
+            path: format!("photos/{}/{at:08}.jpg", "p".repeat(200)),
+            role: "capture".to_owned(),
+            sha256: sha_hex(b"x"),
+            bytes: 1,
+        })
+        .collect();
+    hold_listing(&gcs, S2, photos).await;
+
+    for sortie in [S1, S2] {
+        let (status, _, body) = send(
+            &gcs,
+            export_request(&json!([{"device_id": DEVICE, "sortie_id": sortie}])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{sortie}");
+        assert_eq!(code(&body), "sortie_export_too_large", "{sortie}");
+    }
+    assert!(
+        gcs.audits("records.sortie_export").await.is_empty(),
+        "a refused export is not started"
+    );
+    hold_one(&gcs).await;
+    let (status, _, _) = send(
+        &gcs,
+        export_request(&json!([{"device_id": DEVICE, "sortie_id": S1}])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the refusal held no slot");
 }
 
 fn import_request(length: Option<&str>) -> Request<Body> {
