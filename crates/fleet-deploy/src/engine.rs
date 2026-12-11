@@ -185,6 +185,7 @@ impl Engine {
                 base_url: None,
                 state: JobState::Queued,
                 hold: None,
+                activation_hold: None,
                 holds_slot: false,
                 word: None,
                 reason: None,
@@ -267,6 +268,7 @@ impl Inner {
         let decision = match kind.gate(job) {
             Gate::Site(site) => self.guard.check(site, &scope),
             Gate::ChangedKeys(site, paths) => self.guard.check_changed_keys(site, &scope, &paths),
+            Gate::Staged(_) => todo!("G5-26: a staged gate passes no guard at dispatch"),
         };
         if let GuardDecision::Blocked(blockers) = decision {
             let reason = blockers
@@ -434,6 +436,7 @@ impl Inner {
                 })
                 .await
             }
+            Progress::Staged { .. } => todo!("G5-26: the guarded activation step"),
             Progress::Done {
                 finish,
                 word,
@@ -520,6 +523,7 @@ impl Inner {
                     })
                     .await?
                 }
+                Err(DispatchError::Deferred(_)) => todo!("G5-26: a deferred send requeues"),
             };
             job = match moved {
                 Some(moved) => moved,

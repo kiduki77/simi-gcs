@@ -767,6 +767,7 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "zip",
 ]
 
 [[package]]

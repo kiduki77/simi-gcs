@@ -151,6 +151,7 @@ mod tests {
                 base_url: None,
                 state,
                 hold: None,
+                activation_hold: None,
                 holds_slot: false,
                 word: None,
                 reason: None,

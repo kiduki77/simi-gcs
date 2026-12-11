@@ -143,6 +143,19 @@ impl From<BlockReason> for HoldReason {
 }
 
 words! {
+    /// Why a running job's prepared change is not being switched to. Only a
+    /// running job carries one.
+    pub enum ActivationHold {
+        Armed = "armed",
+        ArmedUnknown = "armed_unknown",
+        Stale = "stale",
+        LinkLost = "link_lost",
+        /// The vehicle itself refused for heat. Never from the GCS guard.
+        ThermalHigh = "thermal_high",
+    }
+}
+
+words! {
     pub enum HaltReason {
         /// More vehicles failed than the rollout allows.
         FailureCap = "failure_cap",
@@ -260,6 +273,7 @@ pub struct Job {
     pub base_url: Option<String>,
     pub state: JobState,
     pub hold: Option<HoldReason>,
+    pub activation_hold: Option<ActivationHold>,
     /// The job uses one of the rollout's concurrent slots while running.
     pub holds_slot: bool,
     pub word: Option<String>,

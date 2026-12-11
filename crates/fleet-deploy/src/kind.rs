@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use ops_api::{ConfigPath, GuardSite};
+use ops_api::{BlockReason, ConfigPath, GuardSite};
 use simi_wire::ai::Ticket;
 
 use crate::model::Job;
@@ -21,6 +21,10 @@ pub enum Gate {
     /// A change confined to these config paths, for sites whose policy
     /// allows some paths while armed.
     ChangedKeys(GuardSite, Vec<ConfigPath>),
+    /// The send only downloads and prepares, so it passes no guard. The
+    /// switch to what was prepared, [`JobKindSpec::activate`], passes this
+    /// site.
+    Staged(GuardSite),
 }
 
 /// What the vehicle says about a job.
@@ -32,6 +36,10 @@ pub enum Progress {
         /// Still downloading or otherwise using a concurrent slot.
         holds_slot: bool,
     },
+    /// Prepared and waiting for [`JobKindSpec::activate`]. `handle` is the
+    /// vehicle's own id for the job, used in the same poll only and never
+    /// stored.
+    Staged { word: String, handle: String },
     Done {
         finish: crate::state::Finish,
         word: String,
@@ -47,6 +55,17 @@ pub enum DispatchError {
     Unreachable,
     /// The vehicle refused it.
     Rejected { reason: String, detail: String },
+    /// Not now, and never a failure.
+    Deferred(DeferReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferReason {
+    /// The vehicle's own flight check refused.
+    Flight(BlockReason),
+    ThermalHigh,
+    /// The model registry could not answer.
+    GateUnavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +100,21 @@ pub trait JobKindSpec: Send + Sync + 'static {
     /// Asks the vehicle how the job stands. It may wait for a change, up to
     /// about [`Self::poll_interval`].
     fn observe<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, Result<Progress, ObserveError>>;
+
+    /// Switches a [`Progress::Staged`] job to what it prepared. Exactly one
+    /// vehicle request; the engine calls it right after the guard passed.
+    fn activate<'a>(
+        &'a self,
+        _job: &'a Job,
+        _handle: &'a str,
+    ) -> BoxFuture<'a, Result<Progress, DispatchError>> {
+        Box::pin(async {
+            Err(DispatchError::Rejected {
+                reason: "no_activation".to_owned(),
+                detail: String::new(),
+            })
+        })
+    }
 
     /// The pause between two [`Self::observe`] calls.
     fn poll_interval(&self) -> Duration {

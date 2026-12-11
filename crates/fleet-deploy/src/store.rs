@@ -7,7 +7,8 @@ use simi_store::StoreError;
 use simi_store::rusqlite::{self, Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::model::{
-    HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId, RolloutPolicy, Strategy,
+    ActivationHold, HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId,
+    RolloutPolicy, Strategy,
 };
 
 fn conversion(at: usize, message: String) -> rusqlite::Error {
@@ -69,7 +70,7 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
 const JOB_COLUMNS: &str = "jobs.id, jobs.rollout_id, jobs.kind, jobs.sysid, jobs.wave, \
      jobs.target, jobs.payload, jobs.artifacts, jobs.base_url, jobs.state, jobs.hold_reason, \
      jobs.holds_slot, jobs.word, jobs.reason, jobs.detail, jobs.created_at, jobs.updated_at, \
-     jobs.finished_at";
+     jobs.finished_at, jobs.activation_hold";
 
 fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let sysid: u8 = row.get(3)?;
@@ -85,6 +86,7 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         base_url: row.get(8)?,
         state: word(row, 9, JobState::parse)?,
         hold: optional_word(row, 10, HoldReason::parse)?,
+        activation_hold: optional_word(row, 18, ActivationHold::parse)?,
         holds_slot: row.get(11)?,
         word: row.get(12)?,
         reason: row.get(13)?,
