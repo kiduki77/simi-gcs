@@ -11,19 +11,24 @@
 //! not held at that generation.
 //!
 //! A move never replaces a file the index names with other bytes: a new generation goes into its
-//! own directory, and the directory of the generation it replaced is removed after the commit. A
-//! crash between the moves and the commit leaves only files the index does not name, and
-//! [`Retrievals::open`] removes every generation directory and partial directory that neither the
-//! index nor an open job names. Windows folds ASCII case in paths, so both sweeps keep a generation
-//! that any key differing only in case names, and a start is refused while such a key holds a slot.
+//! own directory. After the commit only directories the job has evidence for are removed: the
+//! generation the index named before, and the generation of the open job its start superseded.
+//! Any other unnamed generation may be restored data, so it waits for a person. A crash between the
+//! moves and the commit leaves only files the index does not name, and [`Retrievals::open`] removes
+//! every generation directory and partial directory that neither the index nor an open job names,
+//! and empty sortie and device directories. While the restore marker exists (or cannot be read) no
+//! automatic path removes a generation directory: the commit keeps the superseded job's, and the
+//! sweep removes only partial and empty directories. Windows folds ASCII case in paths, so both
+//! sweeps keep a generation that any key differing only in case names, and a start is refused while
+//! such a key holds a slot.
 //!
 //! The guard is asked before the job starts, which refuses, and before each chunk, which pauses the
 //! job as `paused_armed`. A person resumes a job by starting the sortie again, which makes it theirs.
 //! The auto watcher resumes only its own landing jobs, and only those a retry can cure.
 //!
 //! A sortie's slot is held from the start's first write until its task ends, by a [`SlotGuard`]
-//! that frees it on every exit: a return, an error, a panic and a dropped future. A release takes
-//! the same slot, so a retrieval and a release of one sortie never run at once.
+//! that frees it on every exit: a return, an error, a panic and a dropped future. A release and a
+//! deletion take the same slot, so no two of them run on one sortie at once.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -64,7 +69,7 @@ mod late_end_tests;
 
 use book::{Book, Change, Epoch};
 use fetch::{Attempt, file_len, part_name, remove_dir_if_present, run, space, staged_name};
-use jobs::{load, open_job, open_jobs, plan_job, prune, resumes, select};
+use jobs::{load, open_job, plan_job, prune, resumes, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
@@ -378,7 +383,8 @@ pub(crate) enum SlotHolder {
 }
 
 /// Why [`Inner::reserve`] refused. `Held(Retrieval)` answers `retrieval_in_progress`,
-/// `Held(Release)` `release_in_progress`, `Closed` `internal_error`.
+/// `Held(Release)` `release_in_progress`, `Held(Deletion)` `sortie_deletion_in_progress`, `Closed`
+/// `internal_error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
     Held(SlotHolder),
@@ -592,8 +598,9 @@ pub struct StartRetrieval {
 impl Retrievals {
     /// Jobs that were running when the GCS stopped become `interrupted` (`gcs_restarted`), and
     /// release attempts still `pending` become `unknown` (`gcs_restarted`): their DELETE may have
-    /// left. Every generation directory the index and the open jobs do not name is removed, and
-    /// every partial directory of a job that is not open.
+    /// left. Every partial directory of a job that is not open is removed, and, unless the restore
+    /// marker exists, every generation directory the index and the open jobs do not name. Empty
+    /// sortie and device directories go either way.
     pub async fn open(parts: RetrievalParts) -> Result<Self, StoreError> {
         let now = unix_ms(SystemTime::now());
         let (held, open) = parts
@@ -610,7 +617,7 @@ impl Retrievals {
                     [],
                 )?;
                 prune(tx, now)?;
-                Ok::<_, StoreError>((index::rows(tx)?, open_jobs(tx)?))
+                Ok::<_, StoreError>((index::rows(tx)?, jobs::open_jobs(tx)?))
             })
             .await?;
         let mut kept: HashSet<(SortieKey, NonZeroU64)> = held
@@ -623,9 +630,13 @@ impl Retrievals {
             kept.insert((job.key, job.generation));
         }
         let root = parts.archive.root().to_owned();
+        let restored = parts.archive.restored();
         let _ = tokio::task::spawn_blocking(move || {
             sweep_partials(&root.join(PARTIAL_DIR), &open_ids);
-            sweep_archive(&root, &kept);
+            if !restored {
+                sweep_archive(&root, &kept);
+            }
+            sweep_empty(&root);
         })
         .await;
         Ok(Self {
@@ -716,14 +727,14 @@ impl Retrievals {
         match self.write_start(starter, sysid, key, offer, chosen).await? {
             // No task runs the job, so it shows as `GET /retrievals` shows a `running` row without
             // a slot, over any late end of an earlier attempt.
-            Planned::Job(job) if starter.stopping() => {
+            Planned::Job { job, .. } if starter.stopping() => {
                 let mut view = job.view();
                 view.state = RetrievalState::Interrupted;
                 view.reason = Some(RetrievalReason::TaskFailed);
                 self.inner.book.replace(view);
                 Ok(Taken::Stopped)
             }
-            Planned::Job(job) => Ok(Taken::Job(self.spawn(job, guard))),
+            Planned::Job { job, superseded } => Ok(Taken::Job(self.spawn(job, guard, superseded))),
             Planned::PersonOwned => Ok(Taken::PersonOwned),
             Planned::NotResumable => Ok(Taken::NotResumable),
         }
@@ -782,12 +793,15 @@ impl Retrievals {
         match planned {
             Plan::Job { job, superseded } => {
                 // This start holds the sortie's slot, so no task writes the superseded job's files.
-                if let Some(old) = superseded {
+                if let Some((old, _)) = superseded {
                     let staging = self.inner.staging(old);
                     let _ =
                         tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
                 }
-                Ok(Planned::Job(job))
+                Ok(Planned::Job {
+                    job,
+                    superseded: superseded.map(|(_, generation)| generation),
+                })
             }
             Plan::PersonOwned => Ok(Planned::PersonOwned),
             Plan::NotResumable => Ok(Planned::NotResumable),
@@ -1080,6 +1094,32 @@ impl Retrievals {
         self.inner.reserve(key, holder)
     }
 
+    /// Cancels every open job of the sortie in the deletion's transaction, and returns them as the
+    /// book should show them.
+    pub(crate) fn cancel_for_deletion(
+        tx: &simi_store::rusqlite::Transaction<'_>,
+        key: &SortieKey,
+        now: i64,
+    ) -> Result<Vec<RetrievalJob>, StoreError> {
+        Ok(jobs::cancel_for_deletion(tx, key, now)?
+            .iter()
+            .map(Job::view)
+            .collect())
+    }
+
+    /// Shows jobs that no task holds as the store holds them now, as after a deletion cancelled
+    /// them.
+    pub(crate) fn publish(&self, jobs: Vec<RetrievalJob>) {
+        for job in jobs {
+            self.inner.book.replace(job);
+        }
+    }
+
+    /// A job's partial directory.
+    pub(crate) fn staging(&self, job: i64) -> PathBuf {
+        self.inner.staging(job)
+    }
+
     /// Runs `work` in its own task, which owns the slot `guard` holds. `stop()` aborts it like a
     /// job's task. `work` drops the guard when it no longer needs the slot.
     pub(crate) fn spawn_holding<F, Fut>(&self, guard: SlotGuard, work: F)
@@ -1096,7 +1136,12 @@ impl Retrievals {
     /// with the write that stores how the job ended, so a client that reads the end can start
     /// again. The attempt's progress and end land in the book only while no later view of the job
     /// was published.
-    fn spawn(&self, job: Job, mut guard: SlotGuard) -> RetrievalJob {
+    fn spawn(
+        &self,
+        job: Job,
+        mut guard: SlotGuard,
+        superseded: Option<NonZeroU64>,
+    ) -> RetrievalJob {
         let (id, view) = (job.id, job.view());
         let (key, token) = (guard.key.clone(), guard.token);
         let epoch = self.inner.name_job(&key, token, view.clone());
@@ -1108,7 +1153,7 @@ impl Retrievals {
                 cancelled: Arc::clone(&guard.cancelled),
             };
             let fallback = job.view();
-            let ended = run(&inner, job, &attempt, guard).await;
+            let ended = run(&inner, job, &attempt, guard, superseded).await;
             let view = match ended {
                 Some(view) => view,
                 None => inner.unsaved_end(fallback).await,
@@ -1126,16 +1171,23 @@ impl Retrievals {
     }
 }
 
-/// What a start's transaction did, before its task is spawned.
+/// What a start's transaction did, before its task is spawned. `superseded` is the generation of
+/// the open job the start replaced, which its commit may remove.
 enum Planned {
-    Job(Job),
+    Job {
+        job: Job,
+        superseded: Option<NonZeroU64>,
+    },
     PersonOwned,
     NotResumable,
 }
 
 /// What [`plan_job`] decided.
 enum Plan {
-    Job { job: Job, superseded: Option<i64> },
+    Job {
+        job: Job,
+        superseded: Option<(i64, NonZeroU64)>,
+    },
     PersonOwned,
     NotResumable,
 }
@@ -1356,18 +1408,41 @@ fn sweep_archive(root: &Path, kept: &HashSet<(SortieKey, NonZeroU64)>) {
 
 /// Removes every generation directory of one sortie but those in `keep`. Other names stay.
 fn sweep_sortie(sortie_dir: &Path, keep: &[NonZeroU64]) {
-    for dir in unnamed_generations(sortie_dir, keep) {
-        remove_dir_if_present(&dir);
+    for (generation, dir) in named_dirs(sortie_dir, index::parse_generation_dir) {
+        if !keep.contains(&generation) {
+            remove_dir_if_present(&dir);
+        }
     }
 }
 
-/// Every generation directory of one sortie but those in `keep`.
-fn unnamed_generations(sortie_dir: &Path, keep: &[NonZeroU64]) -> Vec<PathBuf> {
-    named_dirs(sortie_dir, index::parse_generation_dir)
+/// Removes every empty sortie directory and then every empty device directory. A directory that
+/// holds anything stays.
+fn sweep_empty(root: &Path) {
+    for (_, device_dir) in named_dirs(root, DeviceId::parse) {
+        for (_, sortie_dir) in named_dirs(&device_dir, SortieId::parse) {
+            let _ = std::fs::remove_dir(&sortie_dir);
+        }
+        let _ = std::fs::remove_dir(&device_dir);
+    }
+}
+
+/// Every generation that the index or an open job names for a sortie sharing `key`'s directory.
+/// Read it through the writer, so it sees every committed write.
+pub(crate) fn directory_generations(
+    conn: &simi_store::rusqlite::Connection,
+    key: &SortieKey,
+) -> Result<Vec<NonZeroU64>, StoreError> {
+    jobs::directory_generations(conn, key)
+}
+
+/// The sortie, generation and id of every job a person can still resume.
+pub(crate) fn open_jobs(
+    conn: &simi_store::rusqlite::Connection,
+) -> Result<Vec<(SortieKey, NonZeroU64, i64)>, StoreError> {
+    Ok(jobs::open_jobs(conn)?
         .into_iter()
-        .filter(|(generation, _)| !keep.contains(generation))
-        .map(|(_, dir)| dir)
-        .collect()
+        .map(|job| (job.key, job.generation, job.id))
+        .collect())
 }
 
 /// The directories under `dir` whose names `parse` reads.
@@ -1435,7 +1510,7 @@ pub struct ArchiveUsage {
         (status = 202, body = RetrievalJob),
         (status = 400, description = "unknown_sortie_file or no_files_chosen"),
         (status = 404, description = "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"),
-        (status = 409, description = "vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient"),
         (status = 502, description = "companion_listing_failed"),
         (status = 503, description = "companion_unreachable"),
     ))]

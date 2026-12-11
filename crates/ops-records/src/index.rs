@@ -189,7 +189,7 @@ pub enum ArchiveState {
 }
 
 impl ArchiveState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             ArchiveState::Ok => "ok",
             ArchiveState::FilesMissing => "files_missing",
@@ -197,7 +197,7 @@ impl ArchiveState {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         [
             ArchiveState::Ok,
             ArchiveState::FilesMissing,
@@ -277,7 +277,10 @@ impl Archive {
     /// Whether the restore marker is present, or its metadata cannot be read for a reason other
     /// than its absence.
     pub fn restored(&self) -> bool {
-        todo!("G6-10a: Archive::restored")
+        match std::fs::symlink_metadata(self.root.join(RESTORED_MARKER)) {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 }
 
@@ -511,8 +514,14 @@ pub fn mark_archive(
 
 /// The `indexed_at_ms` of every held sortie.
 pub fn stamps(conn: &Connection) -> Result<HashMap<SortieKey, i64>, StoreError> {
-    let _ = conn;
-    todo!("G6-10a: index::stamps")
+    let mut statement = conn.prepare("SELECT device_id, sortie_id, indexed_at_ms FROM sorties")?;
+    let mut found = statement.query([])?;
+    let mut stamps = HashMap::new();
+    while let Some(raw) = found.next()? {
+        let key = key(&raw.get::<_, String>(0)?, &raw.get::<_, String>(1)?)?;
+        stamps.insert(key, raw.get(2)?);
+    }
+    Ok(stamps)
 }
 
 /// One held sortie with its files and its `indexed_at_ms`.
@@ -520,8 +529,15 @@ pub fn get_stamped(
     conn: &Connection,
     key: &SortieKey,
 ) -> Result<Option<(IndexedSortie, i64)>, StoreError> {
-    let _ = (conn, key);
-    todo!("G6-10a: index::get_stamped")
+    let Some(held) = get(conn, key)? else {
+        return Ok(None);
+    };
+    let stamp = conn.query_row(
+        "SELECT indexed_at_ms FROM sorties WHERE device_id = ?1 AND sortie_id = ?2",
+        params![key.device.as_str(), key.sortie.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(Some((held, stamp)))
 }
 
 /// Writes `state` for the sortie only when its row still equals `seen` (generation, files,
@@ -531,14 +547,27 @@ pub fn mark_checked(
     seen: &(IndexedSortie, i64),
     state: ArchiveState,
 ) -> Result<bool, StoreError> {
-    let _ = (tx, seen, state);
-    todo!("G6-10a: index::mark_checked")
+    let (sortie, stamp) = seen;
+    let unchanged = get_stamped(tx, &sortie.row.key)?
+        .is_some_and(|(now, now_stamp)| now == *sortie && now_stamp == *stamp);
+    if unchanged {
+        mark_archive(tx, &sortie.row.key, sortie.row.generation, state)?;
+    }
+    Ok(unchanged)
 }
 
 /// Removes the sortie's index row and its file rows. `true` when a row was there.
 pub fn remove(tx: &Transaction<'_>, key: &SortieKey) -> Result<bool, StoreError> {
-    let _ = (tx, key);
-    todo!("G6-10a: index::remove")
+    let (device, id) = (key.device.as_str(), key.sortie.as_str());
+    tx.execute(
+        "DELETE FROM sortie_files WHERE device_id = ?1 AND sortie_id = ?2",
+        params![device, id],
+    )?;
+    let removed = tx.execute(
+        "DELETE FROM sorties WHERE device_id = ?1 AND sortie_id = ?2",
+        params![device, id],
+    )?;
+    Ok(removed > 0)
 }
 
 /// The bytes of every held file, summed.
@@ -560,6 +589,11 @@ pub fn of_device(conn: &Connection, device: &DeviceId) -> Result<Vec<IndexedSort
 pub fn get(conn: &Connection, key: &SortieKey) -> Result<Option<IndexedSortie>, StoreError> {
     let found = read(conn, Some(key.device.as_str()), Some(key.sortie.as_str()))?;
     Ok(found.into_iter().next())
+}
+
+/// Every held sortie with its files, in key order.
+pub fn all(conn: &Connection) -> Result<Vec<IndexedSortie>, StoreError> {
+    read(conn, None, None)
 }
 
 /// Every held sortie without its files, in key order.

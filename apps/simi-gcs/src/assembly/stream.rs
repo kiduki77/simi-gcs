@@ -17,14 +17,19 @@
 //! Each vehicle's parameter fetch (spec FLT-28) goes out as `ops` `param_fetch` whenever it
 //! moves, and every vehicle's once on connect. Each sortie retrieval job (spec REC-18) goes out as
 //! `records` `retrieval_state` when its state changes and `retrieval_progress` when only its bytes
-//! moved, and every job this process moved once on connect as `retrieval_state`.
+//! moved, and every job this process moved once on connect as `retrieval_state`. Each sortie an
+//! admin deletes (spec REC-22) goes out once as `records` `sortie_deleted` to every connection
+//! open at the deletion; a connection that fell behind the deletion book is closed with
+//! [`CLOSE_RESYNC`] so the client reloads its lists. A running archive check and the derived
+//! cache fill (REC-24) go out as `records` `archive_check` and `cache_fill` when they move, at
+//! most every [`FRAME_EVERY`], ending with their newest state.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::extract::ws::{Message, Utf8Bytes};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
 use axum::response::Response;
 use fleet_agent::discovery::{Candidate, Candidates, Discovery, PUBLISH_INTERVAL};
 use fleet_config::{ConfigJob, ConfigJobs, Run};
@@ -58,7 +63,6 @@ use utoipa::ToSchema;
 pub const FRAME_EVERY: Duration = Duration::from_millis(500);
 /// Close code for a connection that fell behind the deletion book: the client reconnects and
 /// reloads its lists.
-#[cfg_attr(not(test), expect(dead_code, reason = "the G6-10a stream sends it"))]
 pub const CLOSE_RESYNC: u16 = 4409;
 
 /// Every message the app stream sends, one JSON text frame each.
@@ -84,13 +88,10 @@ pub enum RecordsMessage {
     /// A running job's bytes so far.
     RetrievalProgress(RetrievalProgress),
     /// A sortie an admin deleted from the archive, once per connection.
-    #[expect(dead_code, reason = "the G6-10a stream sends it")]
     SortieDeleted(SortieDeleted),
     /// A running archive check, at most every `FRAME_EVERY`, and once with its final state.
-    #[expect(dead_code, reason = "the G6-10a stream sends it")]
     ArchiveCheck(ArchiveCheckProgress),
     /// The derived cache fill, on change, at most every `FRAME_EVERY`.
-    #[expect(dead_code, reason = "the G6-10a stream sends it")]
     CacheFill(CacheFill),
 }
 
@@ -197,11 +198,8 @@ struct Frames {
     basemap: watch::Receiver<Option<BasemapDownload>>,
     param_fetches: watch::Receiver<params::Book>,
     retrievals: watch::Receiver<RetrievalBook>,
-    #[expect(dead_code, reason = "the G6-10a stream reads it")]
     deletions: watch::Receiver<DeletionBook>,
-    #[expect(dead_code, reason = "the G6-10a stream reads it")]
     archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
-    #[expect(dead_code, reason = "the G6-10a stream reads it")]
     cache_fill: watch::Receiver<CacheFill>,
 }
 
@@ -218,6 +216,9 @@ pub struct Feeds {
     pub basemap: watch::Receiver<Option<BasemapDownload>>,
     pub param_fetches: watch::Receiver<params::Book>,
     pub retrievals: watch::Receiver<RetrievalBook>,
+    pub deletions: watch::Receiver<DeletionBook>,
+    pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
+    pub cache_fill: watch::Receiver<CacheFill>,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -249,9 +250,9 @@ pub fn routes(
         basemap: feeds.basemap,
         param_fetches: feeds.param_fetches,
         retrievals: feeds.retrievals,
-        deletions: watch::Sender::new(DeletionBook::default()).subscribe(),
-        archive_check: watch::Sender::new(None).subscribe(),
-        cache_fill: watch::Sender::new(idle_fill()).subscribe(),
+        deletions: feeds.deletions,
+        archive_check: feeds.archive_check,
+        cache_fill: feeds.cache_fill,
     };
     Routes::new()
         .route(
@@ -276,6 +277,7 @@ async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
     ws.on_upgrade(move |socket: Socket| socket.run(connection(frames)))
 }
 
+#[cfg(test)]
 fn idle_fill() -> CacheFill {
     CacheFill {
         state: ops_records::cache::FillState::Idle,
@@ -588,6 +590,83 @@ fn latest_messages<T: Send + Sync + 'static>(
     }))
 }
 
+/// Each deletion from this connection's cursor on, once. The cursor starts at the book's next
+/// sequence when the connection opens. A connection whose next deletion already left the book is
+/// closed with [`CLOSE_RESYNC`].
+fn deletion_messages(book: watch::Receiver<DeletionBook>) -> impl Stream<Item = Message> + Unpin {
+    let cursor = book.borrow().next_seq;
+    let batches = stream::unfold(Some((book, cursor)), |state| async move {
+        let (mut book, mut cursor) = state?;
+        book.changed().await.ok()?;
+        let batch: Vec<Message> = {
+            let book = book.borrow_and_update();
+            let missed =
+                book.next_seq > cursor && book.recent.front().is_none_or(|(seq, _)| *seq > cursor);
+            if missed {
+                let close = Message::Close(Some(CloseFrame {
+                    code: CLOSE_RESYNC,
+                    reason: Utf8Bytes::from_static("resync"),
+                }));
+                return Some((stream::iter(vec![close]), None));
+            }
+            let batch = book
+                .recent
+                .iter()
+                .filter(|(seq, _)| *seq >= cursor)
+                .map(|(_, deleted)| {
+                    let message =
+                        GcsStreamMessage::Records(RecordsMessage::SortieDeleted(deleted.clone()));
+                    let text =
+                        serde_json::to_string(&message).expect("a deletion message serializes");
+                    Message::Text(text.into())
+                })
+                .collect();
+            cursor = book.next_seq;
+            batch
+        };
+        Some((stream::iter(batch), Some((book, cursor))))
+    });
+    Box::pin(batches.flatten())
+}
+
+/// The value after each change, at most every [`FRAME_EVERY`]: a change within that time goes out
+/// at its end as the newest value then. Nothing on connect.
+fn throttled_messages<T: Send + Sync + 'static>(
+    latest: watch::Receiver<T>,
+    message: fn(&T) -> Option<GcsStreamMessage>,
+) -> impl Stream<Item = Message> + Unpin {
+    Box::pin(stream::unfold(
+        (latest, None::<tokio::time::Instant>),
+        move |(mut latest, sent)| async move {
+            loop {
+                latest.changed().await.ok()?;
+                if let Some(sent) = sent {
+                    tokio::time::sleep_until(sent + FRAME_EVERY).await;
+                }
+                let text = message(&latest.borrow_and_update()).map(|value| {
+                    serde_json::to_string(&value).expect("a stream message serializes")
+                });
+                if let Some(text) = text {
+                    let now = tokio::time::Instant::now();
+                    return Some((Message::Text(text.into()), (latest, Some(now))));
+                }
+            }
+        },
+    ))
+}
+
+fn archive_check_message(check: &Option<ArchiveCheckProgress>) -> Option<GcsStreamMessage> {
+    check
+        .clone()
+        .map(|check| GcsStreamMessage::Records(RecordsMessage::ArchiveCheck(check)))
+}
+
+fn cache_fill_message(fill: &CacheFill) -> Option<GcsStreamMessage> {
+    Some(GcsStreamMessage::Records(RecordsMessage::CacheFill(
+        fill.clone(),
+    )))
+}
+
 fn fence_text(fences: &Fences) -> Utf8Bytes {
     serde_json::to_string(&GcsStreamMessage::FenceChanged(FenceRegistryView::from(
         fences,
@@ -630,9 +709,9 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         basemap,
         mut param_fetches,
         mut retrievals,
-        deletions: _,
-        archive_check: _,
-        cache_fill: _,
+        deletions,
+        archive_check,
+        cache_fill,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -667,7 +746,7 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
         let text = fleet_readiness_text(&fleet.borrow_and_update());
         Some((Message::Text(text), fleet))
     });
-    Box::pin(stream::select_with_strategy(
+    let merged = stream::select_with_strategy(
         snapshots,
         stream::select(
             fences,
@@ -689,7 +768,22 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                             param_fetch_messages(param_fetches),
                                             stream::select(
                                                 retrieval_messages(retrievals),
-                                                video_messages(video),
+                                                stream::select(
+                                                    video_messages(video),
+                                                    stream::select(
+                                                        deletion_messages(deletions),
+                                                        stream::select(
+                                                            throttled_messages(
+                                                                archive_check,
+                                                                archive_check_message,
+                                                            ),
+                                                            throttled_messages(
+                                                                cache_fill,
+                                                                cache_fill_message,
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
                                             ),
                                         ),
                                     ),
@@ -701,7 +795,15 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
             ),
         ),
         |_: &mut ()| PollNext::Left,
-    ))
+    );
+    // A close frame ends the connection: nothing goes after it.
+    Box::pin(merged.scan(false, |closed, message| {
+        let next = (!*closed).then(|| {
+            *closed = matches!(message, Message::Close(_));
+            message
+        });
+        std::future::ready(next)
+    }))
 }
 
 #[cfg(test)]
@@ -1736,6 +1838,20 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let retrievals = crate::assembly::records::retrievals(
+            &store,
+            dir.path(),
+            &registry,
+            &agent,
+            &ops,
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+        let (_cache, filler) =
+            crate::assembly::records::sortie_cache(&store, dir.path(), &registry, &ops)
+                .await
+                .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -1763,17 +1879,15 @@ pub(crate) mod tests {
                 first_run: &first_run,
                 terrain: &terrain,
                 world_packages: &world_packages,
-                retrievals: &crate::assembly::records::retrievals(
-                    &store,
-                    dir.path(),
-                    &registry,
-                    &agent,
-                    &ops,
-                    Arc::new(|| {}),
-                )
-                .await
-                .unwrap(),
+                retrievals: &retrievals,
                 landing: &tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
+                deletions: &crate::assembly::records::deletions(&retrievals),
+                archive_checks: &crate::assembly::records::archive_checks(
+                    &retrievals,
+                    &registry,
+                    &ops,
+                ),
+                sortie_cache: &filler.handle(),
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),
