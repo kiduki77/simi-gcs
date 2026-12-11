@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use simi_store::StoreError;
-use simi_store::rusqlite::{Connection, OptionalExtension, Row, params};
+use simi_store::rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use utoipa::ToSchema;
 
 use crate::cache::{CacheWrite, DeriveError, DerivedStep};
@@ -100,6 +100,14 @@ impl DerivedStep for MapTrackStep {
             )?;
             Ok(())
         }))
+    }
+
+    fn forget(&self, tx: &Transaction<'_>, key: &SortieKey) -> Result<(), StoreError> {
+        tx.execute(
+            "DELETE FROM map_tracks WHERE device_id = ?1 AND sortie_id = ?2",
+            params![key.device.as_str(), key.sortie.as_str()],
+        )?;
+        Ok(())
     }
 }
 

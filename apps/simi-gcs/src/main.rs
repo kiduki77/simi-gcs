@@ -15,8 +15,6 @@ use fleet_agent::discovery::Discovery;
 use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
-use ops_records::cache::{CACHE_FILE, Filler};
-use ops_records::index::{ARCHIVE_DIR, Archive};
 use simi_identity::GcsIdentity;
 use simi_store::Store;
 use tokio::sync::watch;
@@ -164,18 +162,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     )
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
-    // Derived data only, outside the backup: deleting it rebuilds it from the archive.
-    let (sortie_cache, steps) = assembly::records::sortie_cache(&var.join(CACHE_FILE)).await?;
-    let roster = registry.subscribe();
-    let filler = Filler {
-        cache: sortie_cache.clone(),
-        index: store.clone(),
-        archive: Archive::new(var.join(ARCHIVE_DIR)),
-        guard: ops.guard.clone(),
-        registered: Arc::new(move || roster.borrow().keys().copied().collect()),
-        steps,
-    }
-    .spawn();
+    let (sortie_cache, filler) =
+        assembly::records::start_sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -322,9 +310,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             world_packages: &world_packages,
             retrievals: &retrievals,
             landing: &landing,
+            deletions: &records_tasks.deletions,
+            archive_checks: &records_tasks.checks,
+            sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
-            sortie_cache: &sortie_cache,
+            derived_cache: &sortie_cache,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -704,7 +695,11 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
-    let (sortie_cache, _) = assembly::records::sortie_cache(&dir.path().join(CACHE_FILE)).await?;
+    let retrievals =
+        assembly::records::retrievals(&store, dir.path(), &registry, &agent, &ops, Arc::new(|| {}))
+            .await?;
+    let (sortie_cache, filler) =
+        assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -735,24 +730,20 @@ async fn print_openapi() -> Result<(), Error> {
             first_run: &first_run,
             terrain: &terrain,
             world_packages: &world_packages,
-            retrievals: &assembly::records::retrievals(
-                &store,
-                dir.path(),
-                &registry,
-                &agent,
-                &ops,
-                Arc::new(|| {}),
-            )
-            .await?,
+            retrievals: &retrievals,
             landing: &watch::channel(ops_records::auto::LandingBook::new()).1,
+            deletions: &assembly::records::deletions(&retrievals),
+            archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
+            sortie_cache: &filler.handle(),
             video: &video,
             basemap: &basemap,
-            sortie_cache: &sortie_cache,
+            derived_cache: &sortie_cache,
         },
         dir.path(),
         AllowedHosts::new(&[]),
     );
     drop(router);
+    filler.stop().await;
     sortie_cache.close().await?;
     basemap.close().await?;
     store.close().await?;

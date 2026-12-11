@@ -30,7 +30,10 @@ async fn ten_thousand_sorties_page_and_count() {
         "query_scale: filtered first page of 10,000 sorties in {:?}",
         started.elapsed()
     );
-    assert_eq!(page["total"], 2500, "every sysid 2 sortie is odd, so dated: {page}");
+    assert_eq!(
+        page["total"], 2500,
+        "every sysid 2 sortie is odd, so dated: {page}"
+    );
     assert_eq!(item_keys(&page).len(), 50);
 
     let mut seen = 0;

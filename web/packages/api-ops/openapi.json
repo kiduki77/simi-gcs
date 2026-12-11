@@ -65,6 +65,15 @@
         ],
         "type": "object"
       },
+      "AgeBasis": {
+        "description": "What the age of a deletion candidate is counted from.",
+        "enum": [
+          "disarmed",
+          "armed",
+          "indexed"
+        ],
+        "type": "string"
+      },
       "AgentHealth": {
         "description": "`dxsky_agent.models.HealthReport`.",
         "properties": {
@@ -197,6 +206,166 @@
           "terrain"
         ],
         "type": "string"
+      },
+      "ArchiveCheck": {
+        "properties": {
+          "bytes_hashed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred_by": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "depth": {
+            "$ref": "#/components/schemas/CheckDepth"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "found": {
+            "$ref": "#/components/schemas/CheckCounts"
+          },
+          "id": {
+            "description": "Counts from 1 in each process.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "orphan_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "orphan_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "orphans": {
+            "description": "At most [`MAX_ORPHANS`].",
+            "items": {
+              "$ref": "#/components/schemas/OrphanEntry"
+            },
+            "type": "array"
+          },
+          "problem_sorties": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "description": "At most [`MAX_PROBLEM_SORTIES`].",
+            "items": {
+              "$ref": "#/components/schemas/SortieProblem"
+            },
+            "type": "array"
+          },
+          "restored_marker": {
+            "type": "boolean"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CheckScope"
+          },
+          "sorties_checked": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sorties_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckState"
+          }
+        },
+        "required": [
+          "id",
+          "depth",
+          "scope",
+          "state",
+          "deferred_by",
+          "restored_marker",
+          "started_at_ms",
+          "sorties_total",
+          "sorties_checked",
+          "bytes_total",
+          "bytes_hashed",
+          "found",
+          "problems",
+          "problem_sorties",
+          "orphans",
+          "orphan_count",
+          "orphan_bytes"
+        ],
+        "type": "object"
+      },
+      "ArchiveCheckRequest": {
+        "description": "`POST /archive/check`. No `keys` checks the whole archive and walks it for orphans.",
+        "properties": {
+          "depth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckDepth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ArchiveCheckView": {
+        "description": "The running check, else the latest since start.",
+        "properties": {
+          "check": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
       },
       "ArchiveState": {
         "description": "What the last archive check found on disk for the sortie.",
@@ -625,6 +794,69 @@
         ],
         "type": "string"
       },
+      "CacheFill": {
+        "properties": {
+          "cleared_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deferred_by": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "derived": {
+            "description": "Derived since the last clear or start.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Failed since the last clear or start.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "description": "(sortie, step) pairs the filler still lacks.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FillState"
+          }
+        },
+        "required": [
+          "state",
+          "pending",
+          "derived",
+          "failed",
+          "deferred_by"
+        ],
+        "type": "object"
+      },
+      "CacheRebuildRequest": {
+        "description": "`POST /archive/cache/rebuild`. No `keys` means the whole cache.",
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "CalendarDay": {
         "properties": {
           "count": {
@@ -964,6 +1196,69 @@
           "channels"
         ],
         "type": "object"
+      },
+      "CheckCounts": {
+        "properties": {
+          "changed": {
+            "description": "Rows that changed between the read and the write. Nothing was written for them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files_missing": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hash_mismatch": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_held": {
+            "description": "Chosen keys the archive does not hold.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "files_missing",
+          "hash_mismatch",
+          "changed",
+          "not_held"
+        ],
+        "type": "object"
+      },
+      "CheckDepth": {
+        "enum": [
+          "quick",
+          "full"
+        ],
+        "type": "string"
+      },
+      "CheckScope": {
+        "enum": [
+          "archive",
+          "chosen"
+        ],
+        "type": "string"
+      },
+      "CheckState": {
+        "enum": [
+          "running",
+          "deferred",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
       },
       "CheckView": {
         "allOf": [
@@ -1701,6 +1996,17 @@
         "additionalProperties": false,
         "description": "A corridor survey: passes parallel to `geometry.centerline`, flown back and forth.",
         "properties": {
+          "basis": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyBasis",
+                "description": "What the corridor was planned to achieve. `null` for a hand-made or replanned corridor."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capture": {
             "$ref": "#/components/schemas/SurveyCapture"
           },
@@ -1763,6 +2069,10 @@
           "pattern": {
             "$ref": "#/components/schemas/SurveyPattern"
           },
+          "survey_id": {
+            "description": "Names the survey in the plan's basis.",
+            "type": "string"
+          },
           "width_m": {
             "description": "Across the whole corridor, centred on the line. Passes are `ceil(width / spacing)`.",
             "format": "double",
@@ -1770,6 +2080,7 @@
           }
         },
         "required": [
+          "survey_id",
           "centerline",
           "width_m",
           "alt_frame",
@@ -1925,6 +2236,114 @@
             "type": "object"
           }
         ]
+      },
+      "DeleteRefusal": {
+        "description": "Why one key of a batch was not deleted.",
+        "enum": [
+          "sortie_not_held",
+          "retrieval_in_progress",
+          "release_in_progress",
+          "sortie_deletion_in_progress",
+          "last_copy_unconfirmed",
+          "sortie_changed",
+          "internal_error"
+        ],
+        "type": "string"
+      },
+      "DeletionCandidate": {
+        "properties": {
+          "age_basis": {
+            "$ref": "#/components/schemas/AgeBasis"
+          },
+          "aged_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "archive": {
+            "$ref": "#/components/schemas/ArchiveState"
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "holding": {
+            "$ref": "#/components/schemas/Holding"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "release_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "origin",
+          "age_basis",
+          "aged_at_ms",
+          "bytes",
+          "file_count",
+          "holding",
+          "archive"
+        ],
+        "type": "object"
+      },
+      "DeletionCandidates": {
+        "description": "Oldest first.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/DeletionCandidate"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` for the next page. `null` on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "DeletionOutcome": {
+        "enum": [
+          "deleted",
+          "already_deleted"
+        ],
+        "type": "string"
       },
       "Diagnostics": {
         "properties": {
@@ -2228,7 +2647,8 @@
           "geofence_cleared",
           "events_dropped",
           "messages_dropped",
-          "video_server_restarted"
+          "video_server_restarted",
+          "archive_problems_found"
         ],
         "type": "string"
       },
@@ -2607,6 +3027,39 @@
         "enum": [
           "complete",
           "partial"
+        ],
+        "type": "string"
+      },
+      "FileProblem": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "problem": {
+            "$ref": "#/components/schemas/FileProblemKind"
+          }
+        },
+        "required": [
+          "path",
+          "problem"
+        ],
+        "type": "object"
+      },
+      "FileProblemKind": {
+        "enum": [
+          "missing",
+          "size",
+          "hash",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "FillState": {
+        "description": "Where the filler is, for `GET /archive/cache` and the stream.",
+        "enum": [
+          "idle",
+          "filling",
+          "deferred"
         ],
         "type": "string"
       },
@@ -6018,6 +6471,115 @@
         ],
         "type": "object"
       },
+      "OrphanEntry": {
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OrphanKind"
+          },
+          "path": {
+            "description": "Relative to the archive root, `/`-separated.",
+            "type": "string"
+          },
+          "why": {
+            "$ref": "#/components/schemas/OrphanReason"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "bytes",
+          "files",
+          "why"
+        ],
+        "type": "object"
+      },
+      "OrphanKind": {
+        "enum": [
+          "file",
+          "directory",
+          "link"
+        ],
+        "type": "string"
+      },
+      "OrphanOutcome": {
+        "enum": [
+          "removed",
+          "gone",
+          "not_listed",
+          "not_orphan",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "OrphanReason": {
+        "enum": [
+          "unnamed_generation",
+          "unnamed_file",
+          "stale_partial",
+          "unknown_entry"
+        ],
+        "type": "string"
+      },
+      "OrphanRemoval": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/OrphanRemoveResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "OrphanRemoveRequest": {
+        "description": "`POST /archive/orphans/remove`.",
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "OrphanRemoveResult": {
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OrphanOutcome"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "outcome",
+          "bytes"
+        ],
+        "type": "object"
+      },
       "OutcomeView": {
         "description": "`unknown` is never a pass.",
         "oneOf": [
@@ -7437,7 +7999,8 @@
           "link_lost",
           "newer_generation",
           "task_failed",
-          "not_on_vehicle"
+          "not_on_vehicle",
+          "sortie_deleted"
         ],
         "type": "string"
       },
@@ -7887,6 +8450,85 @@
           }
         ]
       },
+      "SortieBatchDeleteRequest": {
+        "description": "`POST /sorties/delete`. `confirm_last_copy` applies to every key.",
+        "properties": {
+          "confirm_last_copy": {
+            "type": "boolean"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/SortieDeleteKey"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SortieBatchDeletion": {
+        "description": "In request order, a repeated key once at its first position.",
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SortieBatchResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "SortieBatchResult": {
+        "description": "Exactly one of `deletion` and `refusal` is set. `release_state` is set with\n`last_copy_unconfirmed`.",
+        "properties": {
+          "deletion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieDeletion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeleteRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
+        ],
+        "type": "object"
+      },
       "SortieCalendar": {
         "description": "One month's sorties by local start day, or `unavailable` when the index could not be read.",
         "oneOf": [
@@ -7940,6 +8582,109 @@
           }
         ]
       },
+      "SortieDeleteKey": {
+        "description": "One key of a batch delete.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
+        ],
+        "type": "object"
+      },
+      "SortieDeleteRequest": {
+        "description": "`DELETE /sorties/{device_id}/{sortie_id}`.",
+        "properties": {
+          "confirm_last_copy": {
+            "description": "Required when the vehicle original was released, or may have been.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "The generation the caller means. Another held generation answers `sortie_changed`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Missing reads as empty, which answers `invalid_reason`.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SortieDeletion": {
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deleted_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_copy_confirmed": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DeletionOutcome"
+          },
+          "release_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "outcome",
+          "generation",
+          "file_count",
+          "bytes",
+          "deleted_at_ms",
+          "last_copy_confirmed"
+        ],
+        "type": "object"
+      },
       "SortieFile": {
         "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
         "properties": {
@@ -7963,6 +8708,22 @@
           "role",
           "sha256",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "SortieKeyRef": {
+        "description": "A sortie key as a request names it. It may not parse.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
         ],
         "type": "object"
       },
@@ -8019,6 +8780,63 @@
             "type": "object"
           }
         ]
+      },
+      "SortieProblem": {
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "file_problem_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "description": "At most [`MAX_FILE_PROBLEMS`].",
+            "items": {
+              "$ref": "#/components/schemas/FileProblem"
+            },
+            "type": "array"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "release_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieReleaseState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ArchiveState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation",
+          "state",
+          "files",
+          "file_problem_count"
+        ],
+        "type": "object"
       },
       "SortieRelease": {
         "description": "One release attempt, as stored.",
@@ -10417,6 +11235,301 @@
         "summary": "Records that the caller saw the alert. The alert stays until its condition clears; a second\nacknowledgement keeps the first. 404 `unknown_alert` once the condition cleared."
       }
     },
+    "/api/ops/v1/archive/cache": {
+      "get": {
+        "operationId": "cache_fill",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheFill"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Where the derived cache fill is."
+      }
+    },
+    "/api/ops/v1/archive/cache/rebuild": {
+      "post": {
+        "operationId": "rebuild_cache",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CacheRebuildRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheFill"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "too_many_sorties"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Empties the derived cache, or the rows of chosen sorties, and fills it again. Readers keep\nanswering meanwhile."
+      }
+    },
+    "/api/ops/v1/archive/check": {
+      "get": {
+        "operationId": "latest_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveCheckView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The running check, else the latest since start."
+      },
+      "post": {
+        "operationId": "start_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "too_many_sorties"
+          },
+          "409": {
+            "description": "archive_check_running"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a check. Admins only."
+      }
+    },
+    "/api/ops/v1/archive/check/cancel": {
+      "post": {
+        "operationId": "cancel_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveCheck"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "archive_check_not_running"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Cancels the running check. What it already wrote stays."
+      }
+    },
+    "/api/ops/v1/archive/orphans/remove": {
+      "post": {
+        "operationId": "remove_orphans",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrphanRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrphanRemoval"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_reason or too_many_paths"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Removes orphans the latest finished archive-scope check listed, with a reason. Admins only."
+      }
+    },
     "/api/ops/v1/archive/usage": {
       "get": {
         "operationId": "archive_usage",
@@ -10843,7 +11956,8 @@
                 "geofence_cleared",
                 "events_dropped",
                 "messages_dropped",
-                "video_server_restarted"
+                "video_server_restarted",
+                "archive_problems_found"
               ],
               "type": "string"
             }
@@ -12919,6 +14033,137 @@
         "summary": "Sortie counts and flight seconds per local day of a month."
       }
     },
+    "/api/ops/v1/sorties/delete": {
+      "post": {
+        "operationId": "delete_sorties",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SortieBatchDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieBatchDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_reason, no_sorties_chosen or too_many_sorties"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes up to 200 held sorties with one reason, answering each."
+      }
+    },
+    "/api/ops/v1/sorties/deletion-candidates": {
+      "get": {
+        "operationId": "deletion_candidates",
+        "parameters": [
+          {
+            "description": "1 to 3650, default 365.",
+            "in": "query",
+            "name": "older_than_days",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionCandidates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Held sorties older than `older_than_days`, oldest first, without those being retrieved."
+      }
+    },
     "/api/ops/v1/sorties/tracks": {
       "get": {
         "operationId": "sortie_tracks",
@@ -12976,6 +14221,86 @@
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}": {
+      "delete": {
+        "operationId": "delete_sortie",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SortieDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieDeletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_reason"
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "409": {
+            "description": "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "internal_error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a held sortie with a reason. Admins only. A sortie whose vehicle original was released,\nor may have been, needs `confirm_last_copy`."
+      },
       "get": {
         "operationId": "sortie_view",
         "parameters": [
@@ -13098,7 +14423,7 @@
             "description": "sortie_not_held, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
+            "description": "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"
           },
           "4XX": {
             "content": {
@@ -14757,7 +16082,7 @@
             "description": "unknown_vehicle, device_not_paired or sortie_not_on_vehicle"
           },
           "409": {
-            "description": "vehicle_armed, retrieval_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
+            "description": "vehicle_armed, retrieval_in_progress, sortie_deletion_in_progress, sortie_generation_regressed or gcs_storage_insufficient"
           },
           "4XX": {
             "content": {

@@ -16,7 +16,11 @@ use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Registry;
 use ops_api::Sysid;
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
-use ops_records::cache::{DerivedStep, SortieCache};
+use ops_records::cache::{
+    CACHE_FILE, DEFER_RECHECK, DerivedStep, Filler, FillerTask, Registered, SortieCache,
+};
+use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
+use ops_records::delete::{DeletionParts, Deletions};
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
@@ -78,6 +82,7 @@ pub async fn retrievals(
         listings: port.clone(),
         files: port.clone(),
         releases: port,
+        on_deleted: Arc::clone(&on_indexed),
         on_indexed,
         chunk_bytes: CHUNK_BYTES,
     })
@@ -94,15 +99,65 @@ pub async fn sortie_cache(
     Ok((cache, steps))
 }
 
+/// The derived sortie cache under `var` and its running filler over the steps of
+/// [`sortie_cache`]. The cache holds derived data only, outside the backup: deleting it rebuilds
+/// it from the archive.
+pub async fn start_sortie_cache(
+    store: &Store,
+    var: &Path,
+    registry: &Registry,
+    ops: &Ops,
+) -> Result<(SortieCache, FillerTask), StoreError> {
+    let (cache, steps) = sortie_cache(&var.join(CACHE_FILE)).await?;
+    let filler = Filler {
+        cache: cache.clone(),
+        index: store.clone(),
+        archive: Archive::new(var.join(ARCHIVE_DIR)),
+        guard: ops.guard.clone(),
+        registered: registered(registry),
+        steps,
+    }
+    .spawn();
+    Ok((cache, filler))
+}
+
+/// Sortie deletion, over the retrievals' slots.
+pub fn deletions(retrievals: &Retrievals) -> Deletions {
+    Deletions::new(DeletionParts {
+        retrievals: retrievals.clone(),
+        after_commit: None,
+    })
+}
+
+/// Archive checks and orphan removal. Problems found go to the GCS event log.
+pub fn archive_checks(retrievals: &Retrievals, registry: &Registry, ops: &Ops) -> ArchiveChecks {
+    ArchiveChecks::new(CheckParts {
+        retrievals: retrievals.clone(),
+        guard: ops.guard.clone(),
+        registered: registered(registry),
+        recorder: ops.recorder.clone(),
+        hash_guard_every: HASH_GUARD_EVERY,
+        defer_recheck: DEFER_RECHECK,
+    })
+}
+
+/// The registered sysids, read at each check.
+fn registered(registry: &Registry) -> Registered {
+    let roster = registry.subscribe();
+    Arc::new(move || roster.borrow().keys().copied().collect())
+}
+
 /// The records tasks that outlive a request, stopped together at shutdown.
 pub struct RecordsTasks {
     pub auto: AutoRetrieval,
     pub retrievals: Retrievals,
+    pub deletions: Deletions,
+    pub checks: ArchiveChecks,
 }
 
 impl RecordsTasks {
-    /// Starts the auto watcher over the fleet's armed changes, and binds the A-23 arm hook to the
-    /// paired companion's yield.
+    /// Starts the auto watcher over the fleet's armed changes, binds the A-23 arm hook to the
+    /// paired companion's yield, and starts the quick archive check every start runs.
     pub fn start(
         retrievals: Retrievals,
         registry: &Registry,
@@ -128,14 +183,25 @@ impl RecordsTasks {
             }),
             signals: receiver,
         });
-        RecordsTasks { auto, retrievals }
+        let deletions = deletions(&retrievals);
+        let checks = archive_checks(&retrievals, registry, ops);
+        checks.spawn_startup();
+        RecordsTasks {
+            auto,
+            retrievals,
+            deletions,
+            checks,
+        }
     }
 
     /// Stops the auto watcher first, so no landing start races the retrievals' drain, then the
-    /// retrieval and release tasks.
+    /// archive check, then the retrieval, release and deletion tasks, and last the deletion
+    /// batches, which end once every slot is refused.
     pub async fn stop(&self) {
         self.auto.stop().await;
+        self.checks.stop().await;
         self.retrievals.stop().await;
+        self.deletions.stop().await;
     }
 }
 
@@ -1022,10 +1088,20 @@ mod tests {
             files: companion.clone(),
             releases: companion.clone(),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK_BYTES,
         })
         .await
         .unwrap();
+        let deletions = deletions(&retrievals);
+        let checks = ArchiveChecks::new(CheckParts {
+            retrievals: retrievals.clone(),
+            guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
+            registered: Arc::new(Vec::new),
+            recorder: ops_records::Recorder::spawn(store.clone()),
+            hash_guard_every: HASH_GUARD_EVERY,
+            defer_recheck: DEFER_RECHECK,
+        });
         let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
             .nest(
                 "/api/ops/v1",
@@ -1056,7 +1132,14 @@ mod tests {
             listings: Arc::new(Unpaired),
             signals: receiver,
         });
-        RecordsTasks { auto, retrievals }.stop().await;
+        RecordsTasks {
+            auto,
+            retrievals,
+            deletions,
+            checks,
+        }
+        .stop()
+        .await;
 
         assert!(signals.is_closed(), "the watcher stopped");
         assert_eq!(
