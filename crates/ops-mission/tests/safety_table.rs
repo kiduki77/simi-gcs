@@ -478,7 +478,8 @@ async fn gcs_sysid_missing_refused() {
 /// T25.
 #[tokio::test]
 async fn px4_rtl_type_outside_allowlist_refused() {
-    for value in [2, 4, 9] {
+    // A21 (decision V3-B2): 5 lands where the vehicle is when no rally point is found.
+    for value in [2, 4, 5, 9] {
         let rig = Rig::px4().await;
         rig.lock().put("RTL_TYPE", int(value));
         let error = refused(&rig, &empty(), rtl(10)).await;
@@ -489,7 +490,7 @@ async fn px4_rtl_type_outside_allowlist_refused() {
             &json!({ "value": value }),
         );
     }
-    for value in [0, 1, 3, 5] {
+    for value in [0, 1, 3] {
         let rig = Rig::px4().await;
         rig.lock().put("RTL_TYPE", int(value));
         pushed(&rig, &empty(), rtl(10)).await;

@@ -146,6 +146,10 @@ impl SafetyReader for VehicleSafety {
     ) -> BoxFuture<'_, Result<ParamReading, ParamError>> {
         self.link.read_param(sysid, name)
     }
+
+    fn battery_remaining_reported(&self, _sysid: Sysid) -> bool {
+        todo!("G4-22 Q32, Q33: the snapshot's fresh battery report")
+    }
 }
 
 impl SafetyVehicle for VehicleSafety {

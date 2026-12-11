@@ -35,7 +35,7 @@ fn safety_params_need_no_reboot() {
         Firmware::Px4 => (id.major, id.minor) == (1, 16) || (id.major, id.minor) == (1, 17),
     };
     // Read only (I8). Amendment A13 adds the second and later battery monitors, A14 the throttle
-    // channel map.
+    // channel map, A20 the tenth to sixteenth battery monitors (Q23).
     let exceptions = [
         "BATT_MONITOR",
         "BAT1_SOURCE",
@@ -50,6 +50,13 @@ fn safety_params_need_no_reboot() {
         "BAT2_SOURCE",
         "BAT3_SOURCE",
         "RCMAP_THROTTLE",
+        "BATTA_MONITOR",
+        "BATTB_MONITOR",
+        "BATTC_MONITOR",
+        "BATTD_MONITOR",
+        "BATTE_MONITOR",
+        "BATTF_MONITOR",
+        "BATTG_MONITOR",
     ];
     let mut checked = 0;
     for id in metadata::set_ids().filter(with_reboot) {

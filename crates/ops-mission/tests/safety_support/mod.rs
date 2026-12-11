@@ -261,6 +261,8 @@ pub struct Vehicle {
     pub custom_version: [u8; 8],
     /// The build type in the last byte of `flight_sw_version` (255 official).
     pub build_type: u8,
+    /// The latest fresh battery report carries a remaining percentage (S3, Q32, Q33).
+    pub battery_remaining_reported: bool,
     hooks: BTreeMap<Stage, Hook>,
 }
 
@@ -300,6 +302,7 @@ impl Vehicle {
             fence_on_vehicle_fault: None,
             custom_version: [0xAB; 8],
             build_type: 255,
+            battery_remaining_reported: true,
             hooks: BTreeMap::new(),
         }
     }
@@ -647,6 +650,11 @@ impl SafetyReader for FakeVehicle {
             }
             self.lock().reading(&name).ok_or(ParamError::NoResponse)
         })
+    }
+
+    fn battery_remaining_reported(&self, id: Sysid) -> bool {
+        assert_eq!(id, self.id);
+        self.lock().battery_remaining_reported
     }
 }
 

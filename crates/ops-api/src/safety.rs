@@ -31,6 +31,9 @@ pub enum UnverifiedCause {
     Timeout,
     /// A safety push or preview of the vehicle held its turn past the deadline.
     Busy,
+    /// The push judged a battery reserve, and the vehicle's latest battery report carries no
+    /// remaining percentage, so the battery failsafe cannot fire (G4-22 Q33).
+    BatteryMonitorUnsuitable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,6 +44,7 @@ pub enum UnverifiedKind {
     Unreadable,
     Timeout,
     Busy,
+    BatteryMonitorUnsuitable,
 }
 
 impl UnverifiedCause {
@@ -52,6 +56,7 @@ impl UnverifiedCause {
             Self::Unreadable { .. } => UnverifiedKind::Unreadable,
             Self::Timeout => UnverifiedKind::Timeout,
             Self::Busy => UnverifiedKind::Busy,
+            Self::BatteryMonitorUnsuitable => UnverifiedKind::BatteryMonitorUnsuitable,
         }
     }
 }

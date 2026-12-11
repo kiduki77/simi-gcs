@@ -58,6 +58,19 @@ copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_LOW_TIMER	premise/skip	battery_insta
 copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_FS_VOLTSRC	premise/skip	battery_instance
 copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_CAPACITY	premise/skip	battery_instance
 copter-4.5,copter-4.6,copter-4.7	BATT{2..9}_OPTIONS	premise/skip	battery_instance
+# Revision 6. Group switches and the parachute sink rate (V3-B3, Q24, Q28). Absent means not built, so skip.
+copter-4.5,copter-4.6,copter-4.7	AFS_ENABLE	premise/skip	always
+copter-4.5,copter-4.6,copter-4.7	TMODE_ENABLE	premise/skip	always
+copter-4.5,copter-4.6,copter-4.7	CHUTE_ENABLED	premise/skip	always
+copter-4.5,copter-4.6,copter-4.7	CHUTE_CRT_SINK	premise/skip	always
+# Revision 6. Battery instances 10 to 16 exist only when AP_BATT_MONITOR_MAX_INSTANCES > 9 (Q23).
+copter-4.5,copter-4.6,copter-4.7	BATTA_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTB_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTC_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTD_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTE_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTF_MONITOR	premise/skip	battery
+copter-4.5,copter-4.6,copter-4.7	BATTG_MONITOR	premise/skip	battery
 copter-4.5,copter-4.6,copter-4.7	TERRAIN_*	exempt	-
 copter-4.5,copter-4.6	WPNAV_RFND_USE	exempt	-
 copter-4.7	WP_RFND_USE	exempt	-
@@ -120,6 +133,12 @@ px4-1.18	BAT_EMERGEN_THR	premise/refuse	battery
 px4-1.18	BAT1_SOURCE	premise/refuse	battery
 px4-1.18	BAT2_SOURCE	premise/skip	battery
 px4-1.18	BAT3_SOURCE	premise/skip	battery
+# Revision 6. The battery-check breaker (V3-B1, Q25) and four failsafe actions with a Terminate value (Q26).
+px4-1.18	CBRK_SUPPLY_CHK	premise/skip	always
+px4-1.18	COM_GNSSLOSS_ACT	premise/skip	always
+px4-1.18	COM_POS_LOW_ACT	premise/skip	always
+px4-1.18	COM_WIND_MAX_ACT	premise/skip	always
+px4-1.18	COM_ARM_ODID	premise/skip	always
 px4-1.18	RTL_PLD_MD	exempt	-
 px4-1.18	RTL_LOITER_RAD	exempt	-
 px4-1.18	RTL_APPR_FORCE	exempt	-
@@ -140,13 +159,10 @@ px4-1.18	COM_OF_LOSS_T	exempt	-
 px4-1.18	COM_HOME_EN	exempt	-
 px4-1.18	COM_HOME_IN_AIR	exempt	-
 px4-1.18	COM_FLT_TIME_MAX	exempt	-
-px4-1.18	COM_WIND_MAX_ACT	exempt	-
-px4-1.18	COM_POS_LOW_ACT	exempt	-
 px4-1.18	COM_ACT_FAIL_ACT	exempt	-
 px4-1.18	COM_QC_ACT	exempt	-
 px4-1.18	NAV_TRAFF_AVOID	exempt	-
 # COM_POSCTL_NAVL left PX4 in 1.17 (absent from the px4-1.17 metadata and the v1.18.0 source), so only the design text names it.
-px4-1.18	COM_GNSSLOSS_ACT	exempt	-
 px4-1.18	COM_POS_FS_EPH	exempt	-
 px4-1.18	COM_VEL_FS_EVH	exempt	-
 px4-1.18	COM_HLDL_LOSS_T	exempt	-

@@ -334,6 +334,8 @@ pub enum UnverifiedKind {
     Timeout,
     /// A safety push or preview of the vehicle held its turn past the deadline.
     Busy,
+    /// The push judged a battery reserve, and the vehicle reports no remaining percentage.
+    BatteryMonitorUnsuitable,
 }
 
 impl From<api::UnverifiedKind> for UnverifiedKind {
@@ -345,6 +347,7 @@ impl From<api::UnverifiedKind> for UnverifiedKind {
             api::UnverifiedKind::Unreadable => Self::Unreadable,
             api::UnverifiedKind::Timeout => Self::Timeout,
             api::UnverifiedKind::Busy => Self::Busy,
+            api::UnverifiedKind::BatteryMonitorUnsuitable => Self::BatteryMonitorUnsuitable,
         }
     }
 }

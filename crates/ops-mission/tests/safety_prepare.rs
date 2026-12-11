@@ -409,7 +409,8 @@ async fn px4_targets_follow_rtl_type() {
         rally: vec![rally(36.35001, 127.38001, 30.0)],
         ..SafetyProfile::default()
     };
-    for (rtl_type, landing) in [(0, false), (1, true), (3, true), (5, false)] {
+    // A22: T25 refuses 5 (decision V3-B2).
+    for (rtl_type, landing) in [(0, false), (1, true), (3, true)] {
         let rig = Rig::px4().await;
         rig.lock().put("RTL_TYPE", int(rtl_type));
         let plan = rig

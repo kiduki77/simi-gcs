@@ -75,6 +75,34 @@ def _push(gcs: Gcs, sysid: int, profile: dict, action: str) -> dict:
         time.sleep(RETRY_S)
 
 
+def _refused(gcs: Gcs, sysid: int, profile: dict, action: str) -> dict:
+    """The push's refusal once the vehicle is read, retrying while it is not yet."""
+    body = {"profile": profile, "link_loss": _choice(action)}
+    deadline = time.monotonic() + PUSH_S
+    while True:
+        status, answer = gcs.call("POST", f"/api/ops/v1/vehicles/{sysid}/mission/safety", body)
+        assert status != 200, (action, answer)
+        if answer["code"] not in NOT_YET:
+            return answer
+        assert time.monotonic() < deadline, f"push {action} not judged for {PUSH_S:.0f} s: {answer}"
+        time.sleep(RETRY_S)
+
+
+def _write_param(gcs: Gcs, sysid: int, name: str, value: float) -> None:
+    """One G5-16 write (PUT /api/fleet/v1/vehicles/{sysid}/params) against the fetched list."""
+    deadline = time.monotonic() + PUSH_S
+    while True:
+        status, body = gcs.call("GET", f"/api/fleet/v1/vehicles/{sysid}/params")
+        if status == 200 and body["fetch"]["state"] == "fetched" and body["list"] is not None:
+            status, answer = gcs.call("PUT", f"/api/fleet/v1/vehicles/{sysid}/params",
+                                      {"name": name, "value": value, "list_revision": body["list"]["revision"]})
+            if status == 200:
+                assert _f32(answer["value"]) == _f32(value), answer
+                return
+        assert time.monotonic() < deadline, f"{name} = {value} not written for {PUSH_S:.0f} s: {status} {body}"
+        time.sleep(RETRY_S)
+
+
 def _f32(value: float) -> bytes:
     return struct.pack("<f", value)
 
@@ -150,6 +178,15 @@ def test_safety_push_matches_observer(name, sitl, observer, gcs_exe, tmp_path): 
     gcs = Gcs(gcs_exe, tmp_path)
     try:
         _connect(gcs, stack)
+        if ardupilot:
+            # A26 (Q27): the stack's BATT_FS_CRT_ACT 0 replaces the low action with nothing once
+            # critical voltage fires first, so a battery reserve is refused until G5-16 sets 1.
+            refused = _refused(gcs, sysid, profile, CHOICES[0])
+            assert refused["code"] == "safety_param_unsupported", refused
+            assert refused["params"]["param"] == "BATT_FS_CRT_ACT", refused
+            assert refused["params"]["value"] == 0, refused
+            _write_param(gcs, sysid, "BATT_FS_CRT_ACT", 1)
+            assert obs.param(sysid, "BATT_FS_CRT_ACT") == 1
         for action in CHOICES:
             before = int(obs.param(sysid, "FS_OPTIONS" if ardupilot else "COM_DLL_EXCEPT"))
             applied = _push(gcs, sysid, profile, action)

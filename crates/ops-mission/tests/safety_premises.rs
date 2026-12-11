@@ -214,7 +214,9 @@ fn default_of(release: &str, name: &str) -> (ParamValue, ParamType) {
         "FS_THR_VALUE" => (int(975), I16),
         "RCMAP_THROTTLE" => (int(i64::from(THROTTLE)), I8),
         "RC_FS_TIMEOUT" => (real(1.0), REAL),
-        "BATT_FS_CRT_ACT" | "BATT_FS_VOLTSRC" => (int(0), I8),
+        // A23: 2 (RTL), since Q27 refuses 0 with a battery reserve.
+        "BATT_FS_CRT_ACT" => (int(2), I8),
+        "BATT_FS_VOLTSRC" => (int(0), I8),
         "BATT_CRT_VOLT" => (real(0.0), REAL),
         "BATT_LOW_TIMER" => (int(10), I32),
         "BATT_LOW_VOLT" => (real(10.5), REAL),
@@ -226,6 +228,15 @@ fn default_of(release: &str, name: &str) -> (ParamValue, ParamType) {
         "COM_RC_LOSS_T" => (real(2.0), REAL),
         "COM_FAIL_ACT_T" => (real(5.0), REAL),
         "BAT2_SOURCE" | "BAT3_SOURCE" => (int(-1), I32),
+        // A23: the revision 6 rows (Q23 to Q28).
+        "AFS_ENABLE" | "TMODE_ENABLE" | "CHUTE_ENABLED" => (int(0), I8),
+        "CHUTE_CRT_SINK" => (real(0.0), REAL),
+        "BATTA_MONITOR" | "BATTB_MONITOR" | "BATTC_MONITOR" | "BATTD_MONITOR" | "BATTE_MONITOR"
+        | "BATTF_MONITOR" | "BATTG_MONITOR" => (int(0), I8),
+        "CBRK_SUPPLY_CHK" | "COM_GNSSLOSS_ACT" | "COM_WIND_MAX_ACT" | "COM_ARM_ODID" => {
+            (int(0), I32)
+        }
+        "COM_POS_LOW_ACT" => (int(3), I32),
         other => panic!("no default for {other} in {release}"),
     }
 }
@@ -710,7 +721,8 @@ async fn premise_outside_allowlist_refused() {
     rig.lock().put("OA_TYPE", int(1));
     refused(&rig, &ap, "OA_TYPE", 1.0).await;
 
-    for action in [5, 8] {
+    // A24 (Q27, decision 19): no action, BRAKE and Terminate are refused.
+    for action in [0, 5, 7, 8] {
         let rig = Rig::new(listing("copter-4.6")).await;
         rig.lock().put("BATT_FS_CRT_ACT", int(action));
         refused(&rig, &ap, "BATT_FS_CRT_ACT", action as f64).await;
@@ -1001,6 +1013,10 @@ impl SafetyReader for Window {
                 count: 1,
             })
         })
+    }
+
+    fn battery_remaining_reported(&self, _sysid: Sysid) -> bool {
+        true
     }
 }
 
@@ -1806,8 +1822,8 @@ async fn rtl_hover_refused_when_battery_never_lands() {
     let rtl_reserve = with_battery(25, ReserveAction::Rtl);
 
     // M3: a Critical action that does not land, no Critical mAh threshold, or no Critical action
-    // listed.
-    for action in [0, 2, 3, 4, 6, 7] {
+    // listed. A25: 0 and 7 are Q27's refusal first; 6 falls back to RTL (decision 19).
+    for action in [2, 3, 4, 6] {
         let rig = Rig::ardupilot().await;
         rig.lock().put("RTL_ALT_FINAL", int(200));
         rig.lock().set("BATT_FS_CRT_ACT", int(action), I8);
@@ -2018,4 +2034,259 @@ async fn verify_refuses_other_build() {
         rig.verify(Reuse::Fresh).await,
         Err(UnverifiedCause::Unreadable { name: None })
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Revision 6 and 7: the premises the classification sweep raised (Q23 to Q28), the critical
+// battery action (Q27, decision 19) and the battery report the reserve relies on (Q32, Q33).
+
+/// Prepare and the preview both refuse `param` at `value` with the shared code, and nothing is
+/// written.
+async fn refuses_premise(rig: &Rig, profile: &SafetyProfile, param: &str, value: f64) {
+    let error = rig
+        .prepare(profile, rtl(10))
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("{param} {value} refuses"));
+    assert_eq!(code(&error), "safety_param_unsupported", "{param} {value}");
+    assert_eq!(error.status().as_u16(), 409);
+    assert_eq!(params(&error)["param"], json!(param));
+    assert_eq!(as_f64(&params(&error)["value"]), value, "{param}");
+    assert!(rig.sent().is_empty(), "{param} {value}: nothing written");
+    let error = preview(rig, profile, None, &[])
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("the preview refuses {param} {value} too"));
+    assert_eq!(code(&error), "safety_param_unsupported", "{param} {value}");
+}
+
+async fn passes(release: &str, profile: &SafetyProfile, set: &[(&str, ParamValue)], why: &str) {
+    let rig = Rig::new(listing(release)).await;
+    for (name, value) in set {
+        rig.lock().put(name, *value);
+    }
+    rig.push(profile, rtl(10))
+        .await
+        .unwrap_or_else(|error| panic!("{release}: {why}: {error:?}"));
+}
+
+/// Q23, Q24, Q25, Q26, Q28 (V3-B1, V3-B3).
+#[tokio::test]
+async fn swept_premises_refuse_their_values() {
+    let copters = ["copter-4.5", "copter-4.6", "copter-4.7"];
+
+    // Q23: a battery above the ninth that is on, with a reserve only.
+    for letter in 'A'..='G' {
+        let monitor = format!("BATT{letter}_MONITOR");
+        let rig = Rig::new(listing("copter-4.6")).await;
+        rig.lock().put(&monitor, int(4));
+        refuses_premise(&rig, &reserve("copter-4.6"), &monitor, 4.0).await;
+        passes(
+            "copter-4.6",
+            &with_rtl_alt(40.0),
+            &[(monitor.as_str(), int(4))],
+            "no reserve, no battery judgment",
+        )
+        .await;
+    }
+
+    // Q24 (V3-B3): Advanced Failsafe and toy mode, on every copter release, reserve or not.
+    for release in copters {
+        for (switch, profile) in [
+            ("AFS_ENABLE", reserve(release)),
+            ("AFS_ENABLE", with_rtl_alt(40.0)),
+            ("TMODE_ENABLE", reserve(release)),
+            ("TMODE_ENABLE", with_rtl_alt(40.0)),
+        ] {
+            let rig = Rig::new(listing(release)).await;
+            rig.lock().put(switch, int(1));
+            refuses_premise(&rig, &profile, switch, 1.0).await;
+        }
+    }
+
+    // Q25 (V3-B1): the supply breaker's key, with or without a reserve. Another value passes.
+    for profile in [reserve("px4-1.18"), with_rtl_alt(40.0)] {
+        let rig = Rig::new(listing("px4-1.18")).await;
+        rig.lock().put("CBRK_SUPPLY_CHK", int(894_281));
+        refuses_premise(&rig, &profile, "CBRK_SUPPLY_CHK", 894_281.0).await;
+    }
+    passes(
+        "px4-1.18",
+        &reserve("px4-1.18"),
+        &[("CBRK_SUPPLY_CHK", int(894_280))],
+        "only the key refuses",
+    )
+    .await;
+
+    // Q26: each Terminate action refuses; a Terminate-free action passes.
+    for (action, terminate, allowed) in [
+        ("COM_GNSSLOSS_ACT", 3i32, 2i32),
+        ("COM_POS_LOW_ACT", 4, 5),
+        ("COM_WIND_MAX_ACT", 4, 5),
+        ("COM_ARM_ODID", 5, 4),
+    ] {
+        let rig = Rig::new(listing("px4-1.18")).await;
+        rig.lock().put(action, int(i64::from(terminate)));
+        refuses_premise(&rig, &with_rtl_alt(40.0), action, f64::from(terminate)).await;
+        passes(
+            "px4-1.18",
+            &with_rtl_alt(40.0),
+            &[(action, int(i64::from(allowed)))],
+            action,
+        )
+        .await;
+    }
+
+    // Q28: an enabled parachute passes at sink rate 0 and below (decision 21, review 7 D3), and
+    // refuses above it.
+    for release in copters {
+        for sink in [0.0, -1.0] {
+            passes(
+                release,
+                &reserve(release),
+                &[("CHUTE_ENABLED", int(1)), ("CHUTE_CRT_SINK", real(sink))],
+                "a sink check that is off",
+            )
+            .await;
+        }
+        for profile in [reserve(release), with_rtl_alt(40.0)] {
+            let rig = Rig::new(listing(release)).await;
+            rig.lock().put("CHUTE_ENABLED", int(1));
+            rig.lock().put("CHUTE_CRT_SINK", real(1.0));
+            refuses_premise(&rig, &profile, "CHUTE_CRT_SINK", 1.0).await;
+        }
+    }
+
+    // Unlisted (a build without the feature, or a parachute switched off): skipped.
+    let mut vehicle = listing("copter-4.6");
+    for name in ["AFS_ENABLE", "TMODE_ENABLE", "CHUTE_CRT_SINK"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(('A'..='G').map(|letter| format!("BATT{letter}_MONITOR")))
+    {
+        vehicle.params.remove(&name);
+    }
+    let rig = Rig::new(vehicle).await;
+    rig.push(&reserve("copter-4.6"), rtl(10))
+        .await
+        .expect("unlisted names are skipped");
+    let mut vehicle = listing("px4-1.18");
+    for name in [
+        "CBRK_SUPPLY_CHK",
+        "COM_GNSSLOSS_ACT",
+        "COM_POS_LOW_ACT",
+        "COM_WIND_MAX_ACT",
+        "COM_ARM_ODID",
+    ] {
+        vehicle.params.remove(name);
+    }
+    let rig = Rig::new(vehicle).await;
+    rig.push(&reserve("px4-1.18"), rtl(10))
+        .await
+        .expect("unlisted names are skipped");
+}
+
+/// Q27 (V3-B4, decision 19): every critical action that ends on the ground or at home passes.
+#[tokio::test]
+async fn critical_battery_action_lands_or_returns() {
+    for release in ["copter-4.5", "copter-4.6", "copter-4.7"] {
+        for action in [1, 2, 3, 4, 6] {
+            passes(
+                release,
+                &reserve(release),
+                &[("BATT_FS_CRT_ACT", int(action))],
+                "a critical action that lands or returns",
+            )
+            .await;
+        }
+        for action in [0, 7] {
+            let rig = Rig::new(listing(release)).await;
+            rig.lock().put("BATT_FS_CRT_ACT", int(action));
+            refuses_premise(&rig, &reserve(release), "BATT_FS_CRT_ACT", action as f64).await;
+        }
+    }
+}
+
+/// The value the push read for the vehicle's battery monitor.
+fn monitor_of(release: &str, rig: &Rig) -> i64 {
+    let name = if is_ardupilot(release) {
+        "BATT_MONITOR"
+    } else {
+        "BAT1_SOURCE"
+    };
+    number(rig.held(name)) as i64
+}
+
+/// Q32 (R7-B1).
+#[tokio::test]
+async fn battery_reserve_needs_reported_remaining() {
+    for release in RELEASES {
+        let rig = Rig::new(listing(release)).await;
+        rig.lock().battery_remaining_reported = false;
+        let monitor = monitor_of(release, &rig);
+        let error = rig
+            .prepare(&reserve(release), rtl(10))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{release}: no remaining percentage refuses"));
+        assert_eq!(code(&error), "battery_monitor_unsuitable", "{release}");
+        assert_eq!(error.status().as_u16(), 409);
+        assert_eq!(params(&error), json!({ "monitor": monitor }), "{release}");
+        let error = preview(&rig, &reserve(release), None, &[])
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{release}: the preview refuses too"));
+        assert_eq!(code(&error), "battery_monitor_unsuitable", "{release}");
+        let error = rig
+            .push(&reserve(release), rtl(10))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{release}: the push refuses"));
+        assert_eq!(code(&error), "battery_monitor_unsuitable", "{release}");
+        assert!(rig.sent().is_empty(), "{release}: nothing written");
+        assert!(rig.record().await.is_none(), "{release}: no record");
+
+        // No reserve, no battery claim.
+        rig.push(&with_rtl_alt(40.0), rtl(10))
+            .await
+            .unwrap_or_else(|error| panic!("{release}: no reserve passes: {error:?}"));
+
+        // The report back: the reserve passes.
+        rig.lock().battery_remaining_reported = true;
+        rig.push(&reserve(release), rtl(10))
+            .await
+            .unwrap_or_else(|error| panic!("{release}: a reported percentage passes: {error:?}"));
+    }
+}
+
+/// Q33 (R7-B1).
+#[tokio::test]
+async fn start_refuses_when_battery_remaining_unreported() {
+    assert!(
+        UnverifiedCause::BatteryMonitorUnsuitable.kind().permanent(),
+        "asking again cannot pass without the operator"
+    );
+    for release in RELEASES {
+        let rig = Rig::new(listing(release)).await;
+        rig.push(&reserve(release), rtl(10))
+            .await
+            .unwrap_or_else(|error| panic!("{release}: the push lands: {error:?}"));
+        assert_eq!(rig.verify(Reuse::Fresh).await, Ok(()), "{release}");
+        rig.lock().battery_remaining_reported = false;
+        assert_eq!(
+            rig.verify(Reuse::Fresh).await,
+            Err(UnverifiedCause::BatteryMonitorUnsuitable),
+            "{release}"
+        );
+        rig.lock().battery_remaining_reported = true;
+        assert_eq!(rig.verify(Reuse::Fresh).await, Ok(()), "{release}");
+
+        // A record without a reserve does not judge the battery.
+        let rig = Rig::new(listing(release)).await;
+        rig.push(&with_rtl_alt(40.0), rtl(10))
+            .await
+            .unwrap_or_else(|error| panic!("{release}: the push lands: {error:?}"));
+        rig.lock().battery_remaining_reported = false;
+        assert_eq!(rig.verify(Reuse::Fresh).await, Ok(()), "{release}");
+    }
 }

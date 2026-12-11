@@ -74,6 +74,10 @@ pub trait SafetyReader: Send + Sync {
         sysid: Sysid,
         name: ParamName,
     ) -> BoxFuture<'_, Result<ParamReading, ParamError>>;
+
+    /// Whether the vehicle's latest fresh battery report carries a remaining percentage. `false`
+    /// when it carries none or no fresh report came (Q32, Q33).
+    fn battery_remaining_reported(&self, sysid: Sysid) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
