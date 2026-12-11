@@ -855,7 +855,10 @@ fn storage_areas(var: &Path) -> Vec<StorageArea> {
             sqlite(ops_records::cache::CACHE_FILE),
         ),
         (StorageAreaName::Database, sqlite("gcs.db")),
-        (StorageAreaName::Models, vec![var.join("model-artifacts")]),
+        (
+            StorageAreaName::Models,
+            vec![var.join(fleet_models::ARTIFACT_DIR)],
+        ),
         (StorageAreaName::Terrain, vec![var.join("terrain")]),
         (
             StorageAreaName::WorldPackages,

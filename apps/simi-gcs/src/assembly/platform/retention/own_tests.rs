@@ -409,8 +409,9 @@ async fn storage_usage_by_area() {
     std::fs::create_dir_all(var.join("sorties/dx-1/s/g1")).unwrap();
     std::fs::write(var.join("sorties/dx-1/s/g1/a.bin"), [0u8; 100]).unwrap();
     std::fs::write(var.join("sorties/dx-1/s/g1/b.bin"), [0u8; 50]).unwrap();
-    std::fs::create_dir_all(var.join("model-artifacts")).unwrap();
-    std::fs::write(var.join("model-artifacts/m.onnx"), [0u8; 7]).unwrap();
+    let models = var.join(fleet_models::ARTIFACT_DIR);
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("m.onnx"), [0u8; 7]).unwrap();
 
     let usage = retention.inner.status().await.unwrap().storage;
     let names: Vec<StorageAreaName> = usage.areas.iter().map(|area| area.area).collect();
