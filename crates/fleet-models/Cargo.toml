@@ -21,6 +21,7 @@ sha2 = "0.11"
 simi-http = { path = "../simi-http" }
 simi-store = { path = "../simi-store" }
 simi-wire = { path = "../simi-wire" }
+tar = "0.4"
 tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "rt", "sync", "time"] }
 tracing = "0.1"
 utoipa = "6.0.0"

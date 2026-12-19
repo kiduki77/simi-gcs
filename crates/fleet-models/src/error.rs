@@ -78,6 +78,8 @@ pub enum ModelsError {
     },
     ModelStoreBusy,
     ModelStoreMoving,
+    /// Another model file restore holds the one restore slot.
+    ModelRestoreInProgress,
     ModelStoreNotAdoptable {
         unknown_files: Vec<String>,
         unknown_count: usize,
@@ -157,6 +159,7 @@ impl DomainError for ModelsError {
             ModelsError::ModelStoreUnavailable { .. } => "model_store_unavailable",
             ModelsError::ModelStoreBusy => "model_store_busy",
             ModelsError::ModelStoreMoving => "model_store_moving",
+            ModelsError::ModelRestoreInProgress => "model_restore_in_progress",
             ModelsError::ModelStoreNotAdoptable { .. } => "model_store_not_adoptable",
             ModelsError::InvalidModelStorePath { .. } => "invalid_model_store_path",
             ModelsError::InsufficientStorage { .. } => "insufficient_storage",
@@ -204,6 +207,7 @@ impl DomainError for ModelsError {
             | ModelsError::ValidationRecordsTooLarge
             | ModelsError::ModelStoreBusy
             | ModelsError::ModelStoreMoving
+            | ModelsError::ModelRestoreInProgress
             | ModelsError::ModelStoreNotAdoptable { .. }
             | ModelsError::RecordSignerExists { .. }
             | ModelsError::TooManyRecordSigners => StatusCode::CONFLICT,
