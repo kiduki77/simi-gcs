@@ -6,6 +6,7 @@
 //! Reads run on a pool of read-only connections and see only committed data.
 
 mod error;
+pub mod lineage;
 mod lock;
 mod migrate;
 mod readers;

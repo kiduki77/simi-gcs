@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -565,7 +565,11 @@ pub struct Gcs {
 pub async fn open_store(dir: &Path) -> Store {
     let store = Store::open(&dir.join("gcs.db")).unwrap();
     store
-        .migrate(&[simi_http::MIGRATIONS, ops_records::MIGRATIONS])
+        .migrate(&[
+            simi_http::MIGRATIONS,
+            ops_records::MIGRATIONS,
+            simi_store::lineage::MIGRATIONS,
+        ])
         .await
         .unwrap();
     store
@@ -681,7 +685,11 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .nest(PREFIX, ops_records::deletion_routes(deletions.clone()))
     .nest(PREFIX, ops_records::archive_check_routes(checks.clone()))
     .nest(PREFIX, ops_records::cache_routes(filler.handle()))
-    .nest(PREFIX, ops_records::archive_routes(archives.clone()));
+    .nest(PREFIX, ops_records::archive_routes(archives.clone()))
+    .nest(
+        PREFIX,
+        ops_records::lineage_routes(store.clone(), context.clone()),
+    );
     let route_specs = api
         .routes()
         .map(|info| (info.method.to_string(), info.path.clone(), info.assistant))
@@ -1342,7 +1350,12 @@ impl ArchiveSigner for TestSigner {
 /// The cameras and flown plan this GCS's fleet knows, as a test sets them.
 pub struct TestContext {
     pub cameras: Mutex<Option<Vec<ArchivedCamera>>>,
+    /// The flown plan of any window `plans` does not name.
     pub plan: Mutex<FlownPlanAnswer>,
+    /// The flown plan of one `(sysid, armed_at_ms, disarmed_at_ms)` window.
+    pub plans: Mutex<HashMap<(u8, i64, i64), FlownPlanAnswer>>,
+    /// Every window `flown_plan` was asked about, in order.
+    pub asked: Mutex<Vec<(u8, i64, i64)>>,
 }
 
 impl Default for TestContext {
@@ -1356,6 +1369,8 @@ impl Default for TestContext {
                 spec: json!({"kind": "camera"}),
             }])),
             plan: Mutex::new(FlownPlanAnswer::Unavailable),
+            plans: Mutex::new(HashMap::new()),
+            asked: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1366,8 +1381,18 @@ impl ContextPort for TestContext {
         Box::pin(async move { cameras })
     }
 
-    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
-        let plan = self.plan.lock().unwrap().clone();
+    fn flown_plan(
+        &self,
+        sysid: Sysid,
+        armed: i64,
+        disarmed: i64,
+    ) -> BoxFuture<'_, FlownPlanAnswer> {
+        let window = (sysid.get(), armed, disarmed);
+        self.asked.lock().unwrap().push(window);
+        let plan = match self.plans.lock().unwrap().get(&window) {
+            Some(plan) => plan.clone(),
+            None => self.plan.lock().unwrap().clone(),
+        };
         Box::pin(async move { plan })
     }
 }

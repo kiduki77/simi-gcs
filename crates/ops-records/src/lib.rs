@@ -12,6 +12,7 @@ pub mod check;
 pub mod delete;
 mod events;
 pub mod index;
+mod lineage;
 pub mod listing;
 mod message_log;
 pub mod query;
@@ -226,6 +227,24 @@ pub fn cache_routes(filler: cache::FillerHandle) -> Routes {
             },
         )
         .with_state(filler)
+}
+
+/// `GET /lineage/{kind}/{id}`, to nest under `/api/ops/v1`. `store` must have
+/// `simi_store::lineage::MIGRATIONS` applied; `context` answers an own sortie's flown plan.
+pub fn lineage_routes(
+    store: Store,
+    context: std::sync::Arc<dyn archive_io::ContextPort>,
+) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(lineage::get_lineage),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(lineage::Lineage { store, context })
 }
 
 /// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
