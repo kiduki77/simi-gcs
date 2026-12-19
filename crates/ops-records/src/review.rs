@@ -21,7 +21,7 @@ use crate::index::{self, DeviceId, EndReason, IndexedSortie, SortieId, SortieKey
 use crate::inefficiency::{
     self, PlanRoute, PlanStep, RouteCheck, SegmentKind, StepKind, TrackPoint,
 };
-use crate::lineage::{self, Unreadable};
+use crate::lineage::{self, HeldPlan, Unreadable};
 use crate::series::{
     self, ChannelName, ChannelSeries, ChannelState, ItemReached, PositionSample, StatusSample,
     VehicleEvent, VehicleFacts, VelocitySample,
@@ -251,7 +251,7 @@ pub struct PlanRevision {
     pub revision: u32,
 }
 
-/// One `MISSION_ITEM_INT` as uploaded.
+/// One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PlanItem {
     pub seq: u16,
@@ -259,15 +259,15 @@ pub struct PlanItem {
     pub command: u16,
     pub current: u8,
     pub autocontinue: u8,
-    pub param1: f64,
-    pub param2: f64,
-    pub param3: f64,
-    pub param4: f64,
+    pub param1: Option<f64>,
+    pub param2: Option<f64>,
+    pub param3: Option<f64>,
+    pub param4: Option<f64>,
     /// Latitude times 1e7 in a global frame.
     pub x: i32,
     /// Longitude times 1e7 in a global frame.
     pub y: i32,
-    pub z: f64,
+    pub z: Option<f64>,
     pub mission_type: u8,
 }
 
@@ -302,6 +302,9 @@ pub enum FlownPlanCard {
         source: Option<PlanRevision>,
         /// Whether `source` is a revision this GCS's library holds, so the card can open it.
         in_library: bool,
+        /// The upload record it was sent in (`GET /vehicles/{sysid}/mission/uploads`). `null` for
+        /// an imported sortie.
+        upload_id: Option<i64>,
         items: Vec<PlanItem>,
         progress: PlanProgress,
     },
@@ -316,7 +319,7 @@ async fn plan_of(
     review: &Review,
     sortie: &IndexedSortie,
     facts: Option<&VehicleFacts>,
-) -> Result<(FlownPlanAnswer, bool), RecordsError> {
+) -> Result<HeldPlan, RecordsError> {
     let key = sortie.row.key.clone();
     let plan = review
         .index
@@ -326,7 +329,11 @@ async fn plan_of(
         .map_err(|_| RecordsError::RecordsUnavailable)?
         .ok_or(RecordsError::SortieNotHeld)?;
     if facts.is_some_and(|facts| facts.flew_mission == Some(false)) {
-        return Ok((FlownPlanAnswer::NoPlan, false));
+        return Ok(HeldPlan {
+            plan: FlownPlanAnswer::NoPlan,
+            in_library: false,
+            upload_id: None,
+        });
     }
     Ok(lineage::flown_plan(review.context.as_ref(), plan).await)
 }
@@ -376,7 +383,12 @@ pub(crate) async fn flown_plan(
 ) -> Result<Json<FlownPlanCard>, RecordsError> {
     let sortie = held(&review.index, key_of(&device_id, &sortie_id)?).await?;
     let facts = derived(&review.cache, &sortie, series::facts).await?;
-    let (answer, in_library) = plan_of(&review, &sortie, facts.as_ref()).await?;
+    let HeldPlan {
+        plan: answer,
+        in_library,
+        upload_id,
+    } = plan_of(&review, &sortie, facts.as_ref()).await?;
+    let number = |value: f64| (!value.is_nan()).then_some(value);
     Ok(Json(match answer {
         FlownPlanAnswer::Flown(plan) => FlownPlanCard::Flown {
             firmware: match plan.firmware {
@@ -389,6 +401,7 @@ pub(crate) async fn flown_plan(
                 revision: source.revision,
             }),
             in_library: in_library && plan.source.is_some(),
+            upload_id,
             progress: match &facts {
                 Some(facts) => progress(&plan, facts, sortie.row.end),
                 None => PlanProgress::NotReady,
@@ -402,13 +415,13 @@ pub(crate) async fn flown_plan(
                     command: item.command,
                     current: item.current,
                     autocontinue: item.autocontinue,
-                    param1: item.param1,
-                    param2: item.param2,
-                    param3: item.param3,
-                    param4: item.param4,
+                    param1: number(item.param1),
+                    param2: number(item.param2),
+                    param3: number(item.param3),
+                    param4: number(item.param4),
                     x: item.x,
                     y: item.y,
-                    z: item.z,
+                    z: number(item.z),
                     mission_type: item.mission_type,
                 })
                 .collect(),
@@ -721,7 +734,7 @@ pub(crate) async fn sortie_inefficiency(
     let Some((facts, points)) = track(&review.cache, &sortie, INEFFICIENCY_POINTS).await? else {
         return Ok(Json(InefficiencyAnswer::NotReady));
     };
-    let (answer, _) = plan_of(&review, &sortie, Some(&facts)).await?;
+    let answer = plan_of(&review, &sortie, Some(&facts)).await?.plan;
     let steps;
     let route = match &answer {
         FlownPlanAnswer::Flown(plan) => {

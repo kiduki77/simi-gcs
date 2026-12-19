@@ -2075,6 +2075,7 @@ pub(crate) mod tests {
                 ),
                 sortie_cache: &filler.handle(),
                 sortie_archives: &crate::assembly::records::sortie_archives(
+                    &store,
                     &retrievals,
                     dir.path(),
                     &registry,

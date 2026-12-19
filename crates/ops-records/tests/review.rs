@@ -331,6 +331,10 @@ async fn the_plan_card_names_its_library_revision_and_progress() {
         json!({"mission_key": "north-line", "revision": 3})
     );
     assert_eq!(card["in_library"], true);
+    assert!(
+        card["upload_id"].is_null(),
+        "a port without upload records names none: {card}"
+    );
     assert_eq!(card["items"].as_array().unwrap().len(), 4);
     assert_eq!(
         card["progress"],

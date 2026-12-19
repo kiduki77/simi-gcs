@@ -22,7 +22,9 @@ use simi_store::{Store, StoreError};
 use utoipa::ToSchema;
 
 use crate::RecordsError;
-use crate::archive_io::{ContextPort, FlownPlanAnswer, own_flown_plan};
+use crate::archive_io::{
+    ContextPort, FlownPlanAnswer, FlownUpload, own_flown_plan, own_flown_upload,
+};
 use crate::index::{self, DeviceId, SortieId, SortieIndexRow, SortieKey};
 
 /// Hops from the asked node. A reinspection round adds two, so eight rounds fit.
@@ -421,12 +423,31 @@ enum Derived {
     Unresolved(UnresolvedReason),
 }
 
-/// The plan a held sortie flew, and whether its library revision is one this GCS holds: true for
-/// its own sorties and for archives it signed.
-pub(crate) async fn flown_plan(context: &dyn ContextPort, plan: PlanOf) -> (FlownPlanAnswer, bool) {
+/// The plan a held sortie flew, as its card shows it.
+pub(crate) struct HeldPlan {
+    pub(crate) plan: FlownPlanAnswer,
+    /// Whether its library revision is one this GCS holds: true for its own sorties and for
+    /// archives it signed.
+    pub(crate) in_library: bool,
+    /// The upload record it was sent in. Only an own sortie has one here.
+    pub(crate) upload_id: Option<i64>,
+}
+
+pub(crate) async fn flown_plan(context: &dyn ContextPort, plan: PlanOf) -> HeldPlan {
     match plan {
-        PlanOf::Own(row) => (own_flown_plan(context, &row).await, true),
-        PlanOf::Archived { own_signer, plan } => (plan, own_signer),
+        PlanOf::Own(row) => {
+            let FlownUpload { plan, upload_id } = own_flown_upload(context, &row).await;
+            HeldPlan {
+                plan,
+                in_library: true,
+                upload_id,
+            }
+        }
+        PlanOf::Archived { own_signer, plan } => HeldPlan {
+            plan,
+            in_library: own_signer,
+            upload_id: None,
+        },
     }
 }
 

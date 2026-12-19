@@ -3215,6 +3215,12 @@ export interface components {
             state: "flown";
             /**
              * Format: int64
+             * @description The upload record it was sent in (`GET /vehicles/{sysid}/mission/uploads`). `null` for
+             *     an imported sortie.
+             */
+            upload_id?: number | null;
+            /**
+             * Format: int64
              * @description UTC milliseconds.
              */
             uploaded_at_ms: number;
@@ -4576,7 +4582,7 @@ export interface components {
          * @enum {string}
          */
         PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit";
-        /** @description One `MISSION_ITEM_INT` as uploaded. */
+        /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
         PlanItem: {
             /** Format: int32 */
             autocontinue: number;
@@ -4589,13 +4595,13 @@ export interface components {
             /** Format: int32 */
             mission_type: number;
             /** Format: double */
-            param1: number;
+            param1?: number | null;
             /** Format: double */
-            param2: number;
+            param2?: number | null;
             /** Format: double */
-            param3: number;
+            param3?: number | null;
             /** Format: double */
-            param4: number;
+            param4?: number | null;
             /** Format: int32 */
             seq: number;
             /**
@@ -4609,7 +4615,7 @@ export interface components {
              */
             y: number;
             /** Format: double */
-            z: number;
+            z?: number | null;
         };
         PlanLane: {
             id: string;

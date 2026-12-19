@@ -4644,6 +4644,14 @@
                 ],
                 "type": "string"
               },
+              "upload_id": {
+                "description": "The upload record it was sent in (`GET /vehicles/{sysid}/mission/uploads`). `null` for\nan imported sortie.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "uploaded_at_ms": {
                 "description": "UTC milliseconds.",
                 "format": "int64",
@@ -9124,7 +9132,7 @@
         "type": "string"
       },
       "PlanItem": {
-        "description": "One `MISSION_ITEM_INT` as uploaded.",
+        "description": "One `MISSION_ITEM_INT` as uploaded. A float that is not a number (\"leave as is\") is `null`.",
         "properties": {
           "autocontinue": {
             "format": "int32",
@@ -9153,19 +9161,31 @@
           },
           "param1": {
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "param2": {
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "param3": {
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "param4": {
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "seq": {
             "format": "int32",
@@ -9184,7 +9204,10 @@
           },
           "z": {
             "format": "double",
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           }
         },
         "required": [
@@ -9193,13 +9216,8 @@
           "command",
           "current",
           "autocontinue",
-          "param1",
-          "param2",
-          "param3",
-          "param4",
           "x",
           "y",
-          "z",
           "mission_type"
         ],
         "type": "object"

@@ -18,9 +18,11 @@ use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Payloads;
 use fleet_registry::Registry;
 use ops_api::Sysid;
+use ops_mission::safety::FirmwareName;
+use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm};
 use ops_records::archive_io::{
-    ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, FlownPlanAnswer, STAGING_DIR,
-    SortieArchives, TransferLimits,
+    ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, Firmware, FlownPlan, FlownPlanAnswer,
+    FlownUpload, MissionItem, PlanSource, STAGING_DIR, SortieArchives, TransferLimits,
 };
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
 use ops_records::cache::{
@@ -157,7 +159,9 @@ pub fn archive_checks(retrievals: &Retrievals, registry: &Registry, ops: &Ops) -
 
 /// Sortie export and import, staged under `var/sortie-imports/` and committed through the
 /// retrievals' slots, signed with the GCS key. Opening empties what an import that died left.
+/// The flown plan of a sortie is read from the mission uploads in `store`.
 pub async fn sortie_archives(
+    store: &Store,
     retrievals: &Retrievals,
     var: &Path,
     registry: &Registry,
@@ -168,9 +172,10 @@ pub async fn sortie_archives(
     SortieArchives::open(ArchiveParts {
         retrievals: retrievals.clone(),
         signer: Arc::new(GcsSigner(identity)),
-        context: Arc::new(MountedCameras {
+        context: Arc::new(GcsContext {
             payloads: Payloads::new(registry.clone(), Arc::new(catalog.clone())),
             catalog: catalog.clone(),
+            uploads: store.clone(),
         }),
         staging: var.join(STAGING_DIR),
         software_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -198,14 +203,15 @@ impl ArchiveSigner for GcsSigner {
     }
 }
 
-/// The cameras mounted on a vehicle now, each with its catalog revision. No mission upload is
-/// recorded yet (G4-09), so the flown plan is unavailable.
-struct MountedCameras {
+/// What this GCS knows of its own vehicles' sorties: the cameras mounted on a vehicle now, each
+/// with its catalog revision, and the mission it was last sent before it armed.
+struct GcsContext {
     payloads: Payloads,
     catalog: Catalog,
+    uploads: Store,
 }
 
-impl ContextPort for MountedCameras {
+impl ContextPort for GcsContext {
     fn cameras(&self, sysid: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
         Box::pin(async move {
             let mounts = self.payloads.vehicle_mounts(sysid, None).await.ok()?.mounts;
@@ -230,10 +236,94 @@ impl ContextPort for MountedCameras {
         })
     }
 
-    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
-        Box::pin(async { FlownPlanAnswer::Unavailable })
+    fn flown_plan(
+        &self,
+        sysid: Sysid,
+        armed_at_ms: i64,
+        disarmed_at_ms: i64,
+    ) -> BoxFuture<'_, FlownPlanAnswer> {
+        Box::pin(async move {
+            self.flown_upload(sysid, armed_at_ms, disarmed_at_ms)
+                .await
+                .plan
+        })
+    }
+
+    fn flown_upload(&self, sysid: Sysid, armed_at_ms: i64, _: i64) -> BoxFuture<'_, FlownUpload> {
+        Box::pin(async move {
+            let unavailable = FlownUpload {
+                plan: FlownPlanAnswer::Unavailable,
+                upload_id: None,
+            };
+            match mission_at_arm(&self.uploads, sysid, armed_at_ms).await {
+                Ok(MissionAtArm::Uploaded(held)) => {
+                    let id = held.id;
+                    match flown_plan(held) {
+                        Some(plan) => FlownUpload {
+                            plan: FlownPlanAnswer::Flown(plan),
+                            upload_id: Some(id),
+                        },
+                        None => {
+                            tracing::error!(upload_id = id, "an upload's wire items do not fit");
+                            unavailable
+                        }
+                    }
+                }
+                Ok(MissionAtArm::NoUpload) => FlownUpload {
+                    plan: FlownPlanAnswer::NoPlan,
+                    upload_id: None,
+                },
+                Ok(MissionAtArm::Unknown) => unavailable,
+                Err(error) => {
+                    tracing::error!(%error, "the mission uploads are unreadable");
+                    unavailable
+                }
+            }
+        })
     }
 }
+
+/// The upload as the plan a sortie flew: what the vehicle was sent, and the library revision it
+/// came from. `None` when an item's numbers do not fit `MISSION_ITEM_INT`.
+fn flown_plan(held: HeldUpload) -> Option<FlownPlan> {
+    let number = |value: Option<f64>| value.unwrap_or(f64::NAN);
+    let items = held
+        .wire
+        .into_iter()
+        .map(|item| {
+            Some(MissionItem {
+                seq: u16::try_from(item.seq).ok()?,
+                frame: u8::try_from(item.frame).ok()?,
+                command: u16::try_from(item.command).ok()?,
+                current: item.current,
+                autocontinue: item.autocontinue,
+                param1: number(item.param1),
+                param2: number(item.param2),
+                param3: number(item.param3),
+                param4: number(item.param4),
+                x: item.x,
+                y: item.y,
+                z: number(item.z),
+                mission_type: MAV_MISSION_TYPE_MISSION,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(FlownPlan {
+        firmware: match held.firmware {
+            FirmwareName::ArduPilot => Firmware::Ardupilot,
+            FirmwareName::Px4 => Firmware::Px4,
+        },
+        uploaded_at_ms: held.finished_at_ms,
+        source: Some(PlanSource {
+            library_key: held.library_key,
+            revision: held.revision,
+        }),
+        items,
+    })
+}
+
+/// An upload sends the mission list only; fences and rally points are not in `wire`.
+const MAV_MISSION_TYPE_MISSION: u8 = 0;
 
 /// The registered sysids, read at each check.
 fn registered(registry: &Registry) -> Registered {
@@ -1340,5 +1430,160 @@ mod tests {
             track["track"]["points"],
             json!([[37.1, 127.1], [37.2, 127.2]])
         );
+    }
+
+    /// Ground the flown plan never reads.
+    struct NoGround;
+
+    impl ops_records::clearance::SortieTerrain for NoGround {
+        fn sources_key(&self) -> BoxFuture<'_, String> {
+            Box::pin(std::future::pending())
+        }
+
+        fn surface(
+            &self,
+            _: Vec<(f64, f64)>,
+        ) -> BoxFuture<
+            '_,
+            Result<Vec<ops_records::clearance::Ground>, ops_records::clearance::TerrainTooLarge>,
+        > {
+            Box::pin(std::future::pending())
+        }
+
+        fn standing(
+            &self,
+            _: (f64, f64),
+        ) -> BoxFuture<
+            '_,
+            Result<ops_records::clearance::Ground, ops_records::clearance::TerrainTooLarge>,
+        > {
+            Box::pin(std::future::pending())
+        }
+
+        fn grid(
+            &self,
+            _: ops_records::clearance::TrackBox,
+            _: u32,
+        ) -> BoxFuture<
+            '_,
+            Result<ops_records::clearance::GroundGrid, ops_records::clearance::TerrainTooLarge>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sortie_flew_the_mission_uploaded_before_it_armed() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[
+                simi_http::MIGRATIONS,
+                catalog::MIGRATIONS,
+                fleet_registry::MIGRATIONS,
+                ops_mission::MIGRATIONS,
+                ops_records::MIGRATIONS,
+            ])
+            .await
+            .unwrap();
+        let armed_at_ms = 1_765_188_900_000;
+        let wire = json!([
+            {"seq": 0, "frame": 0, "command": 16, "current": 0, "autocontinue": 1,
+             "param1": 0.0, "param2": 0.0, "param3": 0.0, "param4": 0.0,
+             "x": 375_000_000, "y": 1_274_400_000, "z": 100.0},
+            {"seq": 1, "frame": 3, "command": 16, "current": 0, "autocontinue": 1,
+             "param1": 0.0, "param2": 2.0, "param3": 0.0, "param4": null,
+             "x": 375_010_000, "y": 1_274_400_000, "z": 30.0},
+        ]);
+        let uploads = [
+            (armed_at_ms - 60_000, "uploaded", 4),
+            (armed_at_ms + 60_000, "uploaded", 5),
+        ];
+        store
+            .write(Durability::Normal, move |tx| {
+                for (finished, outcome, revision) in uploads {
+                    tx.execute(
+                        "INSERT INTO mission_uploads (sysid, library_key, revision, actor, \
+                         started_at_ms, finished_at_ms, outcome, record_json, wire_json) \
+                         VALUES (3, 'north-line', ?1, 'operator', ?2, ?3, ?4, ?5, ?6)",
+                        simi_store::rusqlite::params![
+                            revision,
+                            finished - 2_000,
+                            finished,
+                            outcome,
+                            json!({"firmware": "ardupilot"}).to_string(),
+                            wire.to_string(),
+                        ],
+                    )?;
+                }
+                let sortie = index::IndexedSortie {
+                    row: index::SortieIndexRow {
+                        key: index::SortieKey {
+                            device: DeviceId::parse(DEVICE).unwrap(),
+                            sortie: SortieId::parse(SORTIE).unwrap(),
+                        },
+                        generation: NonZeroU64::MIN,
+                        origin: ops_records::RecordOrigin::Real,
+                        sysid: Some(sysid()),
+                        armed_at_ms: Some(armed_at_ms),
+                        disarmed_at_ms: Some(armed_at_ms + 600_000),
+                        end: EndReason::Disarm,
+                        holding: index::Holding::All,
+                        archive: index::ArchiveState::Ok,
+                    },
+                    files: Vec::new(),
+                };
+                index::put(tx, &sortie, 0)
+            })
+            .await
+            .unwrap();
+        let registry = Registry::open(store.clone()).await.unwrap();
+        let catalog = Catalog::new(store.clone());
+        let context = Arc::new(GcsContext {
+            payloads: Payloads::new(registry, Arc::new(catalog.clone())),
+            catalog,
+            uploads: store.clone(),
+        });
+        let (cache, _) = sortie_cache(&dir.path().join(ops_records::cache::CACHE_FILE))
+            .await
+            .unwrap();
+
+        let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+            .nest(
+                "/api/ops/v1",
+                ops_records::review_routes(store, cache, context, Arc::new(NoGround)),
+            )
+            .into_parts();
+        let response = router
+            .oneshot(
+                Request::get(format!("/api/ops/v1/sorties/{DEVICE}/{SORTIE}/flown-plan"))
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let card: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(card["state"], "flown", "{card}");
+        assert_eq!(
+            card["source"],
+            json!({"mission_key": "north-line", "revision": 4}),
+            "the upload before the arm, not the one after"
+        );
+        assert_eq!(card["upload_id"], 1, "{card}");
+        assert_eq!(card["firmware"], "ardupilot");
+        assert_eq!(card["uploaded_at_ms"], armed_at_ms - 60_000);
+        assert_eq!(card["in_library"], true);
+        let items = card["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{card}");
+        assert_eq!(items[1]["param2"], 2.0);
+        assert!(items[1]["param4"].is_null(), "leave as is: {card}");
+        assert_eq!(items[1]["x"], 375_010_000);
     }
 }

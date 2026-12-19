@@ -35,7 +35,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 use utoipa::{IntoParams, ToSchema};
 
-pub use record_api::archive::{ArchivedCamera, FlownPlan};
+pub use record_api::archive::{ArchivedCamera, Firmware, FlownPlan, MissionItem, PlanSource};
 
 use crate::RecordsError;
 use crate::index::{
@@ -77,10 +77,24 @@ pub trait ContextPort: Send + Sync + 'static {
         armed_at_ms: i64,
         disarmed_at_ms: i64,
     ) -> BoxFuture<'_, FlownPlanAnswer>;
+    /// [`ContextPort::flown_plan`] with the upload record it answers from, which the plan card
+    /// names. A port that keeps no upload records names none.
+    fn flown_upload(
+        &self,
+        sysid: Sysid,
+        armed_at_ms: i64,
+        disarmed_at_ms: i64,
+    ) -> BoxFuture<'_, FlownUpload> {
+        Box::pin(async move {
+            FlownUpload {
+                plan: self.flown_plan(sysid, armed_at_ms, disarmed_at_ms).await,
+                upload_id: None,
+            }
+        })
+    }
 }
 
-/// What [`ContextPort::flown_plan`] knows. The upload record arrives with G4-09; until then the
-/// product answers `Unavailable`.
+/// What [`ContextPort::flown_plan`] knows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FlownPlanAnswer {
     Flown(FlownPlan),
@@ -88,17 +102,55 @@ pub enum FlownPlanAnswer {
     Unavailable,
 }
 
+/// The flown plan and the id of the upload record it was sent in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlownUpload {
+    pub plan: FlownPlanAnswer,
+    pub upload_id: Option<i64>,
+}
+
+/// How long one ask of the port may take before its answer is `Unavailable`. A lineage read asks
+/// once per sortie it lists, and an export once per sortie it writes.
+pub const FLOWN_PLAN_WAIT: Duration = Duration::from_secs(5);
+
 /// The plan a sortie of this GCS's own vehicles flew, as the port knows it. A sortie without its
 /// sysid or either end of its armed window cannot be asked about.
 pub(crate) async fn own_flown_plan(
     context: &dyn ContextPort,
     row: &index::SortieIndexRow,
 ) -> FlownPlanAnswer {
-    match (row.sysid, row.armed_at_ms, row.disarmed_at_ms) {
-        (Some(sysid), Some(armed), Some(disarmed)) => {
-            context.flown_plan(sysid, armed, disarmed).await
+    own_flown_upload(context, row).await.plan
+}
+
+/// [`own_flown_plan`] with its upload record.
+pub(crate) async fn own_flown_upload(
+    context: &dyn ContextPort,
+    row: &index::SortieIndexRow,
+) -> FlownUpload {
+    let unavailable = FlownUpload {
+        plan: FlownPlanAnswer::Unavailable,
+        upload_id: None,
+    };
+    let (Some(sysid), Some(armed), Some(disarmed)) =
+        (row.sysid, row.armed_at_ms, row.disarmed_at_ms)
+    else {
+        return unavailable;
+    };
+    match tokio::time::timeout(
+        FLOWN_PLAN_WAIT,
+        context.flown_upload(sysid, armed, disarmed),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            tracing::warn!(
+                sysid = sysid.get(),
+                armed,
+                "the flown plan was not answered in time"
+            );
+            unavailable
         }
-        _ => FlownPlanAnswer::Unavailable,
     }
 }
 
@@ -2098,4 +2150,48 @@ async fn clear(staging: &Path) {
         Ok(())
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{ArchiveState, EndReason, Holding, SortieIndexRow};
+
+    /// A port that never answers the flown plan, as one stuck on a locked database.
+    struct Stuck;
+
+    impl ContextPort for Stuck {
+        fn cameras(&self, _: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+            Box::pin(async { None })
+        }
+
+        fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_does_not_answer_leaves_the_plan_unavailable() {
+        let row = SortieIndexRow {
+            key: SortieKey {
+                device: DeviceId::parse("dx-000000000000000A").unwrap(),
+                sortie: SortieId::parse("1-20261208T100000Z").unwrap(),
+            },
+            generation: NonZeroU64::MIN,
+            origin: crate::RecordOrigin::Real,
+            sysid: Sysid::new(1),
+            armed_at_ms: Some(1),
+            disarmed_at_ms: Some(2),
+            end: EndReason::Disarm,
+            holding: Holding::All,
+            archive: ArchiveState::Ok,
+        };
+        assert_eq!(
+            own_flown_upload(&Stuck, &row).await,
+            FlownUpload {
+                plan: FlownPlanAnswer::Unavailable,
+                upload_id: None,
+            }
+        );
+    }
 }
