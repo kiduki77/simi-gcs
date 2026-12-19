@@ -9,7 +9,7 @@ use std::num::NonZeroU8;
 use std::time::Instant;
 
 use ops_api::{
-    Armed, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
+    AglLimit, Armed, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
     RejectReason, Sysid, VehicleSnapshot, Verb,
 };
 use simi_mavlink::{ModeTable, SettableMode};
@@ -48,12 +48,23 @@ pub enum MoveRefusal {
     NoFreshPosition,
 }
 
-/// A command that passed validation, and the fence clamp it passed with. Only [`validate`] makes
-/// one.
+/// The altitude limit a command is judged by (spec C-9). No default: every caller says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ceiling {
+    Known(AglLimit),
+    /// The settings could not be read.
+    Unreadable,
+    /// Not read, because the command sets no altitude.
+    NotRead,
+}
+
+/// A command that passed validation, the fence clamp and the altitude limit it passed with. Only
+/// [`validate`] makes one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Validated {
     command: Command,
     adjusted: Option<Clamp>,
+    ceiling: Ceiling,
 }
 
 impl Validated {
@@ -64,21 +75,43 @@ impl Validated {
     pub fn adjusted(&self) -> Option<&Clamp> {
         self.adjusted.as_ref()
     }
+
+    pub fn ceiling(&self) -> Ceiling {
+        self.ceiling
+    }
 }
 
 pub fn validate(
     vehicle: &VehicleSnapshot,
     command: &Command,
     fences: &dyn FenceCheck,
+    ceiling: Ceiling,
     now: Instant,
 ) -> Result<Validated, RejectReason> {
     let reading = Reading::of(vehicle, now);
     verdict(&reading, command.verb(), fences)?;
+    below_ceiling(command, ceiling)?;
     let adjusted = parameters(&reading, command, fences)?;
     Ok(Validated {
         command: command.clone(),
         adjusted,
+        ceiling,
     })
+}
+
+/// Spec C-9. An altitude above the limit, or with no limit known, passes only with an approval
+/// number. The limit itself passes.
+fn below_ceiling(command: &Command, ceiling: Ceiling) -> Result<(), RejectReason> {
+    let Some((alt_m, None)) = command.altitude() else {
+        return Ok(());
+    };
+    match ceiling {
+        Ceiling::Known(limit) if alt_m.get() > f64::from(limit.get()) => {
+            Err(RejectReason::AltitudeAboveLimit { limit_m: limit })
+        }
+        Ceiling::Known(_) => Ok(()),
+        Ceiling::Unreadable | Ceiling::NotRead => Err(RejectReason::AltitudeLimitUnknown),
+    }
 }
 
 /// The part of validation that depends on the verb alone. Availability shows exactly this.
