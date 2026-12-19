@@ -11,6 +11,7 @@ pub mod models;
 pub mod ops;
 pub mod platform;
 pub mod records;
+mod rehearsal;
 pub mod roi_preview;
 mod safety;
 pub mod sim_host;

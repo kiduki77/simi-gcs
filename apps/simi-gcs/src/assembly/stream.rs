@@ -46,6 +46,7 @@ use futures_util::stream::{self, BoxStream, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::basemap::BasemapDownload;
+use ops_mission::rehearsal::RehearsalBook;
 use ops_mission::survey::fleet_run::SurveyRun;
 use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
@@ -536,6 +537,19 @@ fn param_fetch_messages(
         Some((stream::iter(batch), (fetches, sent)))
     });
     Box::pin(batches.flatten())
+}
+
+/// Each rehearsal that differs from the one this connection last sent for it, as `ops`
+/// `rehearsal`, and every one this process moved on connect.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "G4-27 scaffold: the connection sends it")
+)]
+pub(crate) fn rehearsal_messages(
+    book: watch::Receiver<RehearsalBook>,
+) -> BoxStream<'static, Message> {
+    drop(book);
+    todo!("G4-27: rehearsal frames")
 }
 
 /// Each vehicle's session that differs from the one this connection last sent for it, at most

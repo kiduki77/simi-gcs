@@ -99,6 +99,10 @@ pub struct UploadRequest {
     /// The safety warnings the operator acknowledged.
     #[serde(default)]
     pub ack_warnings: Vec<AckWarning>,
+    /// The operator acknowledges that the newest rehearsal of this revision, lane and vehicle
+    /// failed. Ignored unless it did.
+    #[serde(default)]
+    pub rehearsal_failed_ack: bool,
 }
 
 /// An approval number, as a command's `altitude_permit` takes it.

@@ -12,6 +12,8 @@
 //! that paired. The listener checks that pin with [`Accounts::bearer_peer`];
 //! this crate stores it.
 
+use std::net::SocketAddr;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
@@ -81,6 +83,17 @@ pub struct NewServiceToken {
     pub name: String,
     pub scope: TokenScope,
     pub peer_fingerprint: String,
+}
+
+/// The Studio a rehearsal goes to: the newest live `sim_attach` pairing whose Studio announced
+/// its rehearsal listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedStudio {
+    pub name: String,
+    /// Hex SHA-256 of the Studio's certificate.
+    pub peer_fingerprint: String,
+    /// The pairing connection's address with the announced port. IPv6 is `[::1]:port`.
+    pub addr: SocketAddr,
 }
 
 /// The bearer value. Exists only between issue and the pairing response.
@@ -252,6 +265,12 @@ impl Accounts {
         Ok(token.filter(|token| {
             token.revoked_at_ms.is_none() && token.expires_at_ms.is_none_or(|at| at > now_ms)
         }))
+    }
+
+    /// The newest live pairing with an address, or `None` when no live pairing has one.
+    pub async fn paired_studio(&self) -> Result<Option<PairedStudio>, AuthError> {
+        let _ = self;
+        todo!("G4-27: the newest live pairing with an address")
     }
 
     /// Admin routes, nested by the assembly under `/api/platform/v1`.

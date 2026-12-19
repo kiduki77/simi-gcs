@@ -10,6 +10,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod rehearsal;
 
 use std::fmt;
 use std::future::Future;
