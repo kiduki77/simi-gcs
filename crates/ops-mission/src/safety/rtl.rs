@@ -11,6 +11,9 @@
 //! `FENCE_ALT_MAX` (appendix R-A7), PX4's cone (L11). ArduPilot never descends to return; PX4 may,
 //! toward a destination far below its start (L11f). A PX4 mission landing's destination is the
 //! lower of where it lands and home (L10a).
+//!
+//! [`returns`] builds the starts, goals and lines; the altitude limit check (`crate::altitude`)
+//! judges the same geometry at the highest altitude the vehicle may fly it.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +22,7 @@ use serde_json::{Value, json};
 use simi_geo::LonLat;
 
 use crate::flight::{Flight, Place, Step};
-use crate::plan::{AltitudeFrame, PlanPoint, StepRef};
+use crate::plan::{AltitudeFrame, PlanAltitude, PlanPoint, StepRef};
 use crate::terrain::{Elevation, MAX_PATH_CELLS, MAX_PATH_SAMPLES, Terrain, TerrainRefusal};
 use crate::terrain_follow::{Followed, HomeSource, item_lonlat};
 use crate::validate::{PlanIssue, PlanIssueCode};
@@ -37,56 +40,52 @@ const EARTH_RADIUS_M: f64 = 6_371_008.8;
 /// The cells counted here are estimates; the terrain's own walk may count a few more.
 const CALL_CELLS: usize = MAX_PATH_CELLS / 20 * 19;
 /// Terrain calls read side by side. Each decodes on a blocking thread.
-const CALLS_AT_ONCE: usize = 4;
+pub(crate) const CALLS_AT_ONCE: usize = 4;
 
 /// Where a return may begin.
-struct Start {
-    at: LonLat,
-    amsl_m: f64,
+pub(crate) struct Start {
+    pub at: LonLat,
+    pub amsl_m: f64,
     /// The step the vehicle flies there. `None` for a rally point on its way home.
-    step: Option<StepRef>,
+    pub step: Option<StepRef>,
 }
 
-/// A place a return goes to.
-struct Goal {
-    at: LonLat,
-    name: String,
-    return_alt_m: f64,
-    /// A PX4 mission landing's destination altitude (L10a), or why the ground it lands on is
-    /// unknown. `None` for every other target.
-    dest_amsl_m: Option<Result<f64, Value>>,
+/// A place a return goes to, one per candidate target, in the candidates' order.
+pub(crate) struct Goal {
+    pub at: LonLat,
+    pub name: String,
+    pub return_alt_m: f64,
+    /// A mission landing's own altitude (L10a). `None` for every other target.
+    pub landing: Option<PlanAltitude>,
 }
 
 /// One straight return, by index: from a start to a goal, its issues naming goal `named`.
-struct Line {
-    start: usize,
-    goal: usize,
-    named: usize,
+pub(crate) struct Line {
+    pub start: usize,
+    pub goal: usize,
+    pub named: usize,
 }
 
-/// `Ok` with warnings, or `Err` with every error.
-pub async fn judge_returns(
+/// Every straight return a flown path allows. The path's own starts come first, in
+/// [`path_starts`] order; a rally point's start on its way home has no step.
+pub(crate) struct Returns {
+    pub starts: Vec<Start>,
+    pub goals: Vec<Goal>,
+    pub lines: Vec<Line>,
+}
+
+/// Each start goes straight to every candidate target, and a rally point goes on home (L3, L14).
+pub(crate) fn returns(
     followed: &Followed,
     effective: &EffectiveSafety,
-    terrain: &Terrain,
-) -> Result<Vec<PlanIssue>, Vec<PlanIssue>> {
+    resolution_m: f64,
+) -> Returns {
     let home = &followed.home;
-    if matches!(home.source, HomeSource::PlannedTakeoff) {
-        return Err(vec![PlanIssue::new(
-            PlanIssueCode::HomeUnknown,
-            None,
-            None,
-            json!({ "reason": "planned_takeoff", "point": home.position }),
-        )]);
-    }
     let home_amsl = home.amsl_m();
-    let resolution_m = terrain.resolution_m();
     let candidates = &effective.targets.candidates;
-    let landings = landing_amsl(candidates, home_amsl, terrain).await;
     let goals: Vec<Goal> = candidates
         .iter()
-        .zip(landings)
-        .map(|(target, landing_amsl)| {
+        .map(|target| {
             let (at, name) = match target.kind {
                 TargetKind::Home => (lonlat(home.position), "home".to_owned()),
                 TargetKind::Rally { index } => (lonlat(target.at), format!("rally[{index}]")),
@@ -98,7 +97,7 @@ pub async fn judge_returns(
                 at,
                 name,
                 return_alt_m: target.return_alt_m,
-                dest_amsl_m: landing_amsl.map(|amsl| amsl.map(|amsl_m| amsl_m.min(home_amsl))),
+                landing: target.landing,
             }
         })
         .collect();
@@ -133,6 +132,42 @@ pub async fn judge_returns(
             });
         }
     }
+    Returns {
+        starts,
+        goals,
+        lines,
+    }
+}
+
+/// `Ok` with warnings, or `Err` with every error.
+pub async fn judge_returns(
+    followed: &Followed,
+    effective: &EffectiveSafety,
+    terrain: &Terrain,
+) -> Result<Vec<PlanIssue>, Vec<PlanIssue>> {
+    let home = &followed.home;
+    if matches!(home.source, HomeSource::PlannedTakeoff) {
+        return Err(vec![PlanIssue::new(
+            PlanIssueCode::HomeUnknown,
+            None,
+            None,
+            json!({ "reason": "planned_takeoff", "point": home.position }),
+        )]);
+    }
+    let home_amsl = home.amsl_m();
+    let resolution_m = terrain.resolution_m();
+    let candidates = &effective.targets.candidates;
+    // A PX4 mission landing's destination, or why the ground it lands on is unknown, by goal.
+    let dests: Vec<Option<Result<f64, Value>>> = landing_amsl(candidates, home_amsl, terrain)
+        .await
+        .into_iter()
+        .map(|landing| landing.map(|amsl| amsl.map(|amsl_m| amsl_m.min(home_amsl))))
+        .collect();
+    let Returns {
+        starts,
+        goals,
+        lines,
+    } = returns(followed, effective, resolution_m);
 
     let ends: Vec<(LonLat, LonLat)> = lines
         .iter()
@@ -163,7 +198,7 @@ pub async fn judge_returns(
     for ((line, (from, to)), ceiling) in lines.iter().zip(ends).zip(ceilings) {
         let start = &starts[line.start];
         let goal = &goals[line.goal];
-        let (ceiling, dest_amsl_m) = match goal.dest_amsl_m.clone().transpose() {
+        let (ceiling, dest_amsl_m) = match dests[line.goal].clone().transpose() {
             Ok(dest_amsl_m) => (ceiling, dest_amsl_m),
             Err(reason) => (Err(reason), None),
         };
@@ -276,9 +311,7 @@ fn path_starts(followed: &Followed, resolution_m: f64) -> Vec<Start> {
                 (lonlat(followed.home.position), a_amsl, rtl.unwrap_or(from))
             }
         };
-        // A cell is narrower east-west than `resolution_m`, by the cosine of its latitude.
-        let spacing_m = resolution_m * a.lat.abs().max(b.lat.abs()).to_radians().cos();
-        let count = (ground_m(a, b) / spacing_m).ceil() as usize;
+        let count = (ground_m(a, b) / spacing_m(a, b, resolution_m)).ceil() as usize;
         for k in 1..count {
             let t = k as f64 / count as f64;
             let at = LonLat {
@@ -500,11 +533,17 @@ impl Call {
     }
 }
 
-fn refusal_reason(refusal: TerrainRefusal) -> Value {
+pub(crate) fn refusal_reason(refusal: TerrainRefusal) -> Value {
     match refusal {
         TerrainRefusal::TooManyTiles { .. } => json!("area_too_large"),
         TerrainRefusal::PathTooLong { .. } => json!("path_too_long"),
     }
+}
+
+/// The widest gap between samples on the line from `a` to `b` that no cell fits between. A cell is
+/// narrower east-west than `resolution_m`, by the cosine of its latitude.
+pub(crate) fn spacing_m(a: LonLat, b: LonLat, resolution_m: f64) -> f64 {
+    resolution_m * a.lat.abs().max(b.lat.abs()).to_radians().cos()
 }
 
 /// About how many terrain cells the straight line from `a` to `b` crosses. A cell spans as many
@@ -515,7 +554,7 @@ fn cells_between(a: LonLat, b: LonLat, resolution_m: f64) -> usize {
 }
 
 /// Ground distance over a short line, on a sphere, flat at the line's mean latitude.
-fn ground_m(a: LonLat, b: LonLat) -> f64 {
+pub(crate) fn ground_m(a: LonLat, b: LonLat) -> f64 {
     let mean_lat = ((a.lat + b.lat) / 2.0).to_radians();
     let north = (b.lat - a.lat).to_radians();
     let east = (b.lon - a.lon).to_radians() * mean_lat.cos();
@@ -529,7 +568,7 @@ fn lonlat(p: PlanPoint) -> LonLat {
     }
 }
 
-fn plan_point(p: LonLat) -> PlanPoint {
+pub(crate) fn plan_point(p: LonLat) -> PlanPoint {
     PlanPoint {
         lat_deg: p.lat,
         lon_deg: p.lon,

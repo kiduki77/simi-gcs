@@ -536,6 +536,15 @@ export interface components {
              */
             max_age_days: number;
         };
+        /** @description Read on every altitude command's validation and by the mission altitude check (spec C-9). */
+        AltitudeSettings: {
+            /**
+             * Format: int32
+             * @description Metres above the ground no mission or command flies without an approval number. Whole
+             *     metres, 1 to 10000.
+             */
+            default_max_agl_m: number;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -713,6 +722,8 @@ export interface components {
         };
         MapSettings: {
             airspace?: components["schemas"]["AirspaceSettings"];
+            /** @description A document saved without it reads, and saves, as the default 150. */
+            altitude?: components["schemas"]["AltitudeSettings"];
             terrain: components["schemas"]["TerrainSettings"];
         };
         MapStep: {
