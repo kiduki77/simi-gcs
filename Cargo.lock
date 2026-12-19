@@ -2383,6 +2383,7 @@ dependencies = [
  "simi-secrets",
  "simi-store",
  "subtle",
+ "tar",
  "tempfile",
  "tiff",
  "tokio",

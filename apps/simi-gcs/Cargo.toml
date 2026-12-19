@@ -47,6 +47,7 @@ simi-identity = { path = "../../crates/simi-identity" }
 simi-secrets = { path = "../../crates/simi-secrets" }
 simi-store = { path = "../../crates/simi-store" }
 subtle = "2.6.1"
+tar = "0.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
