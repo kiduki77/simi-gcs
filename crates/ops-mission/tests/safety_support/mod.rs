@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,10 +24,10 @@ use ops_mission::plan::{
     BatteryReserve, FenceAction, MissionItem, PlanPoint, RallyPoint, ReserveAction, SafetyProfile,
 };
 use ops_mission::safety::{
-    AckWarning, ConfirmLinkLoss, FenceFault, IndexRefusal, LinkLossChoice, OperatorChoice,
-    ParamIndex, ParamWrite, PassCache, PortError, RallyFault, Reuse, RowOutcome, SafetyPlan,
-    SafetyPushed, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns, Wanted,
-    prepare_safety, push_safety, require_link_loss, verify_safety,
+    AckWarning, ConfirmLinkLoss, FenceFault, FenceHash, FenceSet, FenceShape, IndexRefusal,
+    LinkLossChoice, OperatorChoice, ParamIndex, ParamWrite, PassCache, PortError, RallyFault,
+    Reuse, RowOutcome, SafetyPlan, SafetyPushed, SafetyReader, SafetyVehicle, VehicleIdentity,
+    VehicleTurns, Wanted, prepare_safety, push_safety, require_link_loss, verify_safety,
 };
 use serde_json::Value;
 use simi_http::{Actor, ApiError, Role};
@@ -251,12 +252,17 @@ pub struct Vehicle {
     pub fence_uploads: Vec<(Vec<FenceName>, FenceAction)>,
     pub fence_fault: Option<FenceFault>,
     pub mission_on_vehicle: bool,
-    /// The vehicle holds an onboard fence (S1, H3, H4).
-    pub fence_on_vehicle: bool,
-    /// How often the fence check was asked.
-    pub fence_on_vehicle_asks: usize,
-    /// The fence check fails with this.
-    pub fence_on_vehicle_fault: Option<MissionError>,
+    /// The fence item set the vehicle stores, put there by another tool or by an upload. `None`:
+    /// what an upload of `fence` left, or no items when `fence` is `None`.
+    pub onboard: Option<FenceSet>,
+    /// The G2-17 fence registry: each fence's shapes, by name.
+    pub registry: BTreeMap<FenceName, Vec<FenceShape>>,
+    /// Asking the registry for the planned fence fails with this.
+    pub planned_fault: Option<FenceFault>,
+    /// How many fence downloads began.
+    pub fence_downloads: usize,
+    /// Every fence download fails with this.
+    pub fence_download_fault: Option<MissionError>,
     /// AUTOPILOT_VERSION `flight_custom_version` (S2, R20, V6d).
     pub custom_version: [u8; 8],
     /// The build type in the last byte of `flight_sw_version` (255 official).
@@ -297,9 +303,11 @@ impl Vehicle {
             fence_uploads: Vec::new(),
             fence_fault: None,
             mission_on_vehicle: false,
-            fence_on_vehicle: false,
-            fence_on_vehicle_asks: 0,
-            fence_on_vehicle_fault: None,
+            onboard: None,
+            registry: BTreeMap::new(),
+            planned_fault: None,
+            fence_downloads: 0,
+            fence_download_fault: None,
             custom_version: [0xAB; 8],
             build_type: 255,
             battery_remaining_reported: true,
@@ -432,6 +440,28 @@ impl Vehicle {
         }
     }
 
+    /// The fence item set an upload of `names` leaves, from the registry as it is now.
+    pub fn planned_set(&self, names: &[FenceName]) -> FenceSet {
+        let shapes: Vec<FenceShape> = names
+            .iter()
+            .flat_map(|name| self.registry.get(name).cloned().unwrap_or_default())
+            .collect();
+        let hash = content_hash(&format!("{names:?}|{shapes:?}"));
+        FenceSet {
+            shapes: Ok(shapes),
+            hash,
+        }
+    }
+
+    /// The fence item set the vehicle stores now.
+    pub fn onboard_set(&self) -> FenceSet {
+        match (&self.onboard, &self.fence) {
+            (Some(set), _) => set.clone(),
+            (None, Some((names, _))) => self.planned_set(names),
+            (None, None) => empty_fence(),
+        }
+    }
+
     fn reading(&self, name: &ParamName) -> Option<ParamReading> {
         let index = self.params.keys().position(|n| n == name.as_str())?;
         let (value, ty) = self.params[name.as_str()];
@@ -467,6 +497,41 @@ fn value_of(value: f64, ty: ParamType) -> ParamValue {
     }
 }
 
+/// A fence hash a test names by number: distinct numbers, distinct sets.
+pub fn hash(n: u8) -> FenceHash {
+    FenceHash::parse(&format!("{n:064x}")).expect("64 hex digits")
+}
+
+/// No fence items.
+pub fn empty_fence() -> FenceSet {
+    FenceSet {
+        shapes: Ok(Vec::new()),
+        hash: hash(0),
+    }
+}
+
+/// A fence item set of `shapes`, hashing as `hash(n)`.
+pub fn fence_set(shapes: Vec<FenceShape>, n: u8) -> FenceSet {
+    FenceSet {
+        shapes: Ok(shapes),
+        hash: hash(n),
+    }
+}
+
+/// A hash of `text` in the 64-digit form, FNV-1a four times over.
+fn content_hash(text: &str) -> FenceHash {
+    let mut hex = String::new();
+    for seed in 0..4u64 {
+        let mut value: u64 = 0xcbf2_9ce4_8422_2325 ^ seed;
+        for byte in text.bytes() {
+            value ^= u64::from(byte);
+            value = value.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hex.push_str(&format!("{value:016x}"));
+    }
+    FenceHash::parse(&hex).expect("64 hex digits")
+}
+
 /// Gates that hold every read or every write call until opened.
 struct Gate(watch::Sender<bool>);
 
@@ -489,6 +554,58 @@ pub struct FakeVehicle {
     reads: Gate,
     writes: Gate,
     after_send: Mutex<Option<SendHook>>,
+    overlap: Overlap,
+}
+
+/// G4-37 V7: once armed, every parameter read after the first waits until a fence download
+/// began, and a fence download answers only after a parameter read was answered. Done one after
+/// the other, either order waits forever.
+struct Overlap {
+    armed: AtomicBool,
+    reads_begun: Mutex<usize>,
+    reads_answered: watch::Sender<usize>,
+    fence_begun: watch::Sender<bool>,
+}
+
+impl Overlap {
+    fn new() -> Overlap {
+        Overlap {
+            armed: AtomicBool::new(false),
+            reads_begun: Mutex::new(0),
+            reads_answered: watch::Sender::new(0),
+            fence_begun: watch::Sender::new(false),
+        }
+    }
+
+    async fn before_read(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let begun = {
+            let mut begun = self.reads_begun.lock().unwrap();
+            *begun += 1;
+            *begun
+        };
+        if begun > 1 {
+            let mut fence = self.fence_begun.subscribe();
+            let _ = fence.wait_for(|begun| *begun).await;
+        }
+    }
+
+    fn after_read(&self) {
+        if self.armed.load(Ordering::SeqCst) {
+            self.reads_answered.send_modify(|answered| *answered += 1);
+        }
+    }
+
+    async fn before_fence_answer(&self) {
+        if !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        self.fence_begun.send_replace(true);
+        let mut answered = self.reads_answered.subscribe();
+        let _ = answered.wait_for(|answered| *answered >= 1).await;
+    }
 }
 
 impl FakeVehicle {
@@ -510,6 +627,14 @@ impl FakeVehicle {
 
     pub fn release_writes(&self) {
         self.writes.0.send_replace(true);
+    }
+
+    /// From now on, parameter reads and fence downloads only finish when they overlap (V7).
+    pub fn require_overlap(&self) {
+        *self.overlap.reads_begun.lock().unwrap() = 0;
+        self.overlap.reads_answered.send_replace(0);
+        self.overlap.fence_begun.send_replace(false);
+        self.overlap.armed.store(true, Ordering::SeqCst);
     }
 
     /// Runs after every PARAM_SET with the count of sends so far, outside the vehicle's lock.
@@ -632,6 +757,7 @@ impl SafetyReader for FakeVehicle {
         assert_eq!(id, self.id);
         Box::pin(async move {
             self.reads.pass().await;
+            self.overlap.before_read().await;
             let fault = {
                 let mut vehicle = self.lock();
                 vehicle.reads.push(name.as_str().to_owned());
@@ -640,21 +766,49 @@ impl SafetyReader for FakeVehicle {
                     .get_mut(name.as_str())
                     .and_then(VecDeque::pop_front)
             };
-            match fault {
-                Some(ReadFault::NoResponse) => return Err(ParamError::NoResponse),
-                Some(ReadFault::InFlight) => return Err(ParamError::RequestInFlight),
-                Some(ReadFault::Link(reason)) => return Err(ParamError::LinkUnavailable(reason)),
-                Some(ReadFault::Hang) => std::future::pending::<()>().await,
-                Some(ReadFault::Delay(by)) => tokio::time::sleep(by).await,
-                None => {}
-            }
-            self.lock().reading(&name).ok_or(ParamError::NoResponse)
+            let answer = match fault {
+                Some(ReadFault::NoResponse) => Err(ParamError::NoResponse),
+                Some(ReadFault::InFlight) => Err(ParamError::RequestInFlight),
+                Some(ReadFault::Link(reason)) => Err(ParamError::LinkUnavailable(reason)),
+                Some(ReadFault::Hang) => std::future::pending().await,
+                Some(ReadFault::Delay(by)) => {
+                    tokio::time::sleep(by).await;
+                    self.lock().reading(&name).ok_or(ParamError::NoResponse)
+                }
+                None => self.lock().reading(&name).ok_or(ParamError::NoResponse),
+            };
+            self.overlap.after_read();
+            answer
         })
     }
 
     fn battery_remaining_reported(&self, id: Sysid) -> bool {
         assert_eq!(id, self.id);
         self.lock().battery_remaining_reported
+    }
+
+    fn download_rally(&self, id: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
+        assert_eq!(id, self.id);
+        let mut vehicle = self.lock();
+        vehicle.rally_downloads += 1;
+        let result = match &vehicle.rally_download_fault {
+            Some(fault) => Err(fault.clone()),
+            None => Ok(vehicle.rally.clone()),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn download_fence(&self, id: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>> {
+        assert_eq!(id, self.id);
+        Box::pin(async move {
+            self.lock().fence_downloads += 1;
+            self.overlap.before_fence_answer().await;
+            let vehicle = self.lock();
+            match vehicle.fence_download_fault {
+                Some(fault) => Err(fault),
+                None => Ok(vehicle.onboard_set()),
+            }
+        })
     }
 }
 
@@ -706,17 +860,6 @@ impl SafetyVehicle for FakeVehicle {
         })
     }
 
-    fn download_rally(&self, id: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
-        assert_eq!(id, self.id);
-        let mut vehicle = self.lock();
-        vehicle.rally_downloads += 1;
-        let result = match &vehicle.rally_download_fault {
-            Some(fault) => Err(fault.clone()),
-            None => Ok(vehicle.rally.clone()),
-        };
-        Box::pin(async move { result })
-    }
-
     fn upload_rally(
         &self,
         id: Sysid,
@@ -736,14 +879,25 @@ impl SafetyVehicle for FakeVehicle {
         Box::pin(async move { result })
     }
 
+    fn planned_fence(&self, id: Sysid, names: Vec<FenceName>) -> Result<FenceSet, FenceFault> {
+        assert_eq!(id, self.id);
+        let vehicle = self.lock();
+        match &vehicle.planned_fault {
+            Some(fault) => Err(fault.clone()),
+            None => Ok(vehicle.planned_set(&names)),
+        }
+    }
+
     fn fence_holds(
         &self,
         id: Sysid,
-        names: Vec<FenceName>,
+        expected: FenceHash,
         action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>> {
         assert_eq!(id, self.id);
-        let held = self.lock().fence == Some((names, action));
+        let vehicle = self.lock();
+        let held = vehicle.onboard_set().hash == expected
+            && vehicle.fence.as_ref().map(|(_, held)| *held) == Some(action);
         Box::pin(async move { Ok(held) })
     }
 
@@ -761,6 +915,7 @@ impl SafetyVehicle for FakeVehicle {
             Some(fault) => Err(fault),
             None => {
                 vehicle.fence_uploads.push((names.clone(), action));
+                vehicle.onboard = Some(vehicle.planned_set(&names));
                 vehicle.fence = Some((names, action));
                 // G2-17 turns the polygon fence on with the upload.
                 if let Some((ParamValue::Int(bits), _)) = vehicle.params.get("FENCE_TYPE").copied()
@@ -777,17 +932,6 @@ impl SafetyVehicle for FakeVehicle {
         assert_eq!(id, self.id);
         let held = self.lock().mission_on_vehicle;
         Box::pin(async move { Ok(held) })
-    }
-
-    fn fence_on_vehicle(&self, id: Sysid) -> BoxFuture<'_, Result<bool, MissionError>> {
-        assert_eq!(id, self.id);
-        let mut vehicle = self.lock();
-        vehicle.fence_on_vehicle_asks += 1;
-        let result = match vehicle.fence_on_vehicle_fault {
-            Some(fault) => Err(fault),
-            None => Ok(vehicle.fence_on_vehicle),
-        };
-        Box::pin(async move { result })
     }
 }
 
@@ -846,6 +990,7 @@ impl Rig {
             reads: Gate::open(),
             writes: Gate::open(),
             after_send: Mutex::new(None),
+            overlap: Overlap::new(),
         });
         Rig {
             vehicle,
