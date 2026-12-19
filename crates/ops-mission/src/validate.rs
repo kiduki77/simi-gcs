@@ -140,6 +140,10 @@ pub enum PlanIssueCode {
     /// The rally altitude `params.value` at `params.field` is not a whole number of metres.
     /// ArduPilot stores rally altitudes in whole metres, so every plan takes whole metres only.
     RallyAltNotWhole,
+    /// The flown path at `params.point`, or the straight return from it toward `params.target`,
+    /// is `params.agl_m` above the ground, over the limit `params.limit_m` (spec C-9). Upload
+    /// needs an approval number.
+    AboveAltitudeLimit,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.

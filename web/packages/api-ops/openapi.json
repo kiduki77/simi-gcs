@@ -1619,6 +1619,17 @@
                 "maximum": 10000,
                 "type": "number"
               },
+              "altitude_permit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CommandPermit",
+                    "description": "Passes the altitude limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "verb": {
                 "enum": [
                   "takeoff"
@@ -1776,6 +1787,17 @@
                 "maximum": 10000,
                 "type": "number"
               },
+              "altitude_permit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CommandPermit",
+                    "description": "Passes the altitude limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "lat": {
                 "format": "double",
                 "maximum": 90,
@@ -1839,6 +1861,17 @@
                 "format": "double",
                 "maximum": 10000,
                 "type": "number"
+              },
+              "altitude_permit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CommandPermit",
+                    "description": "Passes the altitude limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "verb": {
                 "enum": [
@@ -2050,6 +2083,27 @@
             "type": "object"
           }
         ]
+      },
+      "CommandPermit": {
+        "additionalProperties": false,
+        "description": "A flight approval number that passes the altitude limit (spec C-9). Any operator may enter\none; the command's audit row keeps it.",
+        "properties": {
+          "note": {
+            "description": "At most 500 characters after trimming. Blank is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "description": "1 to 64 characters after trimming, no control or format characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
       },
       "CompareEntry": {
         "description": "A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling.",
@@ -8209,7 +8263,8 @@
           "airspace_unverified",
           "rtl_below_terrain",
           "too_many_rally_points",
-          "rally_alt_not_whole"
+          "rally_alt_not_whole",
+          "above_altitude_limit"
         ],
         "type": "string"
       },
