@@ -200,7 +200,8 @@
           "language",
           "theme",
           "basemap",
-          "start_location"
+          "start_location",
+          "external_image_consent"
         ],
         "type": "string"
       },
@@ -410,6 +411,10 @@
           "basemap": {
             "$ref": "#/components/schemas/PreferredBasemap"
           },
+          "external_image_consent": {
+            "description": "Whether a map image this user attaches may go to an external AI provider (MIS-16). Off\nuntil the user turns it on; the assistant can never turn it on.",
+            "type": "boolean"
+          },
           "language": {
             "$ref": "#/components/schemas/UiLanguage"
           },
@@ -432,7 +437,8 @@
           "language",
           "theme",
           "basemap",
-          "start_location"
+          "start_location",
+          "external_image_consent"
         ],
         "type": "object"
       },
@@ -442,6 +448,9 @@
         "properties": {
           "basemap": {
             "$ref": "#/components/schemas/PreferredBasemap"
+          },
+          "external_image_consent": {
+            "type": "boolean"
           },
           "language": {
             "$ref": "#/components/schemas/UiLanguage"
