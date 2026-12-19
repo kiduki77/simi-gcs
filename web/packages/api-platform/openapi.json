@@ -152,6 +152,51 @@
         ],
         "type": "object"
       },
+      "BackupExported": {
+        "properties": {
+          "backup_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "includes_sortie_archives": {
+            "type": "boolean"
+          },
+          "location": {
+            "description": "The folder the file is in.",
+            "type": "string"
+          },
+          "models": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelsExported"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "backup_id",
+          "file_name",
+          "location",
+          "bytes",
+          "sha256",
+          "includes_sortie_archives"
+        ],
+        "type": "object"
+      },
       "BackupOutcome": {
         "enum": [
           "running",
@@ -521,6 +566,48 @@
           "params"
         ],
         "type": "object"
+      },
+      "ExportBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/ExportDestination"
+          },
+          "drive": {
+            "description": "A listed removable drive's mount. Required for `removable`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_models": {
+            "description": "Writes the live models' files beside the backup. Removable only.",
+            "type": "boolean"
+          },
+          "include_sortie_archives": {
+            "description": "Defaults to what the backup holds. `true` for a backup without originals is refused.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "password": {
+            "description": "The backup password: 10 to 1024 characters. Never stored, logged or audited.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "destination"
+        ],
+        "type": "object"
+      },
+      "ExportDestination": {
+        "enum": [
+          "download",
+          "removable"
+        ],
+        "type": "string"
       },
       "FirstRunAdminView": {
         "description": "What the login screen needs before anyone can log in.",
@@ -966,6 +1053,106 @@
         ],
         "type": "object"
       },
+      "ModelFilesRestored": {
+        "description": "What a restore did with each file of the archive.",
+        "properties": {
+          "already_present": {
+            "description": "The store already held a good blob.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "corrupt": {
+            "description": "The file does not hash to its name. Not placed.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restored": {
+            "description": "Placed for a live model whose blob was missing or damaged.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revoked": {
+            "description": "The model is revoked. Not placed.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown_to_database": {
+            "description": "No model row names it. Not placed: a restore adds no row.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "restored",
+          "already_present",
+          "unknown_to_database",
+          "revoked",
+          "corrupt"
+        ],
+        "type": "object"
+      },
+      "ModelsExported": {
+        "description": "How the `.dxsmodels` part of a removable export ended. Its failure never undoes the backup.",
+        "oneOf": [
+          {
+            "properties": {
+              "bytes": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "file_name": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "written"
+                ],
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_name",
+              "bytes",
+              "sha256",
+              "count",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "error",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "NetworkAdapter": {
         "properties": {
           "addresses": {
@@ -1141,6 +1328,29 @@
           "vehicle_actors",
           "listener",
           "hold_vehicles"
+        ],
+        "type": "object"
+      },
+      "RestoreModelFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "drive": {
+            "description": "A listed removable drive's mount.",
+            "type": "string"
+          },
+          "file_name": {
+            "description": "A file name under the drive's `Simi GCS Backups/`: `[A-Za-z0-9._-]{1,200}.dxsmodels`.",
+            "type": "string"
+          },
+          "password": {
+            "description": "The backup password the archive was sealed with: 1 to 1024 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "drive",
+          "file_name"
         ],
         "type": "object"
       },
@@ -2350,6 +2560,90 @@
         "summary": "Starts a backup now, unless a vehicle may be armed."
       }
     },
+    "/api/platform/v1/backups/{id}/export": {
+      "post": {
+        "operationId": "post_export",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportBackup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sealed backup, `application/octet-stream`"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupExported"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_backup`, `backup_file_missing`"
+          },
+          "409": {
+            "description": "`maintenance_blocked` with `params.blockers`; `export_in_progress`"
+          },
+          "422": {
+            "description": "`password_too_short`, `password_too_long`, `drive_not_removable`, `models_need_removable`, `sortie_archives_not_in_backup`, `file_too_large_for_drive`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "`backup_corrupt`, `export_write_failed`"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "507": {
+            "description": "`insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Seals a kept backup to a download or a removable drive, unless a vehicle may be armed."
+      }
+    },
     "/api/platform/v1/first-run": {
       "get": {
         "operationId": "get_first_run",
@@ -3041,6 +3335,76 @@
           }
         },
         "summary": "Prometheus text, every name prefixed `simi_`. Labels carry sysids, link ids, HTTP methods and\nroute templates; never a user, vehicle or link name. Send an admin session, or the token in\n`var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start."
+      }
+    },
+    "/api/platform/v1/model-files/restore": {
+      "post": {
+        "operationId": "post_restore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreModelFiles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelFilesRestored"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_file_not_found`"
+          },
+          "409": {
+            "description": "`model_restore_in_progress`, `model_archive_of_another_db`, `model_store_busy`, `model_store_moving`"
+          },
+          "422": {
+            "description": "`drive_not_removable`, `password_too_short`, `password_too_long`, `wrong_password`, `bundle_invalid`, `bundle_unsupported`, `bundle_tampered`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "`model_restore_failed`"
+          },
+          "503": {
+            "description": "`model_store_unavailable` with `params.path`"
+          },
+          "507": {
+            "description": "`insufficient_storage` with `params.needed_bytes` and `params.free_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Puts the model files of an archive on a removable drive back into the model store."
       }
     },
     "/api/platform/v1/network-adapters": {
