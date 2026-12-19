@@ -719,7 +719,11 @@ pub fn refusal(body: &Value) -> (&str, &Value) {
 /// A MISSION_ITEM_INT as the upload record keeps it, field by field. Floats compare as the f32
 /// the vehicle stores.
 pub fn same_item(kept: &Value, item: &WireItem, seq: usize) -> bool {
-    let float = |name: &str, value: f32| kept[name].as_f64().map(|v| v as f32) == Some(value);
+    // A parameter that is not a number (NaN, "leave as is") is kept as JSON null.
+    let float = |name: &str, value: f32| match kept[name].as_f64() {
+        Some(v) => v as f32 == value,
+        None => kept[name].is_null() && value.is_nan(),
+    };
     kept["seq"].as_u64() == Some(seq as u64)
         && kept["frame"].as_u64() == Some(item.frame as u64)
         && kept["command"].as_u64() == Some(item.command as u64)
