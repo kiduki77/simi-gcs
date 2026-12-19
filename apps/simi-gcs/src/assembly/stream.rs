@@ -1937,6 +1937,7 @@ pub(crate) mod tests {
                 crate::assembly::platform::first_run::MIGRATIONS,
                 crate::assembly::platform::retention::MIGRATIONS,
                 crate::assembly::platform::backup::MIGRATIONS,
+                crate::assembly::platform::inbox::MIGRATIONS,
             ])
             .await
             .unwrap();
