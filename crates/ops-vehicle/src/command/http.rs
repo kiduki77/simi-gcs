@@ -12,8 +12,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ops_api::{
-    FieldGroup, LinkUnavailable, ParamFault, Permit, QueuedBy, RejectReason, SendError, Sysid,
-    UnverifiedCause, VehicleResult,
+    FieldGroup, LinkUnavailable, OnboardItem, ParamFault, Permit, QueuedBy, RejectReason,
+    SendError, Sysid, UnverifiedCause, VehicleResult,
 };
 use serde::{Deserialize, Serialize};
 use simi_http::{
@@ -350,10 +350,20 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
             let kind = serde_json::to_value(UnverifiedKind::from(cause.kind()))
                 .expect("an enum serializes");
             params.insert("cause".to_owned(), kind);
-            if let UnverifiedCause::Differs { name }
-            | UnverifiedCause::Unreadable { name: Some(name) } = cause
-            {
-                params.insert("name".to_owned(), name.as_str().into());
+            match cause {
+                UnverifiedCause::Differs { name }
+                | UnverifiedCause::Unreadable { name: Some(name) } => {
+                    params.insert("name".to_owned(), name.as_str().into());
+                }
+                UnverifiedCause::OnboardDiffers { item }
+                | UnverifiedCause::OnboardUnreadable { item } => {
+                    let item = match item {
+                        OnboardItem::Fence => "fence",
+                        OnboardItem::Rally => "rally",
+                    };
+                    params.insert("item".to_owned(), item.into());
+                }
+                _ => {}
             }
         }
         _ => {}
