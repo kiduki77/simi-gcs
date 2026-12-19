@@ -329,7 +329,7 @@ async fn run_push(
     };
     let result = match result {
         Ok(fence) => {
-            let applied = push.applied(&choice, warnings, fence);
+            let applied = push.applied(&choice, warnings, &fence);
             cache.forget(sysid);
             audit
                 .finish(&push, Some(&applied))
@@ -794,7 +794,7 @@ impl<'a> Push<'a> {
         &self,
         choice: &OperatorChoice,
         warnings: Vec<SafetyWarning>,
-        fence: FenceHash,
+        fence: &FenceHash,
     ) -> SafetyApplied {
         let staged = self.staged;
         let mut params: Vec<AppliedParam> = staged
