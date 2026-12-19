@@ -177,7 +177,7 @@ pub(crate) async fn get_lineage(
 
 /// A store read failed, or a stored row holds what this build does not read. The answer would be
 /// a guess, so there is none.
-struct Unreadable;
+pub(crate) struct Unreadable;
 
 impl From<StoreError> for Unreadable {
     fn from(error: StoreError) -> Self {
@@ -404,7 +404,7 @@ struct Pending {
 }
 
 /// Where a held sortie's flown plan comes from.
-enum PlanOf {
+pub(crate) enum PlanOf {
     /// A sortie of this GCS's own vehicles: the port knows the plan uploaded to it.
     Own(SortieIndexRow),
     /// An imported sortie: the plan its archive carried. Only an archive this GCS signed names a
@@ -419,6 +419,15 @@ enum Derived {
     Parent(MissionRevision, EdgeBasis),
     Nothing,
     Unresolved(UnresolvedReason),
+}
+
+/// The plan a held sortie flew, and whether its library revision is one this GCS holds: true for
+/// its own sorties and for archives it signed.
+pub(crate) async fn flown_plan(context: &dyn ContextPort, plan: PlanOf) -> (FlownPlanAnswer, bool) {
+    match plan {
+        PlanOf::Own(row) => (own_flown_plan(context, &row).await, true),
+        PlanOf::Archived { own_signer, plan } => (plan, own_signer),
+    }
 }
 
 async fn derive(context: &dyn ContextPort, plan: PlanOf) -> Derived {
@@ -584,7 +593,12 @@ fn held_sortie(conn: &Connection, sortie: &Sortie) -> Result<Option<PlanOf>, Unr
         .zip(SortieId::parse(sortie.sortie_id()))
         .map(|(device, sortie)| SortieKey { device, sortie })
         .ok_or(Unreadable)?;
-    let Some(held) = index::get(conn, &key)? else {
+    plan_of(conn, &key)
+}
+
+/// Where the flown plan of `key` comes from, when the archive holds it.
+pub(crate) fn plan_of(conn: &Connection, key: &SortieKey) -> Result<Option<PlanOf>, Unreadable> {
+    let Some(held) = index::get(conn, key)? else {
         return Ok(None);
     };
     let archived = conn

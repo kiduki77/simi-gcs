@@ -376,7 +376,7 @@ fn origin(origin: crate::RecordOrigin) -> archive::Origin {
     }
 }
 
-fn record_origin(origin: archive::Origin) -> crate::RecordOrigin {
+pub(crate) fn record_origin(origin: archive::Origin) -> crate::RecordOrigin {
     match origin {
         archive::Origin::Real => crate::RecordOrigin::Real,
         archive::Origin::Sim => crate::RecordOrigin::Sim,
@@ -461,7 +461,7 @@ fn parse_text<T: serde::de::DeserializeOwned>(
         .transpose()
 }
 
-fn parse_events(text: &str) -> Option<Vec<GcsEventLine>> {
+pub(crate) fn parse_events(text: &str) -> Option<Vec<GcsEventLine>> {
     text.lines()
         .map(|line| serde_json::from_str(line).ok())
         .collect()
@@ -507,7 +507,7 @@ fn stored_context(
 }
 
 /// The GCS events of `sysid` inside the window, in time order.
-fn window_events(
+pub(crate) fn window_events(
     conn: &Connection,
     sysid: Sysid,
     armed_at_ms: i64,

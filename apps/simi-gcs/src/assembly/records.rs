@@ -27,6 +27,7 @@ use ops_records::cache::{
     CACHE_FILE, DEFER_RECHECK, DerivedStep, Filler, FillerTask, Registered, SortieCache,
 };
 use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
+use ops_records::clearance::ClearanceStep;
 use ops_records::delete::{DeletionParts, Deletions};
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
@@ -39,6 +40,7 @@ use ops_records::release::{
 use ops_records::retrieval::{
     CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
+use ops_records::series::SeriesStep;
 use ops_records::tracks::MapTrackStep;
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
@@ -102,7 +104,11 @@ pub async fn retrievals(
 pub async fn sortie_cache(
     path: &Path,
 ) -> Result<(SortieCache, Vec<Arc<dyn DerivedStep>>), StoreError> {
-    let steps: Vec<Arc<dyn DerivedStep>> = vec![Arc::new(MapTrackStep)];
+    let steps: Vec<Arc<dyn DerivedStep>> = vec![
+        Arc::new(MapTrackStep),
+        Arc::new(SeriesStep),
+        Arc::new(ClearanceStep),
+    ];
     let cache = SortieCache::open(path, &steps).await?;
     Ok((cache, steps))
 }
@@ -1299,7 +1305,7 @@ mod tests {
         assert_eq!(
             filler.fill().await.unwrap(),
             ops_records::cache::Fill::Done {
-                derived: 1,
+                derived: 3,
                 failed: 0
             },
             "the filler builds what the app's cache has tables for"
