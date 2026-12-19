@@ -24,7 +24,6 @@ use ops_mission::upload::{
 use ops_mission::vworld::SpatialHost;
 use ops_mission::vworld::store::SpatialStore;
 use ops_vehicle::{DecodedTelemetry, decode, telemetry_counts};
-use simi_http::Routes;
 use simi_store::Store;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -177,8 +176,9 @@ pub(crate) struct UploadParts {
     pub limit: Arc<dyn AltitudeLimit>,
 }
 
-pub(crate) fn routes(ops: &Ops, parts: UploadParts) -> Routes {
-    ops_mission::upload::http::routes(UploadApi {
+/// The upload's vehicle, gate and shared parts, for its routes and the rehearsal's.
+pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
+    UploadApi {
         vehicle: Arc::new(VehicleUpload {
             states: Arc::clone(&ops.vehicles),
             params: parts.params,
@@ -196,7 +196,7 @@ pub(crate) fn routes(ops: &Ops, parts: UploadParts) -> Routes {
         terrain: parts.terrain,
         spatial_host: parts.spatial_host,
         limit: parts.limit,
-    })
+    }
 }
 
 #[cfg(test)]

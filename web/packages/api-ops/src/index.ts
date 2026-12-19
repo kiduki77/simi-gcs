@@ -710,6 +710,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/{key}/rehearsals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The mission's rehearsals, newest first. */
+        get: operations["list_rehearsals"];
+        put?: never;
+        /**
+         * Asks the paired Studio to fly one lane of a saved plan revision as `sysid` would get it.
+         *     Answers once the row is written; the rehearsal runs on and moves on the stream.
+         */
+        post: operations["request_rehearsal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/{key}/revert": {
         parameters: {
             query?: never;
@@ -1791,6 +1812,8 @@ export interface components {
             subsystems?: components["schemas"]["SubsystemHealth"][];
         };
         /** @enum {string} */
+        AirspaceCoverage: "verified" | "unverified";
+        /** @enum {string} */
         AlertCode: "response_authentication_failed" | "encryption_key_changed";
         /** @enum {string} */
         AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity" | "signing";
@@ -2811,6 +2834,8 @@ export interface components {
             photos: boolean;
             video: boolean;
         };
+        /** @enum {string} */
+        FailReason: "incomplete" | "fence_breach" | "airspace_hit" | "terrain_clearance" | "structure_clearance";
         FeatureList: {
             features: components["schemas"]["FeatureView"][];
             /** Format: int32 */
@@ -4060,6 +4085,8 @@ export interface components {
             lane_id?: string | null;
             library_key: string;
             outcome: components["schemas"]["UploadOutcome"];
+            /** @description The newest rehearsal result of the same revision, lane and vehicle. */
+            rehearsal: components["schemas"]["UploadRehearsal"];
             /** Format: int32 */
             revision: number;
             safety: components["schemas"]["SafetyApplied"];
@@ -4981,6 +5008,124 @@ export interface components {
              */
             vertical_minimum_m?: number | null;
         };
+        RehearsalBody: {
+            /** @description The lane to rehearse. Required when the plan has lanes, absent when it has none. */
+            lane_id?: string | null;
+            /** Format: int32 */
+            revision: number;
+            /** Format: int32 */
+            sysid: number;
+            wind?: components["schemas"]["WindA1"] | null;
+        };
+        RehearsalFenceBreach: {
+            at: components["schemas"]["GeoPoint"];
+            /** @description A [`RehearsalFence::name`] the request carried. */
+            fence: string;
+        };
+        /**
+         * @description 32 lowercase hex digits, 128 random bits. Studio's idempotency key: a `start` sent again with
+         *     the same id answers the rehearsal it began.
+         */
+        RehearsalId: string;
+        RehearsalOutcome: {
+            /** @enum {string} */
+            kind: "completed";
+        } | {
+            event: components["schemas"]["SimEvent"];
+            /** @enum {string} */
+            kind: "failed";
+        };
+        RehearsalResult: {
+            airspace_hits: components["schemas"]["RehearsalZoneHit"][];
+            /** Format: double */
+            duration_s: number;
+            fence_breaches: components["schemas"]["RehearsalFenceBreach"][];
+            /**
+             * Format: double
+             * @description 0 to 100. `null` when the vehicle did not land.
+             */
+            landing_battery_pct?: number | null;
+            /**
+             * Format: double
+             * @description `null` when the world has no structures.
+             */
+            min_structure_clearance_m?: number | null;
+            /** Format: double */
+            min_terrain_clearance_m: number;
+            outcome: components["schemas"]["RehearsalOutcome"];
+            run_id: string;
+        };
+        RehearsalStatus: {
+            /** Format: double */
+            elapsed_s?: number | null;
+            phase: components["schemas"]["RunningPhase"];
+            /** @enum {string} */
+            state: "running";
+        } | {
+            result: components["schemas"]["RehearsalResult"];
+            /** @enum {string} */
+            state: "passed";
+        } | {
+            reasons: components["schemas"]["FailReason"][];
+            result: components["schemas"]["RehearsalResult"];
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            code: string;
+            detail?: string | null;
+            /** @enum {string} */
+            state: "error";
+            /**
+             * Format: int32
+             * @description `studio_refused`: Studio's HTTP status.
+             */
+            status?: number | null;
+            /** @description `studio_refused`: Studio's own code. */
+            studio_code?: string | null;
+        } | {
+            /** @enum {string} */
+            state: "interrupted";
+        };
+        /**
+         * @description One rehearsal as `GET /missions/{key}/rehearsals` lists it, `POST` answers it, and the stream
+         *     sends it as `ops` `rehearsal`.
+         */
+        RehearsalView: {
+            /**
+             * @description `unverified`: Studio got no zone the GCS could not check, so a pass says nothing about the
+             *     airspace.
+             */
+            airspace_coverage: components["schemas"]["AirspaceCoverage"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while `running` or `interrupted`.
+             */
+            finished_at_ms?: number | null;
+            id: components["schemas"]["RehearsalId"];
+            lane_id?: string | null;
+            library_key: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            requested_at_ms: number;
+            /** @description The user name of who asked. */
+            requested_by: string;
+            /** Format: int32 */
+            revision: number;
+            status: components["schemas"]["RehearsalStatus"];
+            /** @description The paired Studio's name. */
+            studio: string;
+            /** Format: int32 */
+            sysid: number;
+        };
+        RehearsalZoneHit: {
+            at: components["schemas"]["GeoPoint"];
+            /** @description A [`RehearsalZone::id`] the request carried. */
+            zone: string;
+        };
+        /** @enum {string} */
+        RehearsedState: "none" | "passed" | "failed";
         /** @description A sortie the listing named but the wire contract refused. The GCS shows it and never fetches it. */
         RejectedOffer: {
             detail: string;
@@ -5116,6 +5261,8 @@ export interface components {
          * @enum {string}
          */
         RouteCheck: "checked" | "no_plan" | "plan_unusable" | "plan_unavailable";
+        /** @enum {string} */
+        RunningPhase: "sending" | "queued" | "flying";
         /** @description What a push left on the vehicle, for the upload record, the verification and the response. */
         SafetyApplied: {
             fence?: components["schemas"]["AppliedFence"] | null;
@@ -5309,6 +5456,10 @@ export interface components {
         ShapeKind: "polygon" | "polyline" | "point";
         /** @enum {string} */
         SignerTrust: "own" | "accepted";
+        SimEvent: {
+            code: string;
+            message: string;
+        };
         /** @description Where a step sits in the plan. */
         SlotRef: {
             /** @enum {string} */
@@ -6103,6 +6254,16 @@ export interface components {
             /** @description 1 to 64 characters after trimming, no control or format characters. */
             number: string;
         };
+        /**
+         * @description The newest rehearsal with a result (`passed` or `failed`) of an upload's revision, lane and
+         *     vehicle, as the upload record carries it.
+         */
+        UploadRehearsal: {
+            /** @description The operator acknowledged a `failed` rehearsal. Always false otherwise. */
+            acknowledged: boolean;
+            rehearsal_id?: components["schemas"]["RehearsalId"] | null;
+            state: components["schemas"]["RehearsedState"];
+        };
         UploadRequest: {
             /** @description The safety warnings the operator acknowledged. */
             ack_warnings?: components["schemas"]["AckWarning"][];
@@ -6115,6 +6276,11 @@ export interface components {
             lane_id?: string | null;
             library_key: string;
             link_loss: components["schemas"]["LinkLossChoice"] | null;
+            /**
+             * @description The operator acknowledges that the newest rehearsal of this revision, lane and vehicle
+             *     failed. Ignored unless it did.
+             */
+            rehearsal_failed_ack?: boolean;
             /** Format: int32 */
             revision: number;
         };
@@ -6441,6 +6607,24 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
+        /** @description The wind of spec appendix A1. */
+        WindA1: {
+            /**
+             * Format: double
+             * @description 0 to under 360, where the wind comes from.
+             */
+            from_deg: number;
+            /**
+             * Format: double
+             * @description 0 to 30.
+             */
+            mean_speed_mps: number;
+            /**
+             * Format: double
+             * @description 1 to 100.
+             */
+            ref_height_m: number;
+        };
         WorldPackageList: {
             /** @description Newest first, the order terrain reads them in. */
             packages: components["schemas"]["WorldPackageView"][];
@@ -8499,6 +8683,94 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_rehearsals: {
+        parameters: {
+            query?: {
+                revision?: number;
+                lane_id?: string;
+                sysid?: number;
+                /** @description 1 to 100. Default 20. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalView"][];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    request_rehearsal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearsalBody"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalView"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

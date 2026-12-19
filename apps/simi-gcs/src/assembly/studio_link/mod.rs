@@ -45,7 +45,7 @@ use utoipa::ToSchema;
 
 use super::platform::listener::Connections;
 use check::{CheckReport, SlotPorts};
-pub use tls::{Fingerprint, StudioListener, StudioPeer};
+pub use tls::{Fingerprint, PinnedStudio, StudioListener, StudioPeer, StudioTransport};
 
 use pair::{CodeSlot, ProofKey, Side};
 
@@ -301,6 +301,10 @@ pub struct PairRequest {
     /// Hex `HMAC-SHA256` of the code-derived key over the two fingerprints
     /// (see the pairing module).
     pub proof: String,
+    /// The port of the Studio's own TLS listener, where the GCS asks for rehearsals. The GCS
+    /// reaches it at this connection's IP. Without it the GCS asks this Studio for none.
+    #[serde(default)]
+    pub studio_port: Option<u16>,
 }
 
 /// `Debug` does not print the token.
@@ -366,6 +370,9 @@ async fn pair_studio(
                 name: request.studio_name,
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: studio.hex(),
+                studio_addr: request
+                    .studio_port
+                    .map(|port| SocketAddr::new(peer.addr.ip().to_canonical(), port)),
             },
         )
         .await;

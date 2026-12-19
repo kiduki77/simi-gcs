@@ -16,6 +16,13 @@
         ],
         "type": "object"
       },
+      "AirspaceCoverage": {
+        "enum": [
+          "verified",
+          "unverified"
+        ],
+        "type": "string"
+      },
       "AlertKindName": {
         "enum": [
           "identity_conflict",
@@ -798,6 +805,16 @@
           "params"
         ],
         "type": "object"
+      },
+      "FailReason": {
+        "enum": [
+          "incomplete",
+          "fence_breach",
+          "airspace_hit",
+          "terrain_clearance",
+          "structure_clearance"
+        ],
+        "type": "string"
       },
       "FenceBreach": {
         "description": "The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,\ncleared 3 m back inside the legal side (spec A-6).",
@@ -1884,6 +1901,25 @@
             "type": "object"
           }
         ]
+      },
+      "GeoPoint": {
+        "additionalProperties": false,
+        "description": "WGS84 degrees.",
+        "properties": {
+          "lat": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat",
+          "lon"
+        ],
+        "type": "object"
       },
       "Georeferencing": {
         "enum": [
@@ -3644,6 +3680,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "One rehearsal, after it moved.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/RehearsalView",
+                "description": "One rehearsal, after it moved."
+              },
+              "type": {
+                "enum": [
+                  "rehearsal"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -4426,6 +4482,329 @@
           }
         ]
       },
+      "RehearsalFenceBreach": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/GeoPoint"
+          },
+          "fence": {
+            "description": "A [`RehearsalFence::name`] the request carried.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fence",
+          "at"
+        ],
+        "type": "object"
+      },
+      "RehearsalId": {
+        "description": "32 lowercase hex digits, 128 random bits. Studio's idempotency key: a `start` sent again with\nthe same id answers the rehearsal it began.",
+        "type": "string"
+      },
+      "RehearsalOutcome": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "completed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "event": {
+                "$ref": "#/components/schemas/SimEvent"
+              },
+              "kind": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "event",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RehearsalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "airspace_hits": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalZoneHit"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "fence_breaches": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalFenceBreach"
+            },
+            "type": "array"
+          },
+          "landing_battery_pct": {
+            "description": "0 to 100. `null` when the vehicle did not land.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min_structure_clearance_m": {
+            "description": "`null` when the world has no structures.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min_terrain_clearance_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RehearsalOutcome"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "min_terrain_clearance_m",
+          "fence_breaches",
+          "airspace_hits",
+          "duration_s",
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "RehearsalStatus": {
+        "oneOf": [
+          {
+            "properties": {
+              "elapsed_s": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "phase": {
+                "$ref": "#/components/schemas/RunningPhase"
+              },
+              "state": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "phase",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "result": {
+                "$ref": "#/components/schemas/RehearsalResult"
+              },
+              "state": {
+                "enum": [
+                  "passed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reasons": {
+                "items": {
+                  "$ref": "#/components/schemas/FailReason"
+                },
+                "type": "array"
+              },
+              "result": {
+                "$ref": "#/components/schemas/RehearsalResult"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "reasons",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "error"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "description": "`studio_refused`: Studio's HTTP status.",
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "studio_code": {
+                "description": "`studio_refused`: Studio's own code.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "interrupted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RehearsalView": {
+        "description": "One rehearsal as `GET /missions/{key}/rehearsals` lists it, `POST` answers it, and the stream\nsends it as `ops` `rehearsal`.",
+        "properties": {
+          "airspace_coverage": {
+            "$ref": "#/components/schemas/AirspaceCoverage",
+            "description": "`unverified`: Studio got no zone the GCS could not check, so a pass says nothing about the\nairspace."
+          },
+          "finished_at_ms": {
+            "description": "Unix milliseconds. `null` while `running` or `interrupted`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/RehearsalId"
+          },
+          "lane_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "library_key": {
+            "type": "string"
+          },
+          "requested_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_by": {
+            "description": "The user name of who asked.",
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RehearsalStatus"
+          },
+          "studio": {
+            "description": "The paired Studio's name.",
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "library_key",
+          "revision",
+          "sysid",
+          "studio",
+          "requested_by",
+          "requested_at_ms",
+          "airspace_coverage",
+          "status"
+        ],
+        "type": "object"
+      },
+      "RehearsalZoneHit": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/GeoPoint"
+          },
+          "zone": {
+            "description": "A [`RehearsalZone::id`] the request carried.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "at"
+        ],
+        "type": "object"
+      },
       "RetrievalJob": {
         "description": "A retrieval job as the routes and the stream show it.",
         "properties": {
@@ -4786,6 +5165,14 @@
           }
         ]
       },
+      "RunningPhase": {
+        "enum": [
+          "sending",
+          "queued",
+          "flying"
+        ],
+        "type": "string"
+      },
       "ServerProblem": {
         "enum": [
           "starting",
@@ -4822,6 +5209,22 @@
           "rotate_compromised"
         ],
         "type": "string"
+      },
+      "SimEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
       },
       "SiteProfileId": {
         "description": "A random UUID, so an id is never reused after a delete.",
