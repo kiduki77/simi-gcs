@@ -34,6 +34,8 @@ pub const ADMIN: &str = "admin";
 pub const OPERATOR: &str = "operator";
 const BOUNDARY: &str = "simi-test-boundary";
 
+pub mod g523;
+
 /// `x-test-actor: admin` is an admin; any other name is an operator.
 struct FakeAuth;
 

@@ -1,0 +1,8 @@
+# CI profile for rust.yml. One retry turns a flake into a pass that the job
+# summary names; a test that fails twice fails the job.
+[profile.ci]
+retries = 1
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

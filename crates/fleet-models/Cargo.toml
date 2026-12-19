@@ -7,8 +7,11 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
+base64 = "0.22"
+fs4 = { version = "1.1.1", default-features = false }
 getrandom = "0.4.4"
 hex = "0.4.3"
+http-body = "1"
 http-body-util = "0.1.5"
 multer = "3"
 record-api = { path = "../record-api" }
@@ -22,6 +25,9 @@ tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-ut
 tracing = "0.1"
 utoipa = "6.0.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 ed25519-dalek = "3"

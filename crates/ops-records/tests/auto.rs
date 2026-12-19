@@ -852,6 +852,7 @@ impl Setup {
             files: Arc::new(companion.clone()),
             releases: Arc::new(companion.clone()),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK,
         })
         .await
@@ -3250,4 +3251,37 @@ async fn cancelling_a_pruned_job_id_never_cancels_another_job() {
         .collect();
     assert_eq!(cancels.len(), 1, "only M's cancel is audited: {cancels:?}");
     assert_eq!(cancels[0]["job_id"], cancelled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_sortie_is_never_retrieved_by_the_landing_watcher() {
+    let gcs = gcs(Shelf::old()).await;
+    gcs.watch_ground().await;
+    gcs.arm().await;
+    let mut s1 = events("s1");
+    s1.extend(capture("s1"));
+    gcs.shelf(|shelf| shelf.put(offer(S1, 1, OfferState::Complete, s1)));
+    gcs.store
+        .write(Durability::Normal, |tx| {
+            tx.execute(
+                "INSERT INTO sortie_deletions (device_id, sortie_id, generation, sysid, origin,
+                     file_count, bytes, reason, deleted_by, deleted_at_ms)
+                 VALUES (?1, ?2, 1, 3, 'real', 2, 10, '시험 비행', 'user:7', 0)",
+                params![DEVICE, S1],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+
+    let landed = gcs.land().await;
+    gcs.run_out(landed).await;
+    let jobs = gcs.jobs().await;
+    assert!(
+        jobs.is_empty(),
+        "the landing sortie was deleted by a person, so no landing job is written: {:?}",
+        jobs.iter()
+            .map(|job| (&job.sortie, &job.state))
+            .collect::<Vec<_>>()
+    );
 }

@@ -121,6 +121,11 @@ impl ModelFormat {
         self.row().name
     }
 
+    /// The format's first file extension, without the dot.
+    pub(crate) fn extension(self) -> &'static str {
+        self.row().extensions[0]
+    }
+
     pub fn parse(text: &str) -> Option<ModelFormat> {
         FORMATS
             .iter()

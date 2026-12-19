@@ -60,6 +60,17 @@ impl TestServer {
         open(dir, clock, accounts::RESYNC_EVERY, Routes::new()).await
     }
 
+    /// Waits for every store write queued before this call, such as the
+    /// second phase of an audit row, which the gate queues as it answers.
+    pub async fn settle_writes(&self) {
+        self.store
+            .write(simi_store::Durability::Normal, |_| {
+                Ok::<_, simi_store::StoreError>(())
+            })
+            .await
+            .unwrap();
+    }
+
     /// A second connection to the database, as the account CLI would open.
     pub fn cli(&self) -> simi_store::rusqlite::Connection {
         let conn = simi_store::rusqlite::Connection::open(&self.db).unwrap();

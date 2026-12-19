@@ -187,6 +187,7 @@ impl Reader {
                         api::WaitReason::PeerUnknown => WaitReason::PeerUnknown,
                     },
                 }),
+                resume_refused: wait.resume_refused.map(UnverifiedKind::from),
             }),
         }
     }
@@ -311,6 +312,44 @@ pub struct PadOrderWait {
     /// `pad_order_held`.
     pub hold: Option<PadHold>,
     pub waiting_for: Option<PadBlocker>,
+    /// Why the safety check refused the order's last resume of this vehicle (spec C-8).
+    /// `never_pushed`, `differs` and `board_changed` stop the order's resumes until the operator
+    /// commands the vehicle; the others are tried again after 5 s. The vehicle stays held.
+    pub resume_refused: Option<UnverifiedKind>,
+}
+
+/// Why the safety check refused a mission entry (spec C-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnverifiedKind {
+    /// No verified safety push for this vehicle.
+    NeverPushed,
+    /// A safety value differs from the verified push.
+    Differs,
+    /// Another firmware, or another release of it, answers as this vehicle.
+    BoardChanged,
+    /// A safety value or the firmware version could not be read.
+    Unreadable,
+    /// The check ran past its deadline.
+    Timeout,
+    /// A safety push or preview of the vehicle held its turn past the deadline.
+    Busy,
+    /// The push judged a battery reserve, and the vehicle reports no remaining percentage.
+    BatteryMonitorUnsuitable,
+}
+
+impl From<api::UnverifiedKind> for UnverifiedKind {
+    fn from(kind: api::UnverifiedKind) -> Self {
+        match kind {
+            api::UnverifiedKind::NeverPushed => Self::NeverPushed,
+            api::UnverifiedKind::Differs => Self::Differs,
+            api::UnverifiedKind::BoardChanged => Self::BoardChanged,
+            api::UnverifiedKind::Unreadable => Self::Unreadable,
+            api::UnverifiedKind::Timeout => Self::Timeout,
+            api::UnverifiedKind::Busy => Self::Busy,
+            api::UnverifiedKind::BatteryMonitorUnsuitable => Self::BatteryMonitorUnsuitable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]

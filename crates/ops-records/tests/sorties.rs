@@ -416,6 +416,18 @@ impl DerivedStep for Lines {
             Ok(())
         }))
     }
+
+    fn forget(
+        &self,
+        tx: &simi_store::rusqlite::Transaction<'_>,
+        key: &SortieKey,
+    ) -> Result<(), StoreError> {
+        tx.execute(
+            "DELETE FROM lines WHERE device_id = ?1 AND sortie_id = ?2",
+            params![key.device.as_str(), key.sortie.as_str()],
+        )?;
+        Ok(())
+    }
 }
 
 struct Fleet(watch::Sender<FleetSnapshot>);
@@ -1020,6 +1032,7 @@ async fn a_released_sortie_lists_as_released() {
         files: Arc::new(gcs.companion.clone()),
         releases: Arc::new(gcs.companion.clone()),
         on_indexed: Arc::new(|| {}),
+        on_deleted: Arc::new(|| {}),
         chunk_bytes: 4,
     })
     .await

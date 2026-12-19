@@ -2,6 +2,7 @@
 //! snapshots, link control, and `ArmedGuard`, the one place that decides whether a maintenance or
 //! write operation may touch a vehicle (spec appendix B).
 
+pub mod altitude;
 pub mod command;
 pub mod fence;
 pub mod guard;
@@ -10,9 +11,11 @@ pub mod mission;
 pub mod pending;
 pub mod permit;
 pub mod readiness;
+pub mod safety;
 pub mod time;
 pub mod vehicle;
 
+pub use altitude::{AglLimit, AltitudeLimit, LimitUnreadable};
 pub use command::{
     Availabilities, Availability, FenceName, FieldGroup, ParamFault, RejectReason, Verb,
 };
@@ -37,6 +40,7 @@ pub use pending::{
     LandHereWait, PadBlocker, PadHold, PadOrderId, PadOrderWait, PadPhase, Pending, WaitReason,
 };
 pub use permit::{Permit, PermitError};
+pub use safety::{OnboardItem, SafetyVerify, UnverifiedCause, UnverifiedKind, VerifyReuse};
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,
@@ -45,4 +49,4 @@ pub use vehicle::{
     TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
 };
 
-pub use simi_mavlink::{Firmware, Mode, Profile};
+pub use simi_mavlink::{Firmware, MavCommand, Mode, ParamEncodeError, ParamType, Profile};

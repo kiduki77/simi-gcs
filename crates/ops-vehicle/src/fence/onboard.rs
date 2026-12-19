@@ -96,7 +96,7 @@ impl SetHash {
         self.0.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    fn parse(hex: &str) -> Option<Self> {
+    pub fn parse(hex: &str) -> Option<Self> {
         let mut bytes = [0u8; 32];
         if hex.len() != 64 {
             return None;
@@ -413,6 +413,35 @@ impl OnboardFences {
                 .await
         })
         .await
+    }
+
+    /// The polygons an upload of `names` would send, as the vehicle stores them, and their hash.
+    /// Reads the registry as it is now.
+    pub fn planned(
+        &self,
+        sysid: Sysid,
+        names: Vec<FenceName>,
+    ) -> Result<(Vec<FencePolygon>, SetHash), OnboardError> {
+        let names: BTreeSet<FenceName> = names.into_iter().collect();
+        let fences = self.inner.selected(sysid, &names)?;
+        let polygons: Vec<FencePolygon> = fences.iter().map(|fence| polygon(fence)).collect();
+        let planned = fence_codec::encode(&polygons).map_err(MissionError::Codec)?;
+        Ok((polygons, SetHash::planned(&planned)))
+    }
+
+    /// Whether the vehicle holds exactly the fence items hashing `expected`, the fence on, the
+    /// same action. Reads only; neither the record nor the registry is read.
+    pub async fn holds(
+        &self,
+        sysid: Sysid,
+        expected: SetHash,
+        action: BreachAction,
+    ) -> Result<bool, OnboardError> {
+        let inner = &self.inner;
+        let firmware = inner.firmware(sysid)?;
+        let _turn = inner.turn(sysid)?;
+        let readback = inner.read_back(firmware, sysid).await?;
+        Ok(readback.holds(expected, action))
     }
 
     /// Reads the fence and its parameters back and compares them with the record. A match

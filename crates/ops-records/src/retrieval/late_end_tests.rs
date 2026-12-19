@@ -217,6 +217,7 @@ async fn held() -> (Gcs, Hold) {
         files: ports.clone(),
         releases: ports.clone(),
         on_indexed: Arc::new(|| {}),
+        on_deleted: Arc::new(|| {}),
         chunk_bytes: BYTES.len() as u64,
     })
     .await

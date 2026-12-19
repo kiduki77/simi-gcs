@@ -9,7 +9,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::Router;
@@ -43,6 +43,14 @@ pub const MAX_CONNECTIONS: usize = 128;
 /// A client must send each request head within this, and a keep-alive connection that sends no
 /// next request closes after it. The studio-link listener's idle timeout.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// After a stop, how long both listeners wait for connections whose handler has returned (idle,
+/// or still writing a response body) before they drop them. A running handler is never cut.
+pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+
+/// After a stop, a request body that delivers no frame for this long, counted from the later of
+/// the stop and its last frame, ends with an error.
+pub const UPLOAD_STALL_AFTER_STOP: Duration = Duration::from_secs(10);
 
 /// What the main API listener is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,54 +210,230 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for Connection<Io> {
     }
 }
 
-/// Serves `router` over HTTP/1.1 until `stop` resolves, then waits for the requests in flight.
-/// Handlers read the peer as `ConnectInfo<SocketAddr>`. A connection that upgraded to a
-/// WebSocket belongs to its handler from then on. axum's own `serve` cannot set
+/// Serves `router` over HTTP/1.1 until `stop` resolves, then drains the connections (see
+/// [`Connections`]). Handlers read the peer as `ConnectInfo<SocketAddr>`. A connection that
+/// upgraded to a WebSocket belongs to its handler from then on. axum's own `serve` cannot set
 /// [`HEADER_READ_TIMEOUT`], so this stands in for it.
 pub async fn serve<A: Accept>(
     mut listener: WatchedListener<A>,
     router: Router,
     stop: impl Future<Output = ()>,
 ) {
-    let (shutting_down, shutdown) = watch::channel(());
-    let (finished, connections) = watch::channel(());
+    let connections = Connections::new();
     tokio::pin!(stop);
     loop {
         let (io, addr) = tokio::select! {
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
         };
-        let router = router.clone();
-        let service = hyper::service::service_fn(move |mut request: hyper::Request<Incoming>| {
-            request.extensions_mut().insert(ConnectInfo(addr));
-            router.clone().oneshot(request)
+        connections.spawn(io, addr, router.clone());
+    }
+    connections.drain().await;
+}
+
+/// Where a listener's connections are in a stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Serving,
+    /// Stopped at this instant; connections finish their current request and close.
+    Draining(Instant),
+    /// [`DRAIN_DEADLINE`] passed: a connection whose handler has returned is dropped.
+    Forced(Instant),
+}
+
+impl Phase {
+    fn stopped_at(self) -> Option<Instant> {
+        match self {
+            Phase::Serving => None,
+            Phase::Draining(at) | Phase::Forced(at) => Some(at),
+        }
+    }
+}
+
+/// The open connections of one listener, served over HTTP/1.1, and how they end at a stop. The
+/// drain never cuts a running request handler. It drops a connection whose handler has returned
+/// (idle, or still writing a response body) once [`DRAIN_DEADLINE`] has passed since the stop, or
+/// since its handler returned when that was later.
+pub(crate) struct Connections {
+    phase: watch::Sender<Phase>,
+    open: watch::Sender<()>,
+}
+
+impl Connections {
+    pub(crate) fn new() -> Connections {
+        Connections {
+            phase: watch::channel(Phase::Serving).0,
+            open: watch::channel(()).0,
+        }
+    }
+
+    /// Serves `io` on its own task until it closes or the drain drops it. Handlers read `peer` as
+    /// `ConnectInfo<P>`.
+    pub(crate) fn spawn<Io, P>(&self, io: Io, peer: P, router: Router)
+    where
+        Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+        P: Clone + Send + Sync + 'static,
+    {
+        let phase = self.phase.subscribe();
+        let open = self.open.subscribe();
+        let (handling, handled) = watch::channel(false);
+        let bodies = phase.clone();
+        let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+            let mut request =
+                request.map(|body| axum::body::Body::new(StallGuard::new(body, bodies.clone())));
+            request.extensions_mut().insert(ConnectInfo(peer.clone()));
+            handling.send_replace(true);
+            let handling = handling.clone();
+            let response = router.clone().oneshot(request);
+            async move {
+                let response = response.await;
+                handling.send_replace(false);
+                response
+            }
         });
-        let shutting_down = shutting_down.clone();
-        let connections = connections.clone();
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_READ_TIMEOUT)
                 .serve_connection(TokioIo::new(io), service)
                 .with_upgrades();
-            tokio::pin!(connection);
-            tokio::select! {
-                result = connection.as_mut() => {
-                    if let Err(error) = result {
-                        tracing::debug!(%error, %addr, "connection ended");
-                    }
-                }
-                () = shutting_down.closed() => {
-                    connection.as_mut().graceful_shutdown();
-                    let _ = connection.await;
-                }
+            if let Err(error) = drive(connection, phase, handled).await {
+                tracing::debug!(%error, "connection ended");
             }
-            drop(connections);
+            drop(open);
         });
     }
-    drop(shutdown);
-    drop(connections);
-    finished.closed().await;
+
+    /// Stops the connections: each closes after its current request, those still open after
+    /// [`DRAIN_DEADLINE`] are dropped as described on [`Connections`]. Returns once every
+    /// connection task has ended.
+    pub(crate) async fn drain(self) {
+        let Connections { phase, open } = self;
+        let stopped = Instant::now();
+        phase.send_replace(Phase::Draining(stopped));
+        if tokio::time::timeout_at(stopped + DRAIN_DEADLINE, open.closed())
+            .await
+            .is_err()
+        {
+            phase.send_replace(Phase::Forced(stopped));
+            open.closed().await;
+        }
+    }
+}
+
+/// Runs one connection through the stop phases. `handled` is `true` while a request handler
+/// runs. `Ok` when the connection was dropped by the drain.
+async fn drive<Io, S>(
+    connection: hyper::server::conn::http1::UpgradeableConnection<Io, S>,
+    mut phase: watch::Receiver<Phase>,
+    mut handled: watch::Receiver<bool>,
+) -> hyper::Result<()>
+where
+    Io: hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
+    S: hyper::service::HttpService<Incoming>,
+    S::ResBody: hyper::body::Body + Send + 'static,
+    <S::ResBody as hyper::body::Body>::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    tokio::pin!(connection);
+    tokio::select! {
+        result = connection.as_mut() => return result,
+        _ = phase.wait_for(|phase| *phase != Phase::Serving) => {}
+    }
+    connection.as_mut().graceful_shutdown();
+    tokio::select! {
+        result = connection.as_mut() => return result,
+        _ = phase.wait_for(|phase| matches!(phase, Phase::Forced(_))) => {}
+    }
+    if *handled.borrow_and_update() {
+        tokio::select! {
+            result = connection.as_mut() => return result,
+            _ = handled.wait_for(|handling| !*handling) => {}
+        }
+        if let Ok(result) = tokio::time::timeout(DRAIN_DEADLINE, connection.as_mut()).await {
+            return result;
+        }
+    }
+    Ok(())
+}
+
+/// A request body that, after a stop, ends with an error once it delivers no frame for
+/// [`UPLOAD_STALL_AFTER_STOP`], counted from the later of the stop and its last frame. Before a
+/// stop it is the inner body unchanged.
+struct StallGuard<B> {
+    inner: B,
+    last_frame: Instant,
+    stopped: Pin<Box<dyn Future<Output = Instant> + Send>>,
+    stall: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<B> StallGuard<B> {
+    fn new(inner: B, mut phase: watch::Receiver<Phase>) -> StallGuard<B> {
+        StallGuard {
+            inner,
+            last_frame: Instant::now(),
+            stopped: Box::pin(async move {
+                let stopped = match phase.wait_for(|phase| phase.stopped_at().is_some()).await {
+                    Ok(phase) => phase.stopped_at(),
+                    Err(_) => None,
+                };
+                match stopped {
+                    Some(at) => at,
+                    None => std::future::pending().await,
+                }
+            }),
+            stall: None,
+        }
+    }
+}
+
+impl<B> hyper::body::Body for StallGuard<B>
+where
+    B: hyper::body::Body + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Data = B::Data;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<B::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
+            this.last_frame = Instant::now();
+            if let Some(stall) = &mut this.stall {
+                stall
+                    .as_mut()
+                    .reset(this.last_frame + UPLOAD_STALL_AFTER_STOP);
+            }
+            return Poll::Ready(frame.map(|frame| frame.map_err(Into::into)));
+        }
+        if this.stall.is_none()
+            && let Poll::Ready(stopped) = this.stopped.as_mut().poll(cx)
+        {
+            let from = stopped.max(this.last_frame);
+            this.stall = Some(Box::pin(tokio::time::sleep_until(
+                from + UPLOAD_STALL_AFTER_STOP,
+            )));
+        }
+        match &mut this.stall {
+            Some(stall) => {
+                ready!(stall.as_mut().poll(cx));
+                Poll::Ready(Some(Err(
+                    "the request body sent nothing after the server stopped".into(),
+                )))
+            }
+            None => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Whether the links have run long enough that the fleet holds every vehicle that is flying.
@@ -349,7 +533,8 @@ mod tests {
         IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
         VehicleOrigin, VehicleSnapshot, VehicleStates,
     };
-    use tokio::io::DuplexStream;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
 
@@ -634,5 +819,285 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), listener.accept())
             .await
             .expect("a closed connection frees its slot");
+    }
+
+    /// One scheduling tick on the paused clock: the margin a deadline may take to land.
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// A response body larger than any in-memory pipe the tests open.
+    const LARGE_BODY: usize = 1 << 20;
+
+    /// Hands out in-memory connections the test dials, so the test keeps each client end.
+    struct Dialed(mpsc::UnboundedReceiver<DuplexStream>);
+
+    impl Accept for Dialed {
+        type Io = DuplexStream;
+
+        async fn accept(&mut self) -> io::Result<(DuplexStream, SocketAddr)> {
+            match self.0.recv().await {
+                Some(io) => Ok((io, SocketAddr::from(([127, 0, 0, 1], 9)))),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// `serve` over [`Dialed`] connections until [`InMemory::stop`].
+    struct InMemory {
+        dial: mpsc::UnboundedSender<DuplexStream>,
+        stop: Option<oneshot::Sender<()>>,
+        serve: tokio::task::JoinHandle<()>,
+    }
+
+    impl InMemory {
+        fn start(router: Router) -> InMemory {
+            let (dial, dialed) = mpsc::unbounded_channel();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let (listener, _lost) = WatchedListener::new(Dialed(dialed), MAX_CONNECTIONS);
+            let serve = tokio::spawn(serve(listener, router, async move {
+                let _ = stopped.await;
+            }));
+            InMemory {
+                dial,
+                stop: Some(stop),
+                serve,
+            }
+        }
+
+        /// A new client connection whose pipe holds `capacity` bytes each way.
+        fn connect(&self, capacity: usize) -> DuplexStream {
+            let (server, client) = tokio::io::duplex(capacity);
+            self.dial.send(server).unwrap();
+            client
+        }
+
+        /// Fires the stop and answers when it fired.
+        fn stop(&mut self) -> Instant {
+            self.stop.take().unwrap().send(()).unwrap();
+            Instant::now()
+        }
+    }
+
+    /// The response head, `None` when the connection ended before a whole head came.
+    async fn response_head(client: &mut DuplexStream) -> Option<String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            match client.read(&mut byte).await {
+                Ok(1) => head.push(byte[0]),
+                _ => return None,
+            }
+        }
+        Some(String::from_utf8(head).unwrap())
+    }
+
+    /// Everything the connection still delivers until it ends.
+    async fn rest_of(client: &mut DuplexStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let _ = client.read_to_end(&mut bytes).await;
+        bytes
+    }
+
+    /// `GET /work` tells `entered` it started, works for `work` on the tokio clock, then answers
+    /// `answer`.
+    fn working(entered: mpsc::UnboundedSender<()>, work: Duration, answer: Vec<u8>) -> Router {
+        Router::new().route(
+            "/work",
+            axum::routing::get(move || {
+                let entered = entered.clone();
+                let answer = answer.clone();
+                async move {
+                    entered.send(()).unwrap();
+                    tokio::time::sleep(work).await;
+                    answer
+                }
+            }),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_ends_within_the_deadline_completes() {
+        let (entered, mut started) = mpsc::unbounded_channel();
+        let work = DRAIN_DEADLINE - Duration::from_secs(2);
+        let mut server = InMemory::start(working(entered, work, b"done".to_vec()));
+        let mut client = server.connect(64 * 1024);
+        client
+            .write_all(b"GET /work HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+
+        let stopped = server.stop();
+        let head = response_head(&mut client)
+            .await
+            .expect("a handler that ends within the deadline answers");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(
+            head.to_ascii_lowercase().contains("content-length: 4\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            rest_of(&mut client).await,
+            b"done",
+            "the whole body is written"
+        );
+        assert!(stopped.elapsed() >= work, "the work ran after the stop");
+        tokio::time::timeout_at(stopped + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect("serve returns once the request completed")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_still_open_after_the_drain_deadline_is_dropped() {
+        let router = Router::new()
+            .route("/small", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/large",
+                axum::routing::get(|| async { vec![b'x'; LARGE_BODY] }),
+            );
+        let mut server = InMemory::start(router);
+
+        let mut idle = server.connect(64 * 1024);
+        idle.write_all(b"GET /small HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        let head = response_head(&mut idle).await.unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let mut body = [0u8; 2];
+        idle.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"ok", "the keep-alive connection is idle now");
+
+        let mut stalled = server.connect(1024);
+        stalled
+            .write_all(b"GET /large HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        let head = response_head(&mut stalled)
+            .await
+            .expect("the handler returned its head");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+        let stopped = server.stop();
+        tokio::time::timeout_at(stopped + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect(
+                "serve returns within DRAIN_DEADLINE of the stop although a client stopped \
+                 reading its body",
+            )
+            .unwrap();
+        let delivered = rest_of(&mut stalled).await;
+        assert!(
+            delivered.len() < LARGE_BODY,
+            "the stalled body was cut, not finished: {} bytes",
+            delivered.len()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_handler_is_never_cut_by_the_deadline() {
+        let (entered, mut started) = mpsc::unbounded_channel();
+        let work = Duration::from_secs(12);
+        let mut server = InMemory::start(working(entered, work, vec![b'x'; LARGE_BODY]));
+        let mut client = server.connect(1024);
+        client
+            .write_all(b"GET /work HTTP/1.1\r\nHost: gcs\r\n\r\n")
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+
+        let stopped = server.stop();
+        let head = response_head(&mut client)
+            .await
+            .expect("the running handler's connection is not cut");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let answered = Instant::now();
+        assert!(
+            answered.duration_since(stopped) >= DRAIN_DEADLINE,
+            "the handler ran past the deadline and still answered"
+        );
+
+        tokio::time::timeout_at(answered + DRAIN_DEADLINE + TICK, &mut server.serve)
+            .await
+            .expect(
+                "after the handler answered, its body gets one more DRAIN_DEADLINE, then serve \
+                 returns",
+            )
+            .unwrap();
+        let delivered = rest_of(&mut client).await;
+        assert!(
+            delivered.len() < LARGE_BODY,
+            "the body nobody read was dropped: {} bytes",
+            delivered.len()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_body_that_stalls_after_stop_errors() {
+        let (entered, mut started) = mpsc::unbounded_channel::<()>();
+        let (read, mut body_read) = mpsc::unbounded_channel::<Result<usize, String>>();
+        let router = Router::new().route(
+            "/upload",
+            axum::routing::post(move |body: axum::body::Body| {
+                let entered = entered.clone();
+                let read = read.clone();
+                async move {
+                    entered.send(()).unwrap();
+                    let result = axum::body::to_bytes(body, usize::MAX)
+                        .await
+                        .map(|bytes| bytes.len())
+                        .map_err(|error| error.to_string());
+                    let status = if result.is_ok() {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::BAD_REQUEST
+                    };
+                    read.send(result).unwrap();
+                    status
+                }
+            }),
+        );
+        let mut server = InMemory::start(router);
+        let mut client = server.connect(64 * 1024);
+        client
+            .write_all(b"POST /upload HTTP/1.1\r\nHost: gcs\r\nContent-Length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        client.write_all(&[b'y'; 10]).await.unwrap();
+        started.recv().await.unwrap();
+
+        assert!(
+            tokio::time::timeout(UPLOAD_STALL_AFTER_STOP * 2, body_read.recv())
+                .await
+                .is_err(),
+            "before a stop a silent body is left alone"
+        );
+
+        let stopped = server.stop();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        client.write_all(&[b'y'; 10]).await.unwrap();
+        let last_frame = Instant::now();
+        assert!(last_frame > stopped);
+        assert!(
+            tokio::time::timeout_at(
+                last_frame + UPLOAD_STALL_AFTER_STOP - TICK,
+                body_read.recv()
+            )
+            .await
+            .is_err(),
+            "the stall counts from the later of the stop and the last frame"
+        );
+        let result = tokio::time::timeout_at(
+            last_frame + UPLOAD_STALL_AFTER_STOP + TICK,
+            body_read.recv(),
+        )
+        .await
+        .expect("a body silent for UPLOAD_STALL_AFTER_STOP after the stop ends")
+        .expect("the handler ran to its own end");
+        assert!(
+            result.is_err(),
+            "the silent body ends with an error, not as data: {result:?}"
+        );
+        drop(client);
+        server.serve.abort();
     }
 }

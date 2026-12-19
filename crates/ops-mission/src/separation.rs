@@ -80,16 +80,16 @@ struct Leg {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Shape {
+pub(crate) enum Shape {
     Point(Utmk),
     Line(Utmk, Utmk),
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Segment {
-    shape: Shape,
-    low: f64,
-    high: f64,
+pub(crate) struct Segment {
+    pub(crate) shape: Shape,
+    pub(crate) low: f64,
+    pub(crate) high: f64,
 }
 
 /// The approaches of every pair of legs of `plans`. Refused with the plans' issues when a leg
@@ -258,7 +258,7 @@ fn span(alts: &[Option<f64>]) -> (f64, f64) {
     )
 }
 
-fn segments(points: &[(Utmk, Option<f64>)]) -> Vec<Segment> {
+pub(crate) fn segments(points: &[(Utmk, Option<f64>)]) -> Vec<Segment> {
     if let [(p, alt)] = points {
         let (low, high) = span(&[*alt]);
         return vec![Segment {
@@ -285,14 +285,14 @@ fn segments(points: &[(Utmk, Option<f64>)]) -> Vec<Segment> {
         .collect()
 }
 
-struct Found {
-    horizontal: f64,
-    vertical: f64,
-    at: Utmk,
-    conflict: bool,
+pub(crate) struct Found {
+    pub(crate) horizontal: f64,
+    pub(crate) vertical: f64,
+    pub(crate) at: Utmk,
+    pub(crate) conflict: bool,
 }
 
-fn closest(a: &[Segment], b: &[Segment], minimum: SeparationMinimum) -> Option<Found> {
+pub(crate) fn closest(a: &[Segment], b: &[Segment], minimum: SeparationMinimum) -> Option<Found> {
     let mut best: Option<(f64, f64, Utmk)> = None;
     let mut worst: Option<(f64, f64, Utmk)> = None;
     let below = |h: f64, v: f64, than: Option<(f64, f64, Utmk)>| {
@@ -358,13 +358,13 @@ fn bbox_gap(a: &Segment, b: &Segment) -> f64 {
     dx.hypot(dy)
 }
 
-fn dist(a: Utmk, b: Utmk) -> f64 {
+pub(crate) fn dist(a: Utmk, b: Utmk) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
 /// The distance between two shapes and the closest point on each, as GEOS `DistanceOp` picks them
 /// (JTS `Distance.segmentToSegment`, `LineSegment.closestPoint(s)`).
-fn nearest(a: Shape, b: Shape) -> (f64, Utmk, Utmk) {
+pub(crate) fn nearest(a: Shape, b: Shape) -> (f64, Utmk, Utmk) {
     match (a, b) {
         (Shape::Point(p), Shape::Point(q)) => (dist(p, q), p, q),
         (Shape::Point(p), Shape::Line(c, d)) => {
@@ -380,7 +380,7 @@ fn nearest(a: Shape, b: Shape) -> (f64, Utmk, Utmk) {
     }
 }
 
-fn point_to_segment(p: Utmk, a: Utmk, b: Utmk) -> f64 {
+pub(crate) fn point_to_segment(p: Utmk, a: Utmk, b: Utmk) -> f64 {
     if a == b {
         return dist(p, a);
     }
@@ -403,7 +403,7 @@ fn envelopes_meet(a: Utmk, b: Utmk, c: Utmk, d: Utmk) -> bool {
         && c.y.min(d.y) <= a.y.max(b.y)
 }
 
-fn segment_to_segment(a: Utmk, b: Utmk, c: Utmk, d: Utmk) -> f64 {
+pub(crate) fn segment_to_segment(a: Utmk, b: Utmk, c: Utmk, d: Utmk) -> f64 {
     let mut crossing = false;
     if envelopes_meet(a, b, c, d) {
         let denom = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
@@ -444,7 +444,7 @@ fn closest_point(p: Utmk, a: Utmk, b: Utmk) -> Utmk {
     if dist(a, p) < dist(b, p) { a } else { b }
 }
 
-fn closest_points(a0: Utmk, a1: Utmk, b0: Utmk, b1: Utmk) -> (Utmk, Utmk) {
+pub(crate) fn closest_points(a0: Utmk, a1: Utmk, b0: Utmk, b1: Utmk) -> (Utmk, Utmk) {
     if let Some(p) = intersection(a0, a1, b0, b1) {
         return (p, p);
     }

@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep file:line in panics; the cache is about a tenth smaller than with full debuginfo.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   ubuntu:
@@ -25,10 +27,36 @@ jobs:
     steps: &rust-steps
       - uses: actions/checkout@v5
       - run: rustup toolchain install
+      # Only main saves: a PR's cache serves that PR alone and evicts main's from the 10 GB store.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # nextest runs every test binary at once instead of one after another.
+      - run: cargo nextest run --workspace --profile ci
+      - name: flaky tests
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          junit = Path("target/nextest/ci/junit.xml")
+          if junit.exists():
+              cases = ET.parse(junit).getroot().iter("testcase")
+              flaky = [f"{c.get('classname')} {c.get('name')}" for c in cases if c.find("flakyFailure") is not None or c.find("flakyError") is not None]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"### Flaky tests (failed once, passed on retry): {len(flaky)}\n")
+                  summary.writelines(f"- `{name}`\n" for name in flaky)
+              for name in flaky:
+                  print(f"::warning title=flaky test::{name} failed once and passed on retry")
+      # nextest does not run doctests.
+      - run: cargo test --workspace --doc
 
   windows:
     runs-on: windows-latest

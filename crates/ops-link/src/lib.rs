@@ -42,6 +42,8 @@ pub use signing::{
     KEY_IN_USE, LOAD_MARGIN, MemorySigningTimestamps, RETIRED_KEY_TTL, SIGNING_PENDING,
     SIGNING_SAVE_EVERY, SharedSigning, SigningPhase, SigningTrouble,
 };
+/// What [`LinkManager::upload_rally`] and [`LinkManager::download_rally`] carry.
+pub use simi_mavlink::RallyItem;
 pub use stream::{StreamGroup, StreamRate, StreamRates};
 pub use transport::{
     Connect, Destination, EndpointConnector, EndpointTransport, Inbound, SerialPortInfo, Transport,

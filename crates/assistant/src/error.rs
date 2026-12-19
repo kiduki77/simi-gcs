@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
+use crate::cards::{CardState, StaleReason};
 use crate::settings::ProviderId;
 use crate::voice::{TextRejection, VoiceMissing, WavRejection};
 
@@ -26,10 +27,30 @@ pub enum AssistantError {
     LocalOnly,
     /// The MCP endpoint never answers a browser page.
     BrowserRefused,
+    /// A turn carried an image, and the caller's own preferences did not read as consenting to
+    /// send it to an external provider. Nothing reached a provider.
+    ImageConsentRequired,
     /// A tool call found the operator's session ended (logout, expiry, or a role change), so the
     /// conversation is closed.
     SessionEnded,
+    /// No card by that id belongs to the caller.
+    CardNotFound,
+    /// The card was approved at or after its expiry. Nothing was sent.
+    CardExpired,
+    /// The card already ran, is running, or can no longer run.
+    CardNotPending(CardState),
+    /// A basis value changed or could not be read. Nothing was sent.
+    CardStale {
+        source_id: String,
+        path: String,
+        reason: StaleReason,
+    },
+    /// The tool of one of the card's requests is no longer a card tool for the same route.
+    /// Nothing was sent.
+    CardRouteUnavailable(String),
     Storage,
+    /// The card's task panicked; the card ended `interrupted`.
+    Internal,
     /// A transcribe body over the byte cap, or more than 30 s of audio.
     SpeechAudioTooLarge,
     SpeechAudioInvalid(WavRejection),
@@ -70,8 +91,14 @@ impl DomainError for AssistantError {
             AssistantError::UnknownProvider => "unknown_assistant_provider",
             AssistantError::LocalOnly => "local_only",
             AssistantError::BrowserRefused => "browser_refused",
+            AssistantError::ImageConsentRequired => "external_image_consent_required",
             AssistantError::SessionEnded => "assistant_session_ended",
-            AssistantError::Storage => "internal_error",
+            AssistantError::CardNotFound => "card_not_found",
+            AssistantError::CardExpired => "card_expired",
+            AssistantError::CardNotPending(_) => "card_not_pending",
+            AssistantError::CardStale { .. } => "card_stale",
+            AssistantError::CardRouteUnavailable(_) => "card_route_unavailable",
+            AssistantError::Storage | AssistantError::Internal => "internal_error",
             AssistantError::SpeechAudioTooLarge => "speech_audio_too_large",
             AssistantError::SpeechAudioInvalid(_) => "speech_audio_invalid",
             AssistantError::SpeechBusy => "speech_busy",
@@ -85,9 +112,13 @@ impl DomainError for AssistantError {
 
     fn status(&self) -> StatusCode {
         match self {
-            AssistantError::ConversationNotFound | AssistantError::UnknownProvider => {
-                StatusCode::NOT_FOUND
-            }
+            AssistantError::ConversationNotFound
+            | AssistantError::UnknownProvider
+            | AssistantError::CardNotFound => StatusCode::NOT_FOUND,
+            AssistantError::CardExpired
+            | AssistantError::CardNotPending(_)
+            | AssistantError::CardStale { .. }
+            | AssistantError::CardRouteUnavailable(_) => StatusCode::CONFLICT,
             AssistantError::NoProvider
             | AssistantError::Unreachable(_)
             | AssistantError::SpeechModelMissing
@@ -104,9 +135,11 @@ impl DomainError for AssistantError {
             AssistantError::OutputRejected(_) => StatusCode::BAD_GATEWAY,
             AssistantError::TurnTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
-            AssistantError::LocalOnly | AssistantError::BrowserRefused => StatusCode::FORBIDDEN,
+            AssistantError::LocalOnly
+            | AssistantError::BrowserRefused
+            | AssistantError::ImageConsentRequired => StatusCode::FORBIDDEN,
             AssistantError::SessionEnded => StatusCode::UNAUTHORIZED,
-            AssistantError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+            AssistantError::Storage | AssistantError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -115,14 +148,32 @@ impl DomainError for AssistantError {
         if let Some(provider) = self.provider() {
             params.insert("provider".to_owned(), provider.as_str().into());
         }
-        let reason = match self {
-            AssistantError::SpeechAudioInvalid(reason) => Some(reason.as_str()),
-            AssistantError::SpeechTextInvalid(reason) => Some(reason.as_str()),
-            AssistantError::SpeechVoiceMissing(reason) => Some(reason.as_str()),
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            params.insert("reason".to_owned(), reason.into());
+        match self {
+            AssistantError::CardNotPending(state) => {
+                params.insert("state".to_owned(), state.as_str().into());
+            }
+            AssistantError::CardStale {
+                source_id,
+                path,
+                reason,
+            } => {
+                params.insert("source_id".to_owned(), source_id.as_str().into());
+                params.insert("path".to_owned(), path.as_str().into());
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            AssistantError::CardRouteUnavailable(tool) => {
+                params.insert("tool".to_owned(), tool.as_str().into());
+            }
+            AssistantError::SpeechAudioInvalid(reason) => {
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            AssistantError::SpeechTextInvalid(reason) => {
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            AssistantError::SpeechVoiceMissing(reason) => {
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            _ => {}
         }
         params
     }

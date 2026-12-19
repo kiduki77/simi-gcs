@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use simi_http::{ApiError, DomainError, Params};
 use simi_store::{ConstraintKind, StoreError};
 
+use crate::preferences::{PreferenceFieldError, PreferenceFieldErrors};
 use crate::signup::{FieldError, SignupFieldErrors};
 
 /// Every refusal the accounts routes and the session check make.
@@ -39,6 +40,9 @@ pub enum AuthError {
     /// The signup form broke a field rule. `params.errors` lists each field
     /// and why ([`SignupFieldErrors`]).
     InvalidSignup(Vec<FieldError>),
+    /// A preferences PATCH had bad fields. `params.errors` lists each field
+    /// and why ([`PreferenceFieldErrors`]); nothing was saved.
+    InvalidPreferences(Vec<PreferenceFieldError>),
     /// The change would leave no admin.
     LastAdmin,
     /// An admin resets their own password with the password change, which
@@ -76,6 +80,7 @@ impl DomainError for AuthError {
             AuthError::InvalidUsername => "invalid_username",
             AuthError::UsernameTaken => "username_taken",
             AuthError::InvalidSignup(_) => "invalid_signup",
+            AuthError::InvalidPreferences(_) => "invalid_preferences",
             AuthError::LastAdmin => "last_admin",
             AuthError::CannotResetSelf => "cannot_reset_self",
             AuthError::UserNotFound => "user_not_found",
@@ -110,6 +115,7 @@ impl DomainError for AuthError {
             | AuthError::PasswordUnchanged
             | AuthError::InvalidUsername
             | AuthError::InvalidSignup(_)
+            | AuthError::InvalidPreferences(_)
             | AuthError::InvalidServiceTokenName => StatusCode::UNPROCESSABLE_ENTITY,
             AuthError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -122,15 +128,14 @@ impl DomainError for AuthError {
                 params.insert("retry_after_s".to_owned(), (*retry_after_s).into());
             }
             AuthError::InvalidSignup(errors) => {
-                let errors = SignupFieldErrors {
+                params = object(SignupFieldErrors {
                     errors: errors.clone(),
-                };
-                let serde_json::Value::Object(fields) =
-                    serde_json::to_value(errors).expect("field errors serialize")
-                else {
-                    unreachable!("a struct serializes to an object")
-                };
-                params = fields;
+                });
+            }
+            AuthError::InvalidPreferences(errors) => {
+                params = object(PreferenceFieldErrors {
+                    errors: errors.clone(),
+                });
             }
             _ => {}
         }
@@ -138,7 +143,7 @@ impl DomainError for AuthError {
     }
 
     /// The rows for login, the session check, the first admin, signup, user
-    /// management, and password change. Preferences come with G3-03.
+    /// management, password change, and preferences.
     fn situations() -> &'static [&'static str] {
         &[
             "auth_invalid_credentials",
@@ -167,8 +172,23 @@ impl DomainError for AuthError {
             "auth_dependencies_current_account_password_change_required",
             "auth_current_password_incorrect",
             "auth_password_unchanged",
+            "auth_invalid_language",
+            "auth_invalid_theme",
+            "auth_invalid_start_location",
+            // The old `domain` preference is gone, so the key is refused as
+            // an unknown one with `validation_error`.
+            "auth_invalid_domain",
         ]
     }
+}
+
+fn object(params: impl serde::Serialize) -> Params {
+    let serde_json::Value::Object(fields) =
+        serde_json::to_value(params).expect("field errors serialize")
+    else {
+        unreachable!("a struct serializes to an object")
+    };
+    fields
 }
 
 impl IntoResponse for AuthError {

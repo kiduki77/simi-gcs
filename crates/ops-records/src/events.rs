@@ -88,6 +88,22 @@ pub enum EventKind {
     VideoServerRestarted {
         restarts: u32,
     },
+    /// An archive check found problem sorties or orphans.
+    ArchiveProblemsFound {
+        depth: crate::check::CheckDepth,
+        files_missing: u64,
+        hash_mismatch: u64,
+        orphans: u64,
+    },
+    /// Free space on the volume that holds `var` fell below the admin's threshold.
+    StorageLow {
+        free_bytes: u64,
+        threshold_bytes: u64,
+    },
+    /// Free space rose back above the threshold plus 10%.
+    StorageRecovered {
+        free_bytes: u64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -103,10 +119,13 @@ pub enum EventKindName {
     EventsDropped,
     MessagesDropped,
     VideoServerRestarted,
+    ArchiveProblemsFound,
+    StorageLow,
+    StorageRecovered,
 }
 
 impl EventKindName {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 12] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -116,6 +135,9 @@ impl EventKindName {
         Self::EventsDropped,
         Self::MessagesDropped,
         Self::VideoServerRestarted,
+        Self::ArchiveProblemsFound,
+        Self::StorageLow,
+        Self::StorageRecovered,
     ];
 
     fn as_str(self) -> &'static str {
@@ -129,6 +151,9 @@ impl EventKindName {
             Self::EventsDropped => "events_dropped",
             Self::MessagesDropped => "messages_dropped",
             Self::VideoServerRestarted => "video_server_restarted",
+            Self::ArchiveProblemsFound => "archive_problems_found",
+            Self::StorageLow => "storage_low",
+            Self::StorageRecovered => "storage_recovered",
         }
     }
 
@@ -149,6 +174,9 @@ impl EventKind {
             Self::EventsDropped { .. } => EventKindName::EventsDropped,
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
             Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
+            Self::ArchiveProblemsFound { .. } => EventKindName::ArchiveProblemsFound,
+            Self::StorageLow { .. } => EventKindName::StorageLow,
+            Self::StorageRecovered { .. } => EventKindName::StorageRecovered,
         }
     }
 
@@ -194,6 +222,22 @@ impl EventKind {
                 json!({ "count": count })
             }
             Self::VideoServerRestarted { restarts } => json!({ "restarts": restarts }),
+            Self::ArchiveProblemsFound {
+                depth,
+                files_missing,
+                hash_mismatch,
+                orphans,
+            } => json!({
+                "depth": depth,
+                "files_missing": files_missing,
+                "hash_mismatch": hash_mismatch,
+                "orphans": orphans,
+            }),
+            Self::StorageLow {
+                free_bytes,
+                threshold_bytes,
+            } => json!({ "free_bytes": free_bytes, "threshold_bytes": threshold_bytes }),
+            Self::StorageRecovered { free_bytes } => json!({ "free_bytes": free_bytes }),
         }
     }
 }

@@ -64,6 +64,25 @@ impl FirmwareVersion {
     }
 }
 
+/// The build of a flight controller's software, from the same AUTOPILOT_VERSION frame as its
+/// [`FirmwareVersion`]: `flight_sw_version` whole, with the build type in its last byte, and
+/// `flight_custom_version` as the bytes the vehicle sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FirmwareBuild {
+    pub sw_version: u32,
+    pub custom_version: [u8; 8],
+}
+
+impl FirmwareBuild {
+    /// `None` when `flight_sw_version` is zero.
+    pub fn from_autopilot_version(version: &AUTOPILOT_VERSION_DATA) -> Option<Self> {
+        (version.flight_sw_version != 0).then_some(Self {
+            sw_version: version.flight_sw_version,
+            custom_version: version.flight_custom_version,
+        })
+    }
+}
+
 /// PX4 releases (major, minor) whose mission and fence round trip passed the SITL scenario
 /// `parity/e2e/scenarios/mission_roundtrip_wire.py`. Add a release only in the PR that runs that
 /// scenario on it. Uploads to any other PX4 release are refused (spec A-24).
@@ -148,6 +167,37 @@ mod tests {
                 Profile::from_heartbeat(&heartbeat(autopilot, MavType::MAV_TYPE_QUADROTOR));
             assert_eq!(profile, Profile::Unresolved, "{autopilot:?}");
         }
+    }
+
+    #[test]
+    fn build_comes_with_the_version() {
+        let frame = AUTOPILOT_VERSION_DATA {
+            flight_sw_version: u32::from_be_bytes([4, 6, 3, 192]),
+            flight_custom_version: [0x61, 0x62, 0x63, 0x64, 0x31, 0x32, 0x33, 0x34],
+            ..AUTOPILOT_VERSION_DATA::default()
+        };
+        assert_eq!(
+            FirmwareBuild::from_autopilot_version(&frame),
+            Some(FirmwareBuild {
+                sw_version: 0x0406_03c0,
+                custom_version: *b"abcd1234",
+            })
+        );
+        assert_eq!(
+            FirmwareVersion::from_autopilot_version(&frame),
+            Some(FirmwareVersion {
+                major: 4,
+                minor: 6,
+                patch: 3
+            })
+        );
+
+        let unknown = AUTOPILOT_VERSION_DATA {
+            flight_custom_version: *b"abcd1234",
+            ..AUTOPILOT_VERSION_DATA::default()
+        };
+        assert_eq!(FirmwareBuild::from_autopilot_version(&unknown), None);
+        assert_eq!(FirmwareVersion::from_autopilot_version(&unknown), None);
     }
 
     #[test]

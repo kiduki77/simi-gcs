@@ -20,6 +20,7 @@ fn sample(verb: Verb) -> Command {
         Verb::Disarm => Command::Disarm,
         Verb::Takeoff => Command::Takeoff {
             alt_m: AltM::new(10.0).unwrap(),
+            permit: None,
         },
         Verb::Land => Command::Land,
         Verb::Rtl => Command::Rtl,
@@ -39,6 +40,7 @@ fn sample(verb: Verb) -> Command {
             lat: lat(),
             lon: lon(),
             alt_m: AltM::new(30.0).unwrap(),
+            permit: None,
         },
         Verb::LandHere => Command::LandHere {
             lat: lat(),
@@ -46,6 +48,7 @@ fn sample(verb: Verb) -> Command {
         },
         Verb::ChangeAltitude => Command::ChangeAltitude {
             alt_m: AltM::new(25.0).unwrap(),
+            permit: None,
         },
         Verb::SetYaw => Command::SetYaw {
             target: YawTarget::Absolute(HeadingDeg::new(90.0).unwrap()),

@@ -6,7 +6,7 @@
 //! in [`KNOWN`] by why they differ, and a listed case that starts to match fails the test too.
 
 use ops_mission::PlanIssueCode;
-use ops_mission::plan::PlanPoint;
+use ops_mission::plan::{PlanPoint, SurveyBasis};
 use ops_mission::survey::LineSegment;
 use ops_mission::survey::{CorridorSurvey, plan_corridor_survey};
 use serde::Deserialize;
@@ -261,7 +261,48 @@ fn check(case: &Value) -> Result<bool, Diff> {
         got.intent.current_path().is_some(),
         "path is current".into(),
     )?;
+    ensure_basis(got.intent.basis.as_ref(), &old["basis"]).map_err(Diff::Other)?;
     Ok(true)
+}
+
+/// The basis spec appendix C-1 checks the camera against: present exactly when the old planner
+/// attached a survey basis, with the same fields.
+fn ensure_basis(got: Option<&SurveyBasis>, old: &Value) -> Result<(), String> {
+    let Some(got) = got else {
+        return match old.is_null() {
+            true => Ok(()),
+            false => Err("old planned a basis, Simi none".into()),
+        };
+    };
+    if old.is_null() {
+        return Err("Simi planned a basis, old none".into());
+    }
+    let got = serde_json::to_value(got).unwrap();
+    for key in [
+        "survey_id",
+        "line_first",
+        "line_last",
+        "line_total",
+        "georeferencing",
+        "camera",
+    ] {
+        if got[key] != old[key] {
+            return Err(format!("basis {key}: {} vs {}", got[key], old[key]));
+        }
+    }
+    for key in [
+        "target_gsd_m_per_px",
+        "front_overlap",
+        "side_overlap",
+        "gimbal_pitch_deg",
+        "trigger_distance_m",
+    ] {
+        let (g, o) = (got[key].as_f64().unwrap(), old[key].as_f64().unwrap());
+        if (g - o).abs() > 1e-9 {
+            return Err(format!("basis {key}: {g} vs {o}"));
+        }
+    }
+    Ok(())
 }
 
 #[test]

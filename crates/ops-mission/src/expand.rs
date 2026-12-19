@@ -119,6 +119,23 @@ pub(crate) fn expand_order(
     items
 }
 
+/// Where each `Land` of `items` lands, by index: the point and altitude of the positioned item
+/// before it, as the expanded mission carries them. A landing with nothing before it is left out.
+pub(crate) fn landings(
+    items: &[MissionItem],
+    launch: Option<PlanPoint>,
+) -> Vec<(usize, PlanPoint, PlanAltitude)> {
+    let mut last = None;
+    let mut landings = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if let (MissionItem::Land, Some((at, alt))) = (item, last) {
+            landings.push((index, at, alt));
+        }
+        step_items(item, launch, &mut last);
+    }
+    landings
+}
+
 #[expect(
     deprecated,
     reason = "DO_SET_ROI and DO_MOUNT_CONTROL are what the old GCS verified on SITL"
@@ -323,26 +340,24 @@ fn survey_items(
     items
 }
 
-/// The survey basis travels with the mission only when the lane flies exactly one survey, flown
-/// as planned: its path is current, it photographs at the basis's trigger distance, and every
-/// gimbal pitch from the one it starts with on matches the basis's pitch.
+/// The survey basis travels with the mission only when the lane flies exactly one survey, area or
+/// corridor, flown as planned: its path is current, it photographs at the basis's trigger
+/// distance, and every gimbal pitch from the one it starts with on matches the basis's pitch.
 fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
     let mut surveys = order
         .iter()
         .enumerate()
         .filter_map(|(at, (_, step))| match &step.item {
-            MissionItem::Intent {
-                intent: MissionIntent::Survey(survey),
-            } => Some((at, survey)),
+            MissionItem::Intent { intent } => Some((at, intent)),
             _ => None,
         });
     let (survey_at, survey) = surveys.next()?;
     if surveys.next().is_some() {
         return None;
     }
-    let basis = survey.basis.as_ref()?;
+    let basis = survey.basis()?;
     survey.current_path()?;
-    let PhotoTrigger::Distance { m } = survey.capture.photo else {
+    let PhotoTrigger::Distance { m } = survey.capture().photo else {
         return None;
     };
     if (m - basis.trigger_distance_m).abs() > TRIGGER_TOLERANCE_M {

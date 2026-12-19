@@ -5,10 +5,12 @@
 use std::sync::{Arc, OnceLock};
 
 use ops_api::{
-    ArmedGuard, LinkId, SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock,
-    VehicleOrigin, VehicleStates, VersionedKey,
+    AglLimit, AltitudeLimit, ArmedGuard, LimitUnreadable, LinkControl, LinkId, SafetyVerify,
+    SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock, UnverifiedCause,
+    VehicleOrigin, VehicleStates, VerifyReuse, VersionedKey,
 };
 use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
+use ops_mission::safety::VehicleTurns;
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
 use ops_vehicle::readiness::Sources;
@@ -20,6 +22,8 @@ use simi_http::BoxFuture;
 use simi_store::Store;
 use tokio::sync::watch;
 
+use super::platform::settings::{SectionSettings, Settings, SettingsSection};
+use super::safety::safety_links;
 use crate::config::PortRange;
 
 #[derive(Clone)]
@@ -49,6 +53,12 @@ pub struct Ops {
     pub udp_ports: PortRange,
     /// Signing's standing alerts join the list once `fleet-config` opens its signing.
     pub signings: Arc<OnceLock<fleet_config::VehicleSignings>>,
+    /// Each vehicle's one turn for safety previews, pushes, start checks and readiness reads.
+    pub turns: VehicleTurns,
+    /// The mission start check the commander asks, bound once the safety routes are assembled.
+    pub verify: Arc<OnceLock<Arc<dyn SafetyVerify>>>,
+    /// The link safety work reads on while it holds the vehicle's turn.
+    pub safety_link: Arc<dyn LinkControl>,
     /// The A-23 arm hook the commander asks, bound once the fleet agent exists.
     pub log_yield: Arc<OnceLock<Arc<dyn LogYield>>>,
 }
@@ -89,6 +99,8 @@ impl Ops {
             fences.subscribe(),
         );
         tokio::spawn(forward_events(fleet.clone(), recorder.clone()));
+        let turns = VehicleTurns::new();
+        let verify = Arc::new(OnceLock::new());
         // The companion log download hook arrives with the fleet agent.
         let log_yield = Arc::new(OnceLock::new());
         let commander = Commander::new(
@@ -96,6 +108,8 @@ impl Ops {
             Arc::new(manager.clone()),
             fences.subscribe(),
             Some(Arc::new(LateLogYield(Arc::clone(&log_yield)))),
+            Arc::new(LateVerify(Arc::clone(&verify))),
+            Arc::new(SettingsAltitudeLimit::new(Settings::new(store.clone()))),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));
@@ -119,9 +133,10 @@ impl Ops {
             vec![Arc::new(signing_alerts)],
             Arc::new(SystemClock),
         );
+        let safety = safety_links(Arc::new(manager.clone()), turns.clone());
         let readiness = ReadinessJudge::spawn(Sources {
             states: Arc::clone(&vehicles),
-            link: Arc::new(manager.clone()),
+            link: safety.readiness,
             onboard: onboard.clone(),
             fences: fences.subscribe(),
             ports: Vec::new(),
@@ -143,8 +158,28 @@ impl Ops {
             readiness,
             udp_ports,
             signings,
+            turns,
+            verify,
+            safety_link: safety.safety,
             log_yield,
         })
+    }
+}
+
+/// The mission entry check, bound once `ops-mission`'s safety verification is assembled. Before
+/// that, which is only the moment the server starts, every check is a passing refusal.
+struct LateVerify(Arc<OnceLock<Arc<dyn SafetyVerify>>>);
+
+impl SafetyVerify for LateVerify {
+    fn verify(
+        &self,
+        sysid: Sysid,
+        reuse: VerifyReuse,
+    ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
+        match self.0.get() {
+            Some(verify) => verify.verify(sysid, reuse),
+            None => Box::pin(async { Err(UnverifiedCause::Unreadable { name: None }) }),
+        }
     }
 }
 
@@ -312,3 +347,38 @@ impl fleet_config::SigningLinks for ManagerSigning {
         })
     }
 }
+
+/// The altitude limit commands are judged against: the map settings' `default_max_agl_m`, read
+/// on every call (spec C-9).
+pub(crate) struct SettingsAltitudeLimit {
+    settings: Settings,
+}
+
+impl SettingsAltitudeLimit {
+    pub(crate) fn new(settings: Settings) -> Self {
+        Self { settings }
+    }
+}
+
+impl AltitudeLimit for SettingsAltitudeLimit {
+    /// Unreadable settings are no limit, never a made-up one.
+    fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
+        Box::pin(async {
+            match self.settings.read(SettingsSection::Map).await {
+                Ok(view) => match view.settings {
+                    SectionSettings::Map(map) => {
+                        AglLimit::new(map.altitude.default_max_agl_m).ok_or(LimitUnreadable)
+                    }
+                    _ => unreachable!("the map section reads as map settings"),
+                },
+                Err(error) => {
+                    tracing::warn!(?error, "map settings unreadable; no altitude limit known");
+                    Err(LimitUnreadable)
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod altitude_tests;

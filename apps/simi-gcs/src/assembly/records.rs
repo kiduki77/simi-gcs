@@ -6,6 +6,8 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
+use catalog::Catalog;
+use catalog_api::{CatalogRead, PartKind};
 use fleet_agent::sorties::{
     Chunk, ChunkError as WireChunkError, FlightLogYieldError, ListingError as WireError,
     RejectedSortie, ReleaseAnswer as WireReleaseAnswer, ReleaseReason, SortieFile,
@@ -13,9 +15,19 @@ use fleet_agent::sorties::{
     SortieState, Stamp, fetch_chunk, list_sorties, release_sortie, yield_flight_log,
 };
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
+use fleet_registry::Payloads;
 use fleet_registry::Registry;
 use ops_api::Sysid;
+use ops_records::archive_io::{
+    ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, FlownPlanAnswer, STAGING_DIR,
+    SortieArchives, TransferLimits,
+};
 use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
+use ops_records::cache::{
+    CACHE_FILE, DEFER_RECHECK, DerivedStep, Filler, FillerTask, Registered, SortieCache,
+};
+use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
+use ops_records::delete::{DeletionParts, Deletions};
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
@@ -27,9 +39,11 @@ use ops_records::release::{
 use ops_records::retrieval::{
     CHUNK_BYTES, ChunkError, ChunkRequest, CompanionFilesPort, RetrievalParts, Retrievals,
 };
+use ops_records::tracks::MapTrackStep;
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
+use simi_identity::{GcsIdentity, RecordDomain};
 use simi_store::{Store, StoreError};
 use tokio::sync::mpsc;
 
@@ -76,21 +90,162 @@ pub async fn retrievals(
         listings: port.clone(),
         files: port.clone(),
         releases: port,
+        on_deleted: Arc::clone(&on_indexed),
         on_indexed,
         chunk_bytes: CHUNK_BYTES,
     })
     .await
 }
 
+/// The derived sortie cache at `path` and the steps it is made for. The filler must run exactly
+/// these steps, so the tables it writes are the tables the cache has.
+pub async fn sortie_cache(
+    path: &Path,
+) -> Result<(SortieCache, Vec<Arc<dyn DerivedStep>>), StoreError> {
+    let steps: Vec<Arc<dyn DerivedStep>> = vec![Arc::new(MapTrackStep)];
+    let cache = SortieCache::open(path, &steps).await?;
+    Ok((cache, steps))
+}
+
+/// The derived sortie cache under `var` and its running filler over the steps of
+/// [`sortie_cache`]. The cache holds derived data only, outside the backup: deleting it rebuilds
+/// it from the archive.
+pub async fn start_sortie_cache(
+    store: &Store,
+    var: &Path,
+    registry: &Registry,
+    ops: &Ops,
+) -> Result<(SortieCache, FillerTask), StoreError> {
+    let (cache, steps) = sortie_cache(&var.join(CACHE_FILE)).await?;
+    let filler = Filler {
+        cache: cache.clone(),
+        index: store.clone(),
+        archive: Archive::new(var.join(ARCHIVE_DIR)),
+        guard: ops.guard.clone(),
+        registered: registered(registry),
+        steps,
+    }
+    .spawn();
+    Ok((cache, filler))
+}
+
+/// Sortie deletion, over the retrievals' slots.
+pub fn deletions(retrievals: &Retrievals) -> Deletions {
+    Deletions::new(DeletionParts {
+        retrievals: retrievals.clone(),
+        after_commit: None,
+    })
+}
+
+/// Archive checks and orphan removal. Problems found go to the GCS event log.
+pub fn archive_checks(retrievals: &Retrievals, registry: &Registry, ops: &Ops) -> ArchiveChecks {
+    ArchiveChecks::new(CheckParts {
+        retrievals: retrievals.clone(),
+        guard: ops.guard.clone(),
+        registered: registered(registry),
+        recorder: ops.recorder.clone(),
+        hash_guard_every: HASH_GUARD_EVERY,
+        defer_recheck: DEFER_RECHECK,
+    })
+}
+
+/// Sortie export and import, staged under `var/sortie-imports/` and committed through the
+/// retrievals' slots, signed with the GCS key. Opening empties what an import that died left.
+pub async fn sortie_archives(
+    retrievals: &Retrievals,
+    var: &Path,
+    registry: &Registry,
+    catalog: &Catalog,
+) -> std::io::Result<SortieArchives> {
+    let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))
+        .map_err(std::io::Error::other)?;
+    SortieArchives::open(ArchiveParts {
+        retrievals: retrievals.clone(),
+        signer: Arc::new(GcsSigner(identity)),
+        context: Arc::new(MountedCameras {
+            payloads: Payloads::new(registry.clone(), Arc::new(catalog.clone())),
+            catalog: catalog.clone(),
+        }),
+        staging: var.join(STAGING_DIR),
+        software_version: env!("CARGO_PKG_VERSION").to_owned(),
+        limits: TransferLimits::default(),
+        free_space: None,
+        hooks: None,
+    })
+    .await
+}
+
+/// The GCS key as the archive signs with it.
+struct GcsSigner(GcsIdentity);
+
+impl ArchiveSigner for GcsSigner {
+    fn gcs_id(&self) -> String {
+        self.0.gcs_id().to_owned()
+    }
+
+    fn certificate_der(&self) -> Vec<u8> {
+        self.0.tls_certificate().as_ref().to_vec()
+    }
+
+    fn sign_manifest(&self, manifest: &[u8]) -> [u8; 64] {
+        self.0.sign_record(RecordDomain::SortieArchiveV1, manifest)
+    }
+}
+
+/// The cameras mounted on a vehicle now, each with its catalog revision. No mission upload is
+/// recorded yet (G4-09), so the flown plan is unavailable.
+struct MountedCameras {
+    payloads: Payloads,
+    catalog: Catalog,
+}
+
+impl ContextPort for MountedCameras {
+    fn cameras(&self, sysid: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+        Box::pin(async move {
+            let mounts = self.payloads.vehicle_mounts(sysid, None).await.ok()?.mounts;
+            let mut cameras = Vec::new();
+            for mount in mounts {
+                let detail = self.catalog.resolve(mount.part.clone()).await.ok()??;
+                if !matches!(
+                    detail.summary.spec.kind(),
+                    PartKind::Camera | PartKind::GimbalCamera
+                ) {
+                    continue;
+                }
+                cameras.push(ArchivedCamera {
+                    station: mount.station.as_str().to_owned(),
+                    component: mount.component.get(),
+                    part_id: mount.part.id.as_str().to_owned(),
+                    revision: mount.part.revision,
+                    spec: serde_json::to_value(&detail).ok()?,
+                });
+            }
+            Some(cameras)
+        })
+    }
+
+    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+        Box::pin(async { FlownPlanAnswer::Unavailable })
+    }
+}
+
+/// The registered sysids, read at each check.
+fn registered(registry: &Registry) -> Registered {
+    let roster = registry.subscribe();
+    Arc::new(move || roster.borrow().keys().copied().collect())
+}
+
 /// The records tasks that outlive a request, stopped together at shutdown.
 pub struct RecordsTasks {
     pub auto: AutoRetrieval,
     pub retrievals: Retrievals,
+    pub deletions: Deletions,
+    pub checks: ArchiveChecks,
 }
 
 impl RecordsTasks {
-    /// Starts the auto watcher over the fleet's armed changes, and binds the A-23 arm hook to the
-    /// paired companion's yield.
+    /// Starts the auto watcher over the fleet's armed changes, binds the A-23 arm hook to the
+    /// paired companion's yield, and starts the quick archive check every start runs.
     pub fn start(
         retrievals: Retrievals,
         registry: &Registry,
@@ -116,14 +271,25 @@ impl RecordsTasks {
             }),
             signals: receiver,
         });
-        RecordsTasks { auto, retrievals }
+        let deletions = deletions(&retrievals);
+        let checks = archive_checks(&retrievals, registry, ops);
+        checks.spawn_startup();
+        RecordsTasks {
+            auto,
+            retrievals,
+            deletions,
+            checks,
+        }
     }
 
     /// Stops the auto watcher first, so no landing start races the retrievals' drain, then the
-    /// retrieval and release tasks.
+    /// archive check, then the retrieval, release and deletion tasks, and last the deletion
+    /// batches, which end once every slot is refused.
     pub async fn stop(&self) {
         self.auto.stop().await;
+        self.checks.stop().await;
         self.retrievals.stop().await;
+        self.deletions.stop().await;
     }
 }
 
@@ -1010,10 +1176,20 @@ mod tests {
             files: companion.clone(),
             releases: companion.clone(),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK_BYTES,
         })
         .await
         .unwrap();
+        let deletions = deletions(&retrievals);
+        let checks = ArchiveChecks::new(CheckParts {
+            retrievals: retrievals.clone(),
+            guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
+            registered: Arc::new(Vec::new),
+            recorder: ops_records::Recorder::spawn(store.clone()),
+            hash_guard_every: HASH_GUARD_EVERY,
+            defer_recheck: DEFER_RECHECK,
+        });
         let (router, _) = Api::new(ApiContext::new(store, Arc::new(Operator)))
             .nest(
                 "/api/ops/v1",
@@ -1044,13 +1220,119 @@ mod tests {
             listings: Arc::new(Unpaired),
             signals: receiver,
         });
-        RecordsTasks { auto, retrievals }.stop().await;
+        RecordsTasks {
+            auto,
+            retrievals,
+            deletions,
+            checks,
+        }
+        .stop()
+        .await;
 
         assert!(signals.is_closed(), "the watcher stopped");
         assert_eq!(
             *companion.watcher_stopped_at_abort.lock().unwrap(),
             Some(true),
             "the running job was aborted, and only after the watcher had stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_app_cache_makes_tracks_ready() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[simi_http::MIGRATIONS, ops_records::MIGRATIONS])
+            .await
+            .unwrap();
+        let archive = Archive::new(dir.path().join(ARCHIVE_DIR));
+        let key = index::SortieKey {
+            device: DeviceId::parse(DEVICE).unwrap(),
+            sortie: SortieId::parse(SORTIE).unwrap(),
+        };
+        let generation = NonZeroU64::new(1).unwrap();
+        let position = "{\"t\":1,\"fc_boot_ns\":1,\"v\":{\"lat\":37.1,\"lon\":127.1,\"alt_amsl_m\":40,\"alt_rel_m\":10}}\n\
+                        {\"t\":2,\"fc_boot_ns\":2,\"v\":{\"lat\":37.2,\"lon\":127.2,\"alt_amsl_m\":50,\"alt_rel_m\":20}}\n";
+        let path = archive
+            .generation_dir(&key, generation)
+            .join("channels/vehicle.position.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, position).unwrap();
+        let sortie = index::IndexedSortie {
+            row: index::SortieIndexRow {
+                key,
+                generation,
+                origin: ops_records::RecordOrigin::Real,
+                sysid: Some(sysid()),
+                armed_at_ms: None,
+                disarmed_at_ms: None,
+                end: EndReason::Disarm,
+                holding: index::Holding::All,
+                archive: index::ArchiveState::Ok,
+            },
+            files: vec![index::SortieFile {
+                path: "channels/vehicle.position.jsonl".to_owned(),
+                role: "channel".to_owned(),
+                sha256: Sha256::digest(position.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+                bytes: position.len() as u64,
+            }],
+        };
+        store
+            .write(Durability::Normal, move |tx| index::put(tx, &sortie, 0))
+            .await
+            .unwrap();
+
+        let (cache, steps) = sortie_cache(&dir.path().join(ops_records::cache::CACHE_FILE))
+            .await
+            .unwrap();
+        let filler = ops_records::cache::Filler {
+            cache: cache.clone(),
+            index: store.clone(),
+            archive,
+            guard: ArmedGuard::new(Fleet::on_the_ground(), Arc::new(SystemClock)),
+            registered: Arc::new(Vec::new),
+            steps,
+        };
+        assert_eq!(
+            filler.fill().await.unwrap(),
+            ops_records::cache::Fill::Done {
+                derived: 1,
+                failed: 0
+            },
+            "the filler builds what the app's cache has tables for"
+        );
+
+        let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
+            .nest("/api/ops/v1", ops_records::query_routes(store, cache))
+            .into_parts();
+        let response = router
+            .oneshot(
+                Request::get(format!(
+                    "/api/ops/v1/sorties/tracks?keys={DEVICE}%2F{SORTIE}"
+                ))
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["storage"], "ok", "{body}");
+        let track = &body["tracks"][0];
+        assert_eq!(track["key"], format!("{DEVICE}/{SORTIE}"));
+        assert_eq!(track["state"], "ready", "{body}");
+        assert_eq!(
+            track["track"]["points"],
+            json!([[37.1, 127.1], [37.2, 127.2]])
         );
     }
 }

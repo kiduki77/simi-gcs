@@ -62,6 +62,7 @@ guard_sites! {
     LinkRemoveSoleRoute => GuardPolicy::Maintenance,
     OnboardFenceUpload => GuardPolicy::Maintenance,
     OnboardFenceClear => GuardPolicy::Maintenance,
+    MissionSafetyPush => GuardPolicy::Maintenance,
     Unpair => GuardPolicy::Maintenance,
     RegistryDelete => GuardPolicy::Maintenance,
     ConfigPush => GuardPolicy::AirborneKeys(CONFIG_LIVE_PREFIXES),

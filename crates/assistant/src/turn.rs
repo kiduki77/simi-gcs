@@ -7,13 +7,17 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::cards::AssistantCard;
 use crate::evidence::{DroppedPart, EvidenceGuess, EvidenceProblem, EvidenceRow};
 use crate::facts::FactCard;
 use crate::fast_path::Refusal;
-use crate::provider::{Message, ProviderStatus, Speaker};
+use crate::provider::{ImageMediaType, Message, ProviderStatus, Speaker, TurnImage};
 use crate::settings::{AssistantSettings, ModelName, ProviderId, TaskKind};
+use crate::survey::{RememberedRun, SurveyDraft, SurveyTurn};
 
 pub const MAX_UTTERANCE_CHARS: usize = 500;
+/// The most a turn's image may be, decoded. A 1280x960 JPEG map snapshot is 0.3 to 0.6 MiB.
+pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 const MAX_ROUTE_CHARS: usize = 300;
 const MAX_REF_CHARS: usize = 128;
 /// UTC-12:00 to UTC+14:00, the offsets in use.
@@ -144,11 +148,52 @@ pub struct TurnRequest {
     #[schema(value_type = i16)]
     pub utc_offset_minutes: UtcOffsetMinutes,
     pub context: ScreenContext,
+    /// A map image for this turn alone. It reaches a provider only when the caller turned on
+    /// `external_image_consent` in their own preferences.
+    #[schema(value_type = Option<TurnImage>)]
+    pub image: Option<ScreenImage>,
+    /// The auto-survey form, from the survey screen.
+    pub survey: Option<SurveyDraft>,
 }
 
 impl TurnRequest {
     pub(crate) fn utterance(&self) -> &str {
         &self.utterance.0
+    }
+}
+
+/// A PNG or JPEG of at most 1 MiB, its standard base64 decoding to bytes that start as the
+/// media type says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "TurnImage")]
+pub struct ScreenImage(TurnImage);
+
+impl ScreenImage {
+    pub(crate) fn into_inner(self) -> TurnImage {
+        self.0
+    }
+}
+
+impl TryFrom<TurnImage> for ScreenImage {
+    type Error = &'static str;
+
+    fn try_from(image: TurnImage) -> Result<Self, Self::Error> {
+        use base64::Engine as _;
+        const REFUSED: &str = "an image is a PNG or JPEG of at most 1 MiB, in standard base64";
+        if image.data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+            return Err(REFUSED);
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&image.data)
+            .map_err(|_| REFUSED)?;
+        let magic: &[u8] = match image.media_type {
+            ImageMediaType::Png => b"\x89PNG\r\n\x1a\n",
+            ImageMediaType::Jpeg => &[0xFF, 0xD8, 0xFF],
+        };
+        if bytes.len() > MAX_IMAGE_BYTES || !bytes.starts_with(magic) {
+            return Err(REFUSED);
+        }
+        Ok(ScreenImage(image))
     }
 }
 
@@ -187,6 +232,11 @@ pub struct TurnReply {
     pub dropped: Vec<DroppedPart>,
     /// Every row of this turn.
     pub evidence: Vec<EvidenceRow>,
+    /// The approval cards this turn drafted, pending until their owner approves them. They show
+    /// even when the check hid the reply.
+    pub cards: Vec<AssistantCard>,
+    /// The survey form after this turn, for a turn that sent one.
+    pub survey: Option<SurveyTurn>,
 }
 
 const EXPLAIN_WORDS: &[&str] = &[
@@ -245,6 +295,8 @@ struct Conversation {
     id: String,
     history: VecDeque<Message>,
     used: Instant,
+    /// The last survey run the conversation started.
+    survey_run: Option<RememberedRun>,
 }
 
 /// Open conversations, in memory, each owner's least recently used first. Only the owner may
@@ -267,16 +319,27 @@ impl Conversations {
         Some(open[at].history.iter().cloned().collect())
     }
 
+    /// The last survey run `owner`'s conversation `id` started.
+    pub(crate) fn survey_run(&self, owner: i64, id: &str) -> Option<RememberedRun> {
+        self.by_owner
+            .get(&owner)?
+            .iter()
+            .find(|c| c.id == id)?
+            .survey_run
+            .clone()
+    }
+
     /// Records an answered turn and returns its conversation id. With `id` `None` a conversation
     /// opens, closing the owner's least recently used one past the per-user cap, or the least
     /// recently used of all past the global cap. A conversation closed during the turn stays
-    /// closed.
+    /// closed. `survey_run`, when given, replaces the run the conversation keeps.
     pub(crate) fn remember(
         &mut self,
         owner: i64,
         id: Option<&str>,
         said: Message,
         answered: Option<Message>,
+        survey_run: Option<RememberedRun>,
         now: Instant,
     ) -> String {
         let mut conversation = match id {
@@ -296,10 +359,14 @@ impl Conversations {
                     id: new_id(),
                     history: VecDeque::new(),
                     used: now,
+                    survey_run: None,
                 }
             }
         };
         conversation.used = now;
+        if survey_run.is_some() {
+            conversation.survey_run = survey_run;
+        }
         conversation.history.push_back(said);
         conversation.history.extend(answered);
         while conversation.history.len() > HISTORY_MESSAGES {
@@ -431,7 +498,7 @@ mod tests {
     fn a_conversation_answers_only_its_owner() {
         let mut conversations = Conversations::default();
         let now = Instant::now();
-        let id = conversations.remember(1, None, said("안녕"), None, now);
+        let id = conversations.remember(1, None, said("안녕"), None, None, now);
         assert!(conversations.history(2, &id, now).is_none());
         assert!(!conversations.close(2, &id));
         assert_eq!(conversations.history(1, &id, now).unwrap(), [said("안녕")]);
@@ -443,16 +510,16 @@ mod tests {
     fn conversations_are_capped_for_everyone_and_idle_ones_end() {
         let mut conversations = Conversations::default();
         let start = Instant::now();
-        let first = conversations.remember(0, None, said("1"), None, start);
+        let first = conversations.remember(0, None, said("1"), None, None, start);
         for user in 1..=MAX_CONVERSATIONS as i64 {
             let used = start + std::time::Duration::from_millis(user.unsigned_abs());
-            conversations.remember(user, None, said("1"), None, used);
+            conversations.remember(user, None, said("1"), None, None, used);
         }
         assert_eq!(conversations.count, MAX_CONVERSATIONS);
         assert!(conversations.history(0, &first, start).is_none());
 
         let used = start + std::time::Duration::from_secs(60);
-        let idle = conversations.remember(1, None, said("1"), None, used);
+        let idle = conversations.remember(1, None, said("1"), None, None, used);
         assert!(
             conversations
                 .history(1, &idle, used + CONVERSATION_IDLE)

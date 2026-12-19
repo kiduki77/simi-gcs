@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/assistant/v1/cards/{card_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run an approval card the caller drafted: re-read its basis, then send each request through
+         *     its own route as the caller, in order, at most once. A request that fails stops the card.
+         */
+        post: operations["approve_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/v1/conversations/{conversation_id}": {
         parameters: {
             query?: never;
@@ -124,11 +144,73 @@ export interface components {
             model: string;
             provider: components["schemas"]["ProviderId"];
         };
+        AssistantCard: {
+            basis: components["schemas"]["CardBasis"][];
+            /** Format: int64 */
+            created_at_ms: number;
+            /**
+             * Format: int64
+             * @description Approving at or after this instant answers `card_expired`.
+             */
+            expires_at_ms: number;
+            /** @description 128 random bits in hex. */
+            id: string;
+            requests: components["schemas"]["CardRequest"][];
+            state: components["schemas"]["CardState"];
+        };
         /** @description The whole of the assistant's settings. A write replaces all of it. */
         AssistantSettings: {
             enabled: components["schemas"]["EnabledProviders"];
             routes: components["schemas"]["TaskRoutes"];
         };
+        /** @description One value the card relies on, as the turn read it. */
+        CardBasis: {
+            /** @description A JSON Pointer into the row. */
+            path: string;
+            source_id: string;
+            /** @description The cited JSON value, of any type. */
+            value: unknown;
+        };
+        /** @description What approving a card did. */
+        CardOutcome: {
+            card: components["schemas"]["AssistantCard"];
+            steps: components["schemas"]["CardStep"][];
+        };
+        /** @description One request of a card, as approving it sends it. */
+        CardRequest: {
+            body?: Record<string, unknown> | null;
+            /** @description What the route does, from its documentation. */
+            description: string;
+            method: string;
+            role?: components["schemas"]["CardRole"] | null;
+            /** @description The card tool that drafted it. */
+            tool: string;
+            /** @description The path with its arguments filled in, and its query. */
+            uri: string;
+        };
+        /**
+         * @description The role a session needs for a card's request.
+         * @enum {string}
+         */
+        CardRole: "operator" | "admin";
+        /** @enum {string} */
+        CardState: "pending" | "running" | "done" | "failed" | "stale" | "expired" | "interrupted";
+        /** @description How one request of an approved card ended. */
+        CardStep: {
+            /** @description The route's answer, when it is a JSON object of at most 64 KiB. */
+            body?: Record<string, unknown> | null;
+            /** @description The route's error code, for a failed request. */
+            code?: string | null;
+            index: number;
+            outcome: components["schemas"]["CardStepOutcome"];
+            /**
+             * Format: int32
+             * @description The route's status, for a request that was answered.
+             */
+            status?: number | null;
+        };
+        /** @enum {string} */
+        CardStepOutcome: "applied" | "failed" | "skipped" | "unknown";
         DroppedPart: {
             part: components["schemas"]["AnswerPart"];
             problem: components["schemas"]["EvidenceProblem"];
@@ -256,6 +338,10 @@ export interface components {
             type: "flag";
             value: boolean;
         };
+        /** @enum {string} */
+        ImageMediaType: "png" | "jpeg";
+        /** @description A mission name: 1 to 60 characters, no control character. */
+        MissionName: string;
         /**
          * @description A model name as its provider spells it. It reaches a command line, so only ASCII letters,
          *     digits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot
@@ -327,6 +413,39 @@ export interface components {
              */
             version: number;
         };
+        /** @description One change the model made this turn, in the operator's units. */
+        SurveyChange: {
+            field: components["schemas"]["SurveyField"];
+            /** @description A number, or the text of `objective`, `purpose` or `mission_name`. */
+            value: unknown;
+        };
+        /** @description The auto-survey form the screen sends with a turn. */
+        SurveyDraft: {
+            mission_name?: components["schemas"]["MissionName"] | null;
+            /** @description The screen's `FleetSurveyRequest`. Only the fields [`SurveyField`] names change. */
+            request: Record<string, unknown>;
+        };
+        /**
+         * @description A form field the model may change, in the operator's units.
+         * @enum {string}
+         */
+        SurveyField: "gsd_cm" | "front_overlap_pct" | "side_overlap_pct" | "min_altitude_m" | "max_altitude_m" | "speed_ms" | "battery_minutes" | "gimbal_pitch_deg" | "objective" | "purpose" | "mission_name";
+        /**
+         * @description The form after this turn: the request the planner got when a plan call posted one, else the
+         *     draft with this turn's changes.
+         */
+        SurveyTurn: {
+            changes: components["schemas"]["SurveyChange"][];
+            request: Record<string, unknown>;
+            run?: components["schemas"]["SurveyTurnRun"] | null;
+        };
+        /** @description The planner run this turn used. Only the screen gets its id. */
+        SurveyTurnRun: {
+            id: string;
+            status: components["schemas"]["SurveyTurnRunStatus"];
+        };
+        /** @enum {string} */
+        SurveyTurnRunStatus: "running" | "done" | "rejected" | "failed" | "cancelled";
         /** @enum {string} */
         TaskKind: "lookup" | "explain" | "summary" | "image";
         TaskRoute: {
@@ -341,9 +460,20 @@ export interface components {
             lookup: components["schemas"]["TaskRoute"];
             summary: components["schemas"]["TaskRoute"];
         };
+        /** @description An image a turn carries, as the screen sent it. */
+        TurnImage: {
+            /** @description Standard base64. */
+            data: string;
+            media_type: components["schemas"]["ImageMediaType"];
+        };
         /** @description A checked answer, its fact cards, and the rows of the turn. */
         TurnReply: {
             answered_by: components["schemas"]["AnsweredBy"];
+            /**
+             * @description The approval cards this turn drafted, pending until their owner approves them. They show
+             *     even when the check hid the reply.
+             */
+            cards: components["schemas"]["AssistantCard"][];
             conversation_id: string;
             /** @description Facts, guesses, and next checks the check removed, and why. */
             dropped: components["schemas"]["DroppedPart"][];
@@ -360,6 +490,7 @@ export interface components {
              *     text node. Absent when the model wrote none or the check hid it.
              */
             reply?: string | null;
+            survey?: components["schemas"]["SurveyTurn"] | null;
             task: components["schemas"]["TaskKind"];
             withheld?: components["schemas"]["EvidenceProblem"] | null;
         };
@@ -367,6 +498,8 @@ export interface components {
             context: components["schemas"]["ScreenContext"];
             /** @description Absent: start a new conversation. */
             conversation_id?: string | null;
+            image?: components["schemas"]["TurnImage"] | null;
+            survey?: components["schemas"]["SurveyDraft"] | null;
             /**
              * Format: int32
              * @description So "지난주" means the operator's week.
@@ -383,6 +516,45 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    approve_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardOutcome"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     close_conversation: {
         parameters: {
             query?: never;

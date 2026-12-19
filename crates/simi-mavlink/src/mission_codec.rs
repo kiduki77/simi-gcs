@@ -104,6 +104,8 @@ pub enum CodecError {
     FenceTooManyVertices { total: usize },
     /// The fence item at `seq` is not a vertex of a whole polygon.
     FenceBadItem { seq: u16 },
+    /// The rally item at `seq` is not a rally point in the frame the GCS writes.
+    RallyBadItem { seq: u16 },
 }
 
 impl CodecError {
@@ -120,6 +122,7 @@ impl CodecError {
                 "fence_invalid_polygon"
             }
             Self::FenceBadItem { .. } => "fence_bad_items",
+            Self::RallyBadItem { .. } => "rally_bad_items",
         }
     }
 }

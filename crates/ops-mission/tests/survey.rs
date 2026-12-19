@@ -7,9 +7,12 @@ use ops_mission::plan::{
 };
 use ops_mission::separation::{SeparationMinimum, separation};
 use ops_mission::survey::{
-    AreaSurvey, MAX_PHOTOS, SplitShape, SurveyPattern, plan_area_survey, split_survey,
+    AreaSurvey, CorridorFrame, CorridorSurvey, MAX_PHOTOS, Overlap, SplitShape, SurveyHeight,
+    SurveyPattern, plan_area_survey, plan_corridor_survey, split_survey,
 };
+use ops_mission::{expand, plan::SurveyCamera};
 use serde_json::json;
+use simi_mavlink::Firmware;
 
 const BASE: (f64, f64) = (127.3845, 36.3504);
 const M_PER_DEG_LAT: f64 = 111_000.0;
@@ -136,6 +139,81 @@ fn a_planned_survey_is_a_plan_step_flown_above_home() {
     let plan = plan_with(vec![step]);
     let issues = ops_mission::validate(&plan, &ops_mission::Checks::default());
     assert!(issues.is_empty(), "{issues:?}");
+}
+
+/// Spec appendix C-1 checks the vehicle's camera against the basis upload receives. A corridor
+/// planned for a target GSD carries its basis there like an area survey; a lane that flies two
+/// surveys carries none.
+#[test]
+fn a_corridor_planned_for_a_gsd_carries_its_basis_to_upload() {
+    let camera: SurveyCamera = serde_json::from_value(json!({
+        "label": "a6100 16mm", "sensor_width_mm": 23.5, "sensor_height_mm": 15.6,
+        "image_width_px": 6000, "image_height_px": 4000, "focal_length_mm": 16.0,
+    }))
+    .unwrap();
+    let planned = plan_corridor_survey(&CorridorSurvey {
+        survey_id: "corridor-a".into(),
+        centerline: vec![at(-200.0, 0.0), at(0.0, 50.0), at(200.0, 0.0)],
+        width_m: 80.0,
+        alt_frame: CorridorFrame::Relative,
+        pattern: SurveyPattern::Camera {
+            camera: camera.clone(),
+            overlap: Overlap {
+                front: 0.7,
+                side: 0.75,
+            },
+            height: SurveyHeight::Gsd {
+                m_per_px: 0.01,
+                min_alt_m: 20.0,
+                max_alt_m: 120.0,
+            },
+        },
+    })
+    .unwrap();
+    let nadir = PlanStep {
+        id: "nadir".into(),
+        item: MissionItem::Gimbal {
+            pitch_deg: -90.0,
+            yaw_deg: 0.0,
+        },
+    };
+    let corridor = PlanStep {
+        id: "corridor".into(),
+        item: MissionItem::Intent {
+            intent: MissionIntent::Corridor(Box::new(planned.intent.clone())),
+        },
+    };
+    let launch = at(-250.0, 0.0);
+    let plan = plan_with(vec![nadir.clone(), corridor.clone()]);
+    let mission = expand(&plan, Firmware::Px4, Some("l"), launch).unwrap();
+    let basis = mission
+        .survey
+        .expect("the corridor's basis travels with the mission");
+    assert_eq!(basis.survey_id, "corridor-a");
+    assert_eq!(basis.camera, Some(camera));
+    assert_eq!(basis.target_gsd_m_per_px, 0.01);
+    assert_eq!(
+        Some(basis.trigger_distance_m),
+        planned.lines.photo_distance_m
+    );
+    assert_eq!(
+        (basis.line_first, basis.line_last, basis.line_total),
+        (1, planned.lines.line_total, planned.lines.line_total)
+    );
+
+    let area = plan_area_survey(&request(square(100.0), spacing(25.0, Some(10.0)))).unwrap();
+    let both = plan_with(vec![
+        nadir,
+        corridor,
+        PlanStep {
+            id: "area".into(),
+            item: MissionItem::Intent {
+                intent: MissionIntent::Survey(Box::new(area.intent)),
+            },
+        },
+    ]);
+    let mission = expand(&both, Firmware::Px4, Some("l"), launch).unwrap();
+    assert_eq!(mission.survey, None, "two surveys in one lane");
 }
 
 #[test]

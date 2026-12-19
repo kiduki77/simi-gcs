@@ -856,6 +856,7 @@ impl Fakes {
             files: Arc::new(self.files.clone()),
             releases: Arc::new(self.releases.clone()),
             on_indexed: Arc::new(|| {}),
+            on_deleted: Arc::new(|| {}),
             chunk_bytes: CHUNK,
         })
         .await
@@ -3072,4 +3073,27 @@ async fn an_unknown_row_of_an_older_generation_stays_unknown() {
     );
     assert_body_is_row(&answer.1, &rows[1]);
     assert_eq!(gcs.releases.sent(), [call(3, 1), call(3, 2)]);
+}
+
+/// A check's downgrade commits inside the precondition listing call, after the hash and before the
+/// intent, as a check that hashed the same files a moment earlier and found one missing would.
+#[tokio::test]
+async fn a_check_downgrade_after_the_hash_refuses_the_release() {
+    let (gcs, _) = held_and_listed(1).await;
+    let store = gcs.store.clone();
+    gcs.listings.on_next_call(move || {
+        Box::pin(async move {
+            store
+                .write(Durability::Normal, |tx| {
+                    tx.execute("UPDATE sorties SET archive_state = 'files_missing'", [])?;
+                    Ok::<_, StoreError>(())
+                })
+                .await
+                .unwrap();
+        })
+    });
+    let answer = gcs.release(1).await;
+    assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+    assert_eq!(answer.1["code"], "sortie_changed", "{}", answer.1);
+    gcs.assert_nothing_written_or_sent().await;
 }

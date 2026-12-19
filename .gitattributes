@@ -2,3 +2,4 @@
 *.png binary
 *.webp binary
 *.json text eol=lf
+*.simisortie binary
