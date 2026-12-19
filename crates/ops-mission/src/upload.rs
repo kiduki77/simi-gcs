@@ -1,7 +1,8 @@
 //! One lane of a saved plan revision uploaded to one vehicle (MIS-22, MIS-23, spec appendix C):
 //! expanded against the vehicle's own home, passed through every gate, the safety values pushed
 //! and read back, then the mission transaction. Every upload that reaches the send leaves a row in
-//! `mission_uploads` before anything is sent.
+//! `mission_uploads` before anything is sent. A mission clear (MIS-25) shares the upload's slot
+//! and marks those rows `cleared_at_ms`; it never deletes them.
 //!
 //! The vehicle and the pre-upload gate are ports the assembly plugs in.
 
@@ -22,7 +23,7 @@ use sim_api::rehearsal::RehearsalId;
 use simi_http::{Actor, ApiError, DomainError, EventKind, Params, record_audit};
 use simi_mavlink::{CodecError, Firmware, MissionCodec, Profile};
 /// The port's own types, for an implementor that does not depend on `simi-mavlink`.
-pub use simi_mavlink::{FirmwareVersion, WireItem};
+pub use simi_mavlink::{FirmwareVersion, MissionKind, WireItem};
 use simi_store::rusqlite::{self, OptionalExtension, params};
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
@@ -98,6 +99,10 @@ pub trait UploadVehicle: Send + Sync {
         items: &'a [WireItem],
         pushed: &'a HeldPush,
     ) -> BoxFuture<'a, Result<(), MissionError>>;
+
+    /// MISSION_CLEAR_ALL for the mission only; onboard fences and rally points stay. `Ok` only on
+    /// an ACCEPTED ACK.
+    fn clear_mission(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>>;
 }
 
 /// The pre-upload checks of spec appendix C-1 to C-4 (G5-30). A refusal is 409 with its code and
@@ -164,6 +169,9 @@ pub struct MissionUploadRecord {
     pub safety: SafetyApplied,
     /// Warnings of the expansion and of terrain following, such as `home_amsl_disagrees`.
     pub warnings: Vec<PlanIssue>,
+    /// Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the
+    /// mission may still be on board.
+    pub cleared_at_ms: Option<i64>,
     /// The newest rehearsal result of the same revision, lane and vehicle.
     pub rehearsal: UploadRehearsal,
 }
@@ -312,10 +320,12 @@ struct Row {
     finished_at_ms: Option<i64>,
     record_json: String,
     wire_json: String,
+    cleared_at_ms: Option<i64>,
 }
 
 impl Row {
-    const COLUMNS: &str = "id, outcome, failure_json, finished_at_ms, record_json, wire_json";
+    const COLUMNS: &str =
+        "id, outcome, failure_json, finished_at_ms, record_json, wire_json, cleared_at_ms";
 
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         Ok(Row {
@@ -325,6 +335,7 @@ impl Row {
             finished_at_ms: row.get(3)?,
             record_json: row.get(4)?,
             wire_json: row.get(5)?,
+            cleared_at_ms: row.get(6)?,
         })
     }
 
@@ -342,6 +353,7 @@ impl Row {
             .or_insert_with(|| json!(UploadRehearsal::none()));
         record.insert("id".to_owned(), json!(self.id));
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
+        record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
         record.insert("outcome".to_owned(), Value::Object(outcome));
         record.insert(
             "wire".to_owned(),
@@ -377,7 +389,8 @@ pub(crate) async fn list(
 pub enum MissionAtArm {
     /// The newest upload that started before the arm and changed the vehicle's mission.
     Uploaded(HeldUpload),
-    /// No upload of this GCS changed the vehicle's mission before the arm.
+    /// No upload of this GCS changed the vehicle's mission before the arm, or a mission clear
+    /// before the arm removed it.
     NoUpload,
     /// The newest such upload may have changed the mission, but nobody knows to what: it is still
     /// `sending`, `interrupted`, failed leaving the mission unknown, or finished after the arm.
@@ -398,7 +411,8 @@ pub struct HeldUpload {
 }
 
 /// What [`list`]'s records say `sysid` held when it armed at `armed_at_ms` (Unix milliseconds).
-/// A failed upload that left the mission untouched is passed over for the one before it.
+/// A failed upload that left the mission untouched is passed over for the one before it. A mission
+/// clear marks every earlier row, so a row cleared by the arm means none of them was on board.
 pub async fn mission_at_arm(
     store: &Store,
     sysid: Sysid,
@@ -410,11 +424,15 @@ pub async fn mission_at_arm(
             let mut statement = conn.prepare_cached(
                 "SELECT id, library_key, revision, outcome, \
                  json_extract(failure_json, '$.onboard'), finished_at_ms, \
-                 json_extract(record_json, '$.firmware'), wire_json \
+                 json_extract(record_json, '$.firmware'), wire_json, cleared_at_ms \
                  FROM mission_uploads WHERE sysid = ?1 AND started_at_ms <= ?2 ORDER BY id DESC",
             )?;
             let mut rows = statement.query(params![sysid, armed_at_ms])?;
             while let Some(row) = rows.next()? {
+                let cleared: Option<i64> = row.get(8)?;
+                if cleared.is_some_and(|cleared| cleared <= armed_at_ms) {
+                    return Ok(MissionAtArm::NoUpload);
+                }
                 let outcome: String = row.get(3)?;
                 let onboard: Option<String> = row.get(4)?;
                 let finished: Option<i64> = row.get(5)?;
@@ -509,6 +527,12 @@ pub enum UploadError {
         error: Box<UploadError>,
         upload_id: i64,
     },
+    /// The mission clear was ACCEPTED and neither its mark nor its audit could be recorded.
+    ClearedUnrecorded,
+    /// A failed mission clear whose audit could not be recorded either.
+    ClearUnrecorded {
+        error: Box<UploadError>,
+    },
 }
 
 /// The issues that refuse with their own code, in the order the first one found names the
@@ -557,8 +581,8 @@ impl DomainError for UploadError {
             Self::Transfer(MissionError::NoResponse { .. }) => "mission_no_response",
             Self::Transfer(MissionError::Rejected { .. }) => "mission_rejected",
             Self::Transfer(MissionError::IncompleteAck { .. }) => "mission_incomplete_ack",
-            Self::RecordFailed { .. } => "record_failed",
-            Self::Unrecorded { error, .. } => error.code(),
+            Self::RecordFailed { .. } | Self::ClearedUnrecorded => "record_failed",
+            Self::Unrecorded { error, .. } | Self::ClearUnrecorded { error } => error.code(),
         }
     }
 
@@ -586,8 +610,10 @@ impl DomainError for UploadError {
             Self::Transfer(MissionError::Rejected { .. } | MissionError::IncompleteAck { .. }) => {
                 StatusCode::BAD_GATEWAY
             }
-            Self::RecordFailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Unrecorded { error, .. } => error.status(),
+            Self::RecordFailed { .. } | Self::ClearedUnrecorded => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::Unrecorded { error, .. } | Self::ClearUnrecorded { error } => error.status(),
             Self::Airborne(_)
             | Self::Busy
             | Self::RehearsalFailed { .. }
@@ -642,6 +668,11 @@ impl DomainError for UploadError {
             Self::Unrecorded { error, upload_id } => {
                 params = error.params();
                 params.insert("upload_id".to_owned(), json!(upload_id));
+                params.insert("record_failed".to_owned(), json!(true));
+            }
+            Self::ClearedUnrecorded => put("cleared", json!(true)),
+            Self::ClearUnrecorded { error } => {
+                params = error.params();
                 params.insert("record_failed".to_owned(), json!(true));
             }
             _ => {}
@@ -972,6 +1003,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         safety: applied,
         warnings,
         rehearsal,
+        cleared_at_ms: None,
     };
     let audits = Audits {
         actor: order.actor,
@@ -1035,6 +1067,84 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
                 .map_err(|_| UploadError::RecordFailed { upload_id: id })?)
         }
     }
+}
+
+const CLEAR: EventKind = EventKind::setting("ops.mission.clear");
+
+/// Clears the mission of a vehicle known to be on the ground (MIS-25), then records the result.
+/// The caller holds the vehicle's [`UploadSlot`] and runs this to its end even when its own caller
+/// leaves. Nothing is written between the verdict and the send.
+pub(crate) async fn clear(api: &UploadApi, sysid: Sysid, actor: &Actor) -> Result<(), UploadError> {
+    let state = api.vehicle.state(sysid, Instant::now())?;
+    match state.profile {
+        Profile::Unresolved => return Err(UploadError::ProfileUnresolved),
+        Profile::Unsupported { mav_type } => {
+            return Err(UploadError::VehicleUnsupported { mav_type });
+        }
+        Profile::Resolved { .. } => {}
+    }
+    if state.airborne != Airborne::No {
+        return Err(UploadError::Airborne(state.airborne));
+    }
+    match api.vehicle.clear_mission(sysid).await {
+        Ok(()) => record_clear(&api.store, actor, sysid, None)
+            .await
+            .map_err(|()| UploadError::ClearedUnrecorded),
+        Err(error) => {
+            let error = UploadError::Transfer(error);
+            let failure = (error.code(), UploadOnboard::from(error_onboard(&error)));
+            match record_clear(&api.store, actor, sysid, Some(failure)).await {
+                Ok(()) => Err(error),
+                Err(()) => Err(UploadError::ClearUnrecorded {
+                    error: Box::new(error),
+                }),
+            }
+        }
+    }
+}
+
+/// The clear's audit row in one durable transaction with, after an ACCEPTED ACK (`failure` is
+/// `None`), the mark on every upload row of the vehicle not marked yet. The audit's `upload_id`
+/// is the newest of those rows, `null` when there is none.
+async fn record_clear(
+    store: &Store,
+    actor: &Actor,
+    sysid: Sysid,
+    failure: Option<(&'static str, UploadOnboard)>,
+) -> Result<(), ()> {
+    let actor = actor.clone();
+    let target = format!("/api/ops/v1/vehicles/{}/mission", sysid.get());
+    let sysid = sysid.get();
+    store
+        .write(Durability::Critical, move |tx| {
+            let upload_id: Option<i64> = tx.query_row(
+                "SELECT max(id) FROM mission_uploads WHERE sysid = ?1 AND cleared_at_ms IS NULL",
+                [i64::from(sysid)],
+                |row| row.get(0),
+            )?;
+            let mut audit = json!({ "sysid": sysid, "upload_id": upload_id });
+            match failure {
+                None => {
+                    tx.execute(
+                        "UPDATE mission_uploads SET cleared_at_ms = ?2 \
+                         WHERE sysid = ?1 AND cleared_at_ms IS NULL",
+                        params![i64::from(sysid), now_ms().unwrap_or_default()],
+                    )?;
+                    audit["outcome"] = json!("cleared");
+                }
+                Some((code, onboard)) => {
+                    audit["outcome"] = json!("failed");
+                    audit["code"] = json!(code);
+                    audit["onboard"] = json!(onboard);
+                }
+            }
+            record_audit(tx, &actor, CLEAR, &target, &audit)?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, sysid, "mission clear not recorded");
+        })
 }
 
 fn error_onboard(error: &UploadError) -> Onboard {
@@ -1115,7 +1225,7 @@ impl Audits {
             return Err(UploadError::Storage);
         };
         let wire = body.remove("wire").unwrap_or_default().to_string();
-        for column in ["id", "outcome", "finished_at_ms"] {
+        for column in ["id", "outcome", "finished_at_ms", "cleared_at_ms"] {
             body.remove(column);
         }
         let body = Value::Object(body).to_string();
@@ -1220,6 +1330,7 @@ mod tests {
             outcome: "uploaded".to_owned(),
             failure_json: None,
             finished_at_ms: Some(2),
+            cleared_at_ms: None,
             record_json: r#"{"sysid":1}"#.to_owned(),
             wire_json: "[]".to_owned(),
         };

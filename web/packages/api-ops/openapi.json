@@ -7326,6 +7326,14 @@
             "description": "The altitude limit judgement as the audit keeps it.",
             "type": "object"
           },
+          "cleared_at_ms": {
+            "description": "Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the\nmission may still be on board.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "finished_at_ms": {
             "description": "Unix milliseconds. `null` while `sending` or `interrupted`.",
             "format": "int64",
@@ -21386,6 +21394,50 @@
       }
     },
     "/api/ops/v1/vehicles/{sysid}/mission": {
+      "delete": {
+        "operationId": "clear_vehicle_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Clears the mission on a vehicle on the ground. Onboard fences and rally points stay. The\nclear runs to its end even when the caller goes away."
+      },
       "post": {
         "operationId": "upload_vehicle_mission",
         "parameters": [
