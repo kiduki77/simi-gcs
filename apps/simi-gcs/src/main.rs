@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use accounts::Accounts;
+use assistant::voice;
 use catalog::Catalog;
 use fleet_agent::FleetAgent;
 use fleet_agent::discovery::Discovery;
@@ -265,6 +266,16 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         scrape_token,
     );
     let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
+    assistant.connect_voice(voice::Voice::open(
+        voice::VoiceConfig {
+            model_dir: var.join("speech-model"),
+            synth_deadline: voice::SYNTH_DEADLINE,
+        },
+        |dir: &Path| {
+            voice::SpeechModel::load(dir).map(|model| Box::new(model) as Box<dyn voice::Decoder>)
+        },
+        Arc::new(voice::LocalVoice),
+    ));
     let host = Host::new(store.clone(), &var, watched_ports(&config), secrets);
     let (restart, restart_requested) = RestartRequest::new();
     let first_run = FirstRun::new(

@@ -22,6 +22,7 @@ mod survey;
 mod tools;
 mod turn;
 mod unit;
+pub mod voice;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -140,6 +141,8 @@ struct Inner {
     /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
     /// up compares no secret byte by byte.
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
+    /// Set once at serve. Until then the speech routes answer 503.
+    voice: OnceLock<voice::Voice>,
     /// Set once this process recovered cut-off cards and pruned old ones.
     cards_ready: tokio::sync::OnceCell<()>,
     survey_wait: OnceLock<SurveyWait>,
@@ -208,6 +211,7 @@ impl Assistant {
                 toolbox: OnceLock::new(),
                 vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
+                voice: OnceLock::new(),
                 cards_ready: tokio::sync::OnceCell::new(),
                 survey_wait: OnceLock::new(),
             }),
@@ -246,6 +250,23 @@ impl Assistant {
             self.inner.vehicles.set(vehicles).is_ok(),
             "the assistant's vehicles are connected once"
         );
+    }
+
+    /// Gives the assistant its speech routes. Until this is called, transcribe answers
+    /// `speech_model_missing` and synthesize answers `speech_voice_missing`.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn connect_voice(&self, voice: voice::Voice) {
+        assert!(
+            self.inner.voice.set(voice).is_ok(),
+            "the assistant's voice is connected once"
+        );
+    }
+
+    pub(crate) fn voice(&self) -> Option<&voice::Voice> {
+        self.inner.voice.get()
     }
 
     /// Replaces how a survey plan call waits for its run.
