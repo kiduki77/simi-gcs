@@ -947,6 +947,7 @@ dependencies = [
  "simi-identity",
  "simi-store",
  "simi-wire",
+ "tar",
  "tempfile",
  "tokio",
  "tower",

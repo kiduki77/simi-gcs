@@ -40,6 +40,9 @@ use super::health::HoldBlocker;
 use super::retention::{BackupFacts, BackupPort, DiskSpace, DiskSpacePort, WallClock, Watermarks};
 use super::settings::{BackupSchedule, SectionSettings, Settings, SettingsSection};
 
+pub mod export;
+pub mod sealed;
+
 #[cfg(test)]
 mod tests;
 

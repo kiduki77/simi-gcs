@@ -7,6 +7,7 @@
 
 mod approval;
 mod archive;
+mod backup;
 mod compat;
 mod download;
 mod dxmodel;
@@ -43,6 +44,7 @@ pub use approval::{
     ModelRevokeResult, ModelUsage,
 };
 pub use archive::{ModelArchiveResult, ModelDeleted};
+pub use backup::{MODELS_MANIFEST, ModelFilesRestore, ModelFilesRestored, StageError};
 pub use compat::{
     CompatibilityAsked, CompatibilityCounts, CompatibilityReport, CompatibilityRow,
     CompatibilitySetupReason, CompatibilitySlot, CompatibilityUnavailableReason,
