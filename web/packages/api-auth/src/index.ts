@@ -433,7 +433,7 @@ export interface components {
          */
         UserPreferencesPatch: {
             basemap?: components["schemas"]["PreferredBasemap"];
-            external_image_consent?: boolean | null;
+            external_image_consent?: boolean;
             language?: components["schemas"]["UiLanguage"];
             notifications?: components["schemas"]["NotificationPreferencesPatch"];
             start_location?: components["schemas"]["StartLocation"] | null;

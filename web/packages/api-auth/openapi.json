@@ -601,10 +601,7 @@
             "$ref": "#/components/schemas/PreferredBasemap"
           },
           "external_image_consent": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "type": "boolean"
           },
           "language": {
             "$ref": "#/components/schemas/UiLanguage"

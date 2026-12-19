@@ -926,7 +926,16 @@ fn preferences_openapi_is_typed() {
     assert_eq!(patch["additionalProperties"], Value::Bool(false));
     assert!(required(patch).is_empty(), "every patch key is optional");
     let properties = patch["properties"].as_object().expect("patch properties");
-    assert_eq!(properties.len(), fields.len() + 1, "{properties:?}");
+    assert_eq!(properties.len(), fields.len() + 2, "{properties:?}");
+    let notifications = &properties["notifications"];
+    assert!(
+        refers_to(notifications, "NotificationPreferencesPatch"),
+        "notifications refers to its patch: {notifications}"
+    );
+    assert!(
+        !nullable(notifications),
+        "notifications is never null: {notifications}"
+    );
     let consent = &properties["external_image_consent"];
     assert_eq!(consent["type"], "boolean", "{consent}");
     assert!(!nullable(consent), "consent is never null: {consent}");

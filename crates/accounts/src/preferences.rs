@@ -250,6 +250,7 @@ pub struct UserPreferencesPatch {
     pub start_location: Option<StartLocation>,
     #[schema(nullable = false)]
     pub notifications: Option<NotificationPreferencesPatch>,
+    #[schema(nullable = false)]
     pub external_image_consent: Option<bool>,
 }
 
