@@ -43,8 +43,9 @@ pub use evidence::{AnswerPart, DroppedPart, EvidenceGuess, EvidenceProblem, Evid
 pub use facts::{FactCard, FactFreshness, FactQuantity, FactValue, is_instant_key};
 pub use fast_path::Refusal;
 pub use provider::{
-    BoxFuture, INSTRUCTIONS, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-    ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, VEHICLE_RULE,
+    BoxFuture, INSTRUCTIONS, ImageMediaType, Message, Provider, ProviderAnswer, ProviderFailure,
+    ProviderRequest, ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, TurnImage,
+    VEHICLE_RULE,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
@@ -92,6 +93,11 @@ pub type Fleet = BTreeMap<u8, Option<String>>;
 /// and a card names a vehicle, only for one of them, and their names are withheld in prose.
 pub type KnownVehicles = Arc<dyn Fn() -> Fleet + Send + Sync>;
 
+/// How a survey plan call waits for its run: called once per wait with the time the wait may
+/// take, and the wait ends when the returned future does. Without one the wait sleeps for that
+/// time; tests end it by hook instead.
+pub type SurveyWait = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// A provider as the settings screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProviderEntry {
@@ -127,6 +133,7 @@ struct Inner {
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
     /// Set once this process recovered cut-off cards and pruned old ones.
     cards_ready: tokio::sync::OnceCell<()>,
+    survey_wait: OnceLock<SurveyWait>,
 }
 
 type CredentialKey = [u8; 32];
@@ -181,6 +188,7 @@ impl Assistant {
                 vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
                 cards_ready: tokio::sync::OnceCell::new(),
+                survey_wait: OnceLock::new(),
             }),
         }
     }
@@ -216,6 +224,18 @@ impl Assistant {
         assert!(
             self.inner.vehicles.set(vehicles).is_ok(),
             "the assistant's vehicles are connected once"
+        );
+    }
+
+    /// Replaces how a survey plan call waits for its run.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn set_survey_wait(&self, wait: SurveyWait) {
+        assert!(
+            self.inner.survey_wait.set(wait).is_ok(),
+            "the survey wait is set once"
         );
     }
 
@@ -423,6 +443,7 @@ impl Assistant {
             history,
             utterance: request.utterance().to_owned(),
             evidence: turn_rows.clone(),
+            image: None,
         };
         let key = self.key(provider).await;
         let answer = tokio::time::timeout(
