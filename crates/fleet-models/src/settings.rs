@@ -26,7 +26,8 @@ use crate::{FleetModels, actor_name, audit_outcome, now_ms};
 pub(crate) use moving::{Inspection, MoveStatus, Prepared};
 pub(crate) use store::{
     BLOBS_DIR, BlockingSlot, CHECK_BOUND, Located, MarkerCheck, MarkerOutcome, MarkerTask,
-    StoreLocation, StoreState, Sweep, TMP_DIR, check_marker, read_known, reset_tmp,
+    StoreLocation, StoreState, Sweep, TMP_DIR, check_marker, read_free_space, read_known,
+    reset_tmp,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]

@@ -2020,6 +2020,15 @@ pub(crate) mod tests {
             crate::assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops)
                 .await
                 .unwrap();
+        let backups = crate::assembly::platform::backup::Backups::open(
+            crate::assembly::platform::backup::BackupParts::product(
+                store.clone(),
+                dir.path(),
+                ops.guard.clone(),
+            ),
+        )
+        .await
+        .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -2052,15 +2061,19 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap(),
-                backups: &crate::assembly::platform::backup::Backups::open(
-                    crate::assembly::platform::backup::BackupParts::product(
-                        store.clone(),
-                        dir.path(),
+                backups: &backups,
+                exports: &crate::assembly::platform::backup::export::Exports::new(
+                    crate::assembly::platform::backup::export::ExportParts::product(
+                        backups.clone(),
+                        models.clone(),
                         ops.guard.clone(),
                     ),
-                )
-                .await
-                .unwrap(),
+                ),
+                model_files: &crate::assembly::platform::model_files::ModelFiles::new(
+                    crate::assembly::platform::model_files::ModelFilesParts::product(
+                        models.clone(),
+                    ),
+                ),
                 host: &host,
                 first_run: &first_run,
                 terrain: &terrain,

@@ -23,12 +23,14 @@ use tokio::sync::watch;
 use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
+use crate::assembly::platform::backup::export::{ExportParts, Exports};
 use crate::assembly::platform::backup::{BackupParts, Backups};
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
 };
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
+use crate::assembly::platform::model_files::{ModelFiles, ModelFilesParts};
 use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
@@ -321,6 +323,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let backups =
         Backups::open(BackupParts::product(store.clone(), &var, ops.guard.clone())).await?;
     backups.spawn_monitor();
+    let exports = Exports::new(ExportParts::product(
+        backups.clone(),
+        models.clone(),
+        ops.guard.clone(),
+    ));
+    let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
         ..RetentionParts::product(store.clone(), &var, ops.recorder.clone())
@@ -353,6 +361,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             health: &health,
             retention: &retention,
             backups: &backups,
+            exports: &exports,
+            model_files: &model_files,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -436,6 +446,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     transfer_task.abort();
+    exports.stop().await;
+    model_files.stop().await;
     backups.stop().await;
     retention.stop().await;
     ops.recorder.flush().await;
@@ -769,6 +781,12 @@ async fn print_openapi() -> Result<(), Error> {
         ops.guard.clone(),
     ))
     .await?;
+    let exports = Exports::new(ExportParts::product(
+        backups.clone(),
+        models.clone(),
+        ops.guard.clone(),
+    ));
+    let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
         ..RetentionParts::product(store.clone(), dir.path(), ops.recorder.clone())
@@ -802,6 +820,8 @@ async fn print_openapi() -> Result<(), Error> {
             ),
             retention: &retention,
             backups: &backups,
+            exports: &exports,
+            model_files: &model_files,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
