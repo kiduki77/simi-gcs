@@ -133,15 +133,18 @@ def test_verify_matches_own_upload(name, sitl, observer, gcs_exe, tmp_path):  # 
     gcs = Gcs(gcs_exe, tmp_path)
     try:
         sysid = _connect(gcs, stack)
+        # Every plan runs before the first assertion, so one run measures every rewrite.
+        verified = []
         for plan in _plans(name, home.lat, home.lon):
             record = _upload_when_ready(gcs, sysid, _save(gcs, plan))
-            body = _verify(gcs, sysid)
-            assert body["result"] == {"state": "match"}, (
-                f"{plan['name']}: {body['result']}: {_disagreements(record, body['read']['wire'])}")
+            verified.append((plan, record, _verify(gcs, sysid), _uploads(gcs, sysid)[0]["last_verify"]))
+        differing = [f"{plan['name']}: {body['result']}: {_disagreements(record, body['read']['wire'])}"
+                     for plan, record, body, _ in verified if body["result"] != {"state": "match"}]
+        assert not differing, " | ".join(differing)
+        for plan, record, body, last in verified:
             assert body["upload"]["id"] == record["id"], body["upload"]
             assert body["recorded"] is True, body
             assert body["read"]["decode_error"] is None, body["read"]
-            last = _uploads(gcs, sysid)[0]["last_verify"]
             assert last["result"] == {"state": "match"}, last
             print(f"{name}: {plan['name']} {len(record['wire'])} wire items verified")
     finally:

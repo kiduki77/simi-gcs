@@ -9,6 +9,33 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
 use upload_support::{GROUND_M, HOME, UploadRig, plan, request, step, takeoff, waypoint};
 
 #[tokio::test]
+async fn verify_tolerates_the_ardupilot_land_yaw() {
+    let up = UploadRig::ardupilot().await;
+    let mission = plan(
+        &[
+            takeoff(30.0),
+            waypoint("w0", 37.505, 127.445, 50.0, "relative"),
+        ],
+        "land",
+        &json!({ "rtl_alt_m": 40.0 }),
+    );
+    let key = up.save(mission).await;
+    let (status, body) = up.upload(&request(&key, 1)).await;
+    assert_eq!(status, 200, "{body}");
+    let mut items = up.uploads.onboard();
+    let land = items.len() - 1;
+    assert_eq!(items[land].command, MavCmd::MAV_CMD_NAV_LAND);
+    assert_eq!(items[land].params[3], 0.0);
+    items[land].params[3] = 1.0;
+    up.uploads.set_onboard(items);
+
+    let (status, body) = up.verify().await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"], json!({ "state": "match" }), "{body}");
+}
+
+#[tokio::test]
 async fn verify_tolerates_measured_ardupilot_rewrites() {
     let up = UploadRig::ardupilot().await;
     let mission = plan(

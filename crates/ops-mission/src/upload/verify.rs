@@ -140,6 +140,12 @@ const STORAGE_REWRITES: &[Rewrite] = &[
         command: MavCmd::MAV_CMD_NAV_LOITER_TO_ALT,
         param: 1,
     },
+    // The yaw sent as 0 reads back 1 (`mission_verify.py`).
+    Rewrite::Param {
+        firmware: Firmware::ArduPilot,
+        command: MavCmd::MAV_CMD_NAV_LAND,
+        param: 4,
+    },
 ];
 
 /// The vehicle's mission `read` against the `recorded` wire of an upload to the same firmware,
@@ -591,6 +597,24 @@ mod tests {
         let waypoint = with(|items| items[1].param3 = Some(25.0));
         assert_eq!(
             compare(Firmware::Px4, &mission(), &waypoint),
+            MissionVerdict::Differs { first_seq: 1 }
+        );
+    }
+
+    #[test]
+    fn land_yaw_is_not_compared_on_ardupilot_only() {
+        let land = |yaw| {
+            with(|items| {
+                items[1].command = MavCmd::MAV_CMD_NAV_LAND as u32;
+                items[1].param4 = yaw;
+            })
+        };
+        assert_eq!(
+            compare(Firmware::ArduPilot, &land(Some(0.0)), &land(Some(1.0))),
+            MissionVerdict::Match
+        );
+        assert_eq!(
+            compare(Firmware::Px4, &land(Some(0.0)), &land(Some(1.0))),
             MissionVerdict::Differs { first_seq: 1 }
         );
     }
