@@ -26,6 +26,12 @@ pub const REHEARSALS_PATH: &str = "/api/studio/v1/rehearsals";
 pub struct RehearsalId(String);
 
 impl RehearsalId {
+    /// `None` unless `text` is 32 lowercase hex digits.
+    pub fn parse(text: &str) -> Option<RehearsalId> {
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        (text.len() == 32 && text.bytes().all(hex)).then(|| RehearsalId(text.to_owned()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -229,6 +235,7 @@ pub struct SimEvent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = RehearsalFenceBreach)]
 pub struct FenceBreach {
     /// A [`RehearsalFence::name`] the request carried.
     pub fence: String,
@@ -237,6 +244,7 @@ pub struct FenceBreach {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = RehearsalZoneHit)]
 pub struct ZoneHit {
     /// A [`RehearsalZone::id`] the request carried.
     pub zone: String,

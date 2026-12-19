@@ -558,6 +558,7 @@ async fn preferences_need_a_user() {
                 name: "studio-a".to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: PEER.to_owned(),
+                studio_addr: None,
             },
         )
         .await

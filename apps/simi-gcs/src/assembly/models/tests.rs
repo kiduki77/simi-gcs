@@ -908,6 +908,7 @@ async fn pair_studio(served: &Served, name: &str, fingerprint_hex: &str) -> i64 
                 name: name.to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: fingerprint_hex.to_owned(),
+                studio_addr: None,
             },
         )
         .await
@@ -1692,6 +1693,7 @@ async fn package_requires_session() {
                 name: "lab studio".to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: studio.fingerprint_hex(),
+                studio_addr: None,
             },
         )
         .await

@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::rehearsal::{
-    RehearsalError, RehearsalId, RehearsalPort, RehearsalProgress, RehearsalRequest,
+    REHEARSALS_PATH, RehearsalError, RehearsalId, RehearsalPort, RehearsalProgress,
+    RehearsalRequest,
 };
 use crate::{
     ATTACHMENT_NOT_FOUND, AttachRequest, AttachStep, Attachment, AttachmentId, BoxFuture, Refusal,
@@ -183,21 +184,61 @@ impl<T: Transport> RehearsalClient<T> {
     }
 }
 
+impl<T: Transport> RehearsalClient<T> {
+    async fn send(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, RehearsalError> {
+        let response = self
+            .transport
+            .send(Request {
+                method,
+                path,
+                authorization: None,
+                body,
+            })
+            .await
+            .map_err(|error| match error {
+                TransportError::Unreachable(_) => RehearsalError::Unreachable,
+                TransportError::PeerMismatch => RehearsalError::PeerMismatch,
+            })?;
+        if success(&response) {
+            return Ok(response);
+        }
+        match serde_json::from_slice::<Envelope>(&response.body) {
+            Ok(envelope) => Err(RehearsalError::Refused {
+                status: response.status,
+                code: envelope.code,
+            }),
+            Err(_) => Err(RehearsalError::BadResponse),
+        }
+    }
+}
+
 impl<T: Transport> RehearsalPort for RehearsalClient<T> {
     fn start<'a>(
         &'a self,
         request: &'a RehearsalRequest,
     ) -> BoxFuture<'a, Result<(), RehearsalError>> {
-        let _ = (&self.transport, request);
-        todo!("G4-27: POST the request")
+        Box::pin(async move {
+            let body = serde_json::to_vec(request).expect("a rehearsal request serializes");
+            self.send(Method::Post, REHEARSALS_PATH.to_owned(), Some(body))
+                .await
+                .map(drop)
+        })
     }
 
     fn progress<'a>(
         &'a self,
         id: &'a RehearsalId,
     ) -> BoxFuture<'a, Result<RehearsalProgress, RehearsalError>> {
-        let _ = (&self.transport, id);
-        todo!("G4-27: GET the progress")
+        Box::pin(async move {
+            let path = format!("{REHEARSALS_PATH}/{}", id.as_str());
+            let response = self.send(Method::Get, path, None).await?;
+            serde_json::from_slice(&response.body).map_err(|_| RehearsalError::BadResponse)
+        })
     }
 }
 
@@ -258,5 +299,66 @@ mod tests {
         );
         let id = AttachmentId::new("gone".to_owned());
         assert_eq!(client.attachment(&id).await, Ok(None));
+    }
+
+    fn rehearsals(status: u16, body: &str) -> RehearsalClient<Canned> {
+        RehearsalClient::new(Canned {
+            sent: Mutex::new(Vec::new()),
+            answer: Response {
+                status,
+                body: body.as_bytes().to_vec(),
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_rehearsal_read_goes_without_a_bearer() {
+        let id = RehearsalId::parse(&"0f".repeat(16)).unwrap();
+        let client = rehearsals(200, r#"{"state":"running","elapsed_s":3.5}"#);
+        assert_eq!(
+            client.progress(&id).await,
+            Ok(RehearsalProgress::Running { elapsed_s: 3.5 })
+        );
+        let sent = client.transport.sent.lock().unwrap();
+        assert_eq!(sent[0].method, Method::Get);
+        assert_eq!(
+            sent[0].path,
+            format!("/api/studio/v1/rehearsals/{}", "0f".repeat(16))
+        );
+        assert_eq!(sent[0].authorization, None, "known by its certificate");
+    }
+
+    #[tokio::test]
+    async fn studio_answers_come_back_as_errors() {
+        let id = RehearsalId::parse(&"0f".repeat(16)).unwrap();
+        let refused = rehearsals(
+            404,
+            r#"{"code":"rehearsal_not_found","status":404,"params":{}}"#,
+        );
+        assert_eq!(
+            refused.progress(&id).await,
+            Err(RehearsalError::Refused {
+                status: 404,
+                code: "rehearsal_not_found".to_owned(),
+            })
+        );
+        let unknown = rehearsals(200, r#"{"state":"running","elapsed_s":1,"x":1}"#);
+        assert_eq!(
+            unknown.progress(&id).await,
+            Err(RehearsalError::BadResponse)
+        );
+        let garbled = rehearsals(500, "<html>");
+        assert_eq!(
+            garbled.progress(&id).await,
+            Err(RehearsalError::BadResponse)
+        );
+    }
+
+    #[test]
+    fn a_rehearsal_id_is_32_lowercase_hex() {
+        assert!(RehearsalId::parse(&"a".repeat(32)).is_some());
+        for bad in ["A".repeat(32), "a".repeat(31), "g".repeat(32)] {
+            assert_eq!(RehearsalId::parse(&bad), None, "{bad}");
+        }
     }
 }

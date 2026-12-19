@@ -6,9 +6,12 @@
 //! Python `cryptography` builder makes from the same key: subject and issuer `CN=<gcs id>`, a serial
 //! derived from the key, validity from 1970 to 9999, and a critical `basicConstraints` with `CA:FALSE`.
 
+use std::sync::Arc;
+
 use ed25519_dalek::{Signer as _, SigningKey};
-use rustls::ServerConfig;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ClientConfig, ServerConfig};
 use zeroize::Zeroizing;
 
 use crate::key::GcsIdentity;
@@ -59,6 +62,18 @@ impl GcsIdentity {
             .expect("the provider supports TLS 1.3")
             .with_no_client_auth()
             .with_single_cert(vec![self.tls_certificate()], pkcs8(self.signing_key()))
+            .expect("the certificate carries this key")
+    }
+
+    /// A TLS 1.3 client configuration that presents [`Self::tls_certificate`] as the client
+    /// certificate, for a peer that knows the GCS by it. `verifier` judges the peer.
+    pub fn tls_client_config(&self, verifier: Arc<dyn ServerCertVerifier>) -> ClientConfig {
+        ClientConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(protocol_versions())
+            .expect("the provider supports TLS 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(vec![self.tls_certificate()], pkcs8(self.signing_key()))
             .expect("the certificate carries this key")
     }
 }
