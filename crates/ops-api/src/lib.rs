@@ -13,6 +13,7 @@ pub mod pending;
 pub mod permit;
 pub mod readiness;
 pub mod safety;
+pub mod sortie;
 pub mod time;
 pub mod vehicle;
 

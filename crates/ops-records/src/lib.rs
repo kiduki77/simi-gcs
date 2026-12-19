@@ -437,6 +437,11 @@ pub enum RecordsError {
         claimed_gcs_id: String,
     },
     ArchiveImportRunning,
+    /// The lineage kind is not in the vocabulary, or the id does not name a node of that kind.
+    InvalidLineageNode {
+        kind: String,
+        id: String,
+    },
 }
 
 impl RecordsError {
@@ -511,6 +516,7 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveCorrupt { .. } => "archive_corrupt",
             RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
             RecordsError::ArchiveImportRunning => "archive_import_running",
+            RecordsError::InvalidLineageNode { .. } => "invalid_lineage_node",
         }
     }
 
@@ -568,7 +574,8 @@ impl DomainError for RecordsError {
             | RecordsError::CompanionYieldFailed { .. } => StatusCode::BAD_GATEWAY,
             RecordsError::SortieKeysEmpty
             | RecordsError::SortieKeysTooMany { .. }
-            | RecordsError::InvalidSortieKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | RecordsError::InvalidSortieKey { .. }
+            | RecordsError::InvalidLineageNode { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -613,6 +620,9 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "limit": limit, "count": count })
             }
             RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
+            RecordsError::InvalidLineageNode { kind, id } => {
+                serde_json::json!({ "kind": kind, "id": id })
+            }
             RecordsError::InvalidReason => {
                 serde_json::json!({ "min_chars": delete::REASON_MIN_CHARS, "max_chars": delete::REASON_MAX_CHARS })
             }

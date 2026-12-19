@@ -356,6 +356,10 @@ pub fn assemble(
             OPS_API,
             ops_records::archive_routes(sortie_archives.clone()),
         )
+        .nest(
+            OPS_API,
+            ops_records::lineage_routes(store.clone(), sortie_archives.context()),
+        )
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
