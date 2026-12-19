@@ -92,12 +92,16 @@ enum Rewrite {
         sent: MavFrame,
         read: MavFrame,
     },
-    /// Neither firmware keeps parameter `param` (1 to 4) of `command` as sent.
-    Param { command: MavCmd, param: usize },
+    /// `firmware` does not keep parameter `param` (1 to 4) of `command` as sent.
+    Param {
+        firmware: Firmware,
+        command: MavCmd,
+        param: usize,
+    },
 }
 
-/// ArduPilot keeps a command without coordinates in frame 0 (the old GCS's SITL rule,
-/// `tests/e2e/mission_roundtrip_wire.py:564-565`).
+/// ArduPilot keeps a command sent in the mission frame in frame 0 (the old GCS's SITL rule,
+/// `tests/e2e/mission_roundtrip_wire.py:564-565`, and `mission_verify.py` for DO_SET_ROI).
 const fn ardupilot_global(command: MavCmd) -> Rewrite {
     Rewrite::Frame {
         firmware: Firmware::ArduPilot,
@@ -118,10 +122,23 @@ const STORAGE_REWRITES: &[Rewrite] = &[
     ardupilot_global(MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST),
     ardupilot_global(MavCmd::MAV_CMD_VIDEO_START_CAPTURE),
     ardupilot_global(MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE),
+    ardupilot_global(MavCmd::MAV_CMD_DO_SET_ROI),
     // The loiter radius (`mission_roundtrip_wire.py` UNCHECKED_PARAMS).
     Rewrite::Param {
+        firmware: Firmware::ArduPilot,
         command: MavCmd::MAV_CMD_NAV_LOITER_TIME,
         param: 3,
+    },
+    Rewrite::Param {
+        firmware: Firmware::Px4,
+        command: MavCmd::MAV_CMD_NAV_LOITER_TIME,
+        param: 3,
+    },
+    // "Heading required" reads back 0 (`mission_verify.py`).
+    Rewrite::Param {
+        firmware: Firmware::ArduPilot,
+        command: MavCmd::MAV_CMD_NAV_LOITER_TO_ALT,
+        param: 1,
     },
 ];
 
@@ -168,7 +185,8 @@ fn same_item(firmware: Firmware, seq: usize, sent: &UploadedItem, held: &Uploade
             .iter()
             .enumerate()
             .all(|(index, &(sent_value, held_value))| {
-                unchecked_param(sent.command, index + 1) || same_param(sent_value, held_value)
+                unchecked_param(firmware, sent.command, index + 1)
+                    || same_param(sent_value, held_value)
             })
 }
 
@@ -183,9 +201,10 @@ fn same_frame(firmware: Firmware, sent: &UploadedItem, held: &UploadedItem) -> b
         })
 }
 
-fn unchecked_param(command: u32, param: usize) -> bool {
+fn unchecked_param(firmware: Firmware, command: u32, param: usize) -> bool {
     STORAGE_REWRITES.iter().any(|rewrite| {
-        matches!(*rewrite, Rewrite::Param { command: c, param: p } if c as u32 == command && p == param)
+        matches!(*rewrite, Rewrite::Param { firmware: f, command: c, param: p }
+            if f == firmware && c as u32 == command && p == param)
     })
 }
 
@@ -573,6 +592,48 @@ mod tests {
         assert_eq!(
             compare(Firmware::Px4, &mission(), &waypoint),
             MissionVerdict::Differs { first_seq: 1 }
+        );
+    }
+
+    #[test]
+    fn loiter_to_alt_heading_is_not_compared_on_ardupilot_only() {
+        let to_alt = |heading| {
+            with(|items| {
+                items[1].command = MavCmd::MAV_CMD_NAV_LOITER_TO_ALT as u32;
+                items[1].param1 = heading;
+            })
+        };
+        assert_eq!(
+            compare(Firmware::ArduPilot, &to_alt(Some(1.0)), &to_alt(Some(0.0))),
+            MissionVerdict::Match
+        );
+        assert_eq!(
+            compare(Firmware::Px4, &to_alt(Some(1.0)), &to_alt(Some(0.0))),
+            MissionVerdict::Differs { first_seq: 1 }
+        );
+    }
+
+    #[test]
+    #[expect(deprecated, reason = "the planner sends DO_SET_ROI")]
+    fn ardupilot_keeps_a_region_of_interest_in_frame_0() {
+        let roi = |frame: MavFrame| {
+            with(|items| {
+                items[2].command = MavCmd::MAV_CMD_DO_SET_ROI as u32;
+                items[2].frame = frame as u32;
+            })
+        };
+        let sent = roi(MavFrame::MAV_FRAME_MISSION);
+        assert_eq!(
+            compare(Firmware::ArduPilot, &sent, &roi(MavFrame::MAV_FRAME_GLOBAL)),
+            MissionVerdict::Match
+        );
+        assert_eq!(
+            compare(
+                Firmware::ArduPilot,
+                &sent,
+                &roi(MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT)
+            ),
+            MissionVerdict::Differs { first_seq: 2 }
         );
     }
 
