@@ -47,7 +47,14 @@ pub fn routes(library: Library, fences: Arc<dyn FenceSource>) -> Routes {
     };
     Routes::new()
         .route(simi_http::handler!(list_missions), read)
-        .route(simi_http::handler!(create_mission), write)
+        // A card tool: the assistant only drafts a save the operator approves (G7-07).
+        .route(
+            simi_http::handler!(create_mission),
+            RouteSpec {
+                assistant: AssistantClass::Proposal,
+                ..write
+            },
+        )
         .route(simi_http::handler!(get_mission), read)
         .route(simi_http::handler!(update_mission), write)
         .route(simi_http::handler!(move_mission), write)

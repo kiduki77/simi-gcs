@@ -199,9 +199,12 @@ fn backup_retention_settings_are_bounded() {
     let fresh = json(&call(&server, "GET", BACKUP, Some(&admin), ""));
     assert_eq!(
         fresh,
-        json!({ "version": 0, "settings": { "section": "backup", "doc": { "retention": {
-            "flight_events_days": 365, "audit_events_days": 1095, "disk_low_below_gib": 20,
-        } } } })
+        json!({ "version": 0, "settings": { "section": "backup", "doc": {
+            "retention": {
+                "flight_events_days": 365, "audit_events_days": 1095, "disk_low_below_gib": 20,
+            },
+            "schedule": { "enabled": true, "include_sortie_archives": false },
+        } } })
     );
 
     let invalid = put(

@@ -132,18 +132,288 @@
         ],
         "type": "string"
       },
+      "BackupDeferral": {
+        "description": "Why the schedule waits, since when, and which vehicles hold it.",
+        "properties": {
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/HoldBlocker"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "since_ms",
+          "blockers"
+        ],
+        "type": "object"
+      },
+      "BackupOutcome": {
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "BackupRun": {
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRunError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_missing": {
+            "type": "boolean"
+          },
+          "file_name": {
+            "description": "Under `var/backups/`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "includes_sortie_archives": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/BackupOutcome"
+          },
+          "pruned": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortie_files_missing": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/BackupTrigger"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "started_at_ms",
+          "outcome",
+          "includes_sortie_archives",
+          "sortie_files_missing",
+          "pruned",
+          "file_missing"
+        ],
+        "type": "object"
+      },
+      "BackupRunError": {
+        "enum": [
+          "maintenance_blocked",
+          "insufficient_disk_space",
+          "identity_unreadable",
+          "var_file_unreadable",
+          "copy_failed",
+          "copy_corrupt",
+          "file_write_failed"
+        ],
+        "type": "string"
+      },
+      "BackupSchedule": {
+        "additionalProperties": false,
+        "description": "Read by every backup tick, and by a backup a person starts without saying about archives.",
+        "properties": {
+          "enabled": {
+            "description": "Back up once every 24 h. Off, a person can still back up.",
+            "type": "boolean"
+          },
+          "include_sortie_archives": {
+            "description": "Put the held sortie archive files in each backup.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "include_sortie_archives"
+        ],
+        "type": "object"
+      },
+      "BackupScheduleView": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "include_sortie_archives": {
+            "type": "boolean"
+          },
+          "interval_hours": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "keep": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "include_sortie_archives",
+          "interval_hours",
+          "keep"
+        ],
+        "type": "object"
+      },
       "BackupSettings": {
         "additionalProperties": false,
-        "description": "Backups, exports, restore and retention. G8 adds its backup fields beside `retention`.",
+        "description": "Backups, exports, restore and retention.",
         "properties": {
           "retention": {
             "$ref": "#/components/schemas/RetentionSettings"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/BackupSchedule",
+            "description": "A document saved without it reads as the default: on, without sortie archives."
           }
         },
         "required": [
           "retention"
         ],
         "type": "object"
+      },
+      "BackupStatus": {
+        "properties": {
+          "deferred": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kept": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BackupRun"
+            },
+            "type": "array"
+          },
+          "last_failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_success": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_due_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runs": {
+            "description": "The newest 20, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BackupRun"
+            },
+            "type": "array"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/BackupScheduleView"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schedule",
+          "stale",
+          "kept",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "BackupTrigger": {
+        "enum": [
+          "schedule",
+          "person"
+        ],
+        "type": "string"
       },
       "CheckCode": {
         "description": "What a check found. Each code has one sentence in each screen catalog.",
@@ -1504,6 +1774,19 @@
         ],
         "type": "object"
       },
+      "StartBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "include_sortie_archives": {
+            "description": "Overrides the schedule setting for this run.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StorageArea": {
         "properties": {
           "area": {
@@ -1961,6 +2244,110 @@
           }
         ],
         "summary": "Every row matching the filters, newest first, as CSV for a spreadsheet: UTF-8 with a byte\norder mark, every cell quoted, and a cell that a spreadsheet would run as a formula prefixed\nwith `'`."
+      }
+    },
+    "/api/platform/v1/backups": {
+      "get": {
+        "operationId": "get_backups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The schedule, the running and last runs, the deferral, and the kept backups."
+      },
+      "post": {
+        "operationId": "post_backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartBackup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`maintenance_blocked` with `params.blockers`; `backup_in_progress` with `params.run_id`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "507": {
+            "description": "`insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a backup now, unless a vehicle may be armed."
       }
     },
     "/api/platform/v1/first-run": {

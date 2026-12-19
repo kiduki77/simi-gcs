@@ -82,6 +82,7 @@ name = "assistant"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
  "getrandom 0.4.4",
  "hex",
  "percent-encoding",
@@ -2383,6 +2384,7 @@ dependencies = [
  "simi-secrets",
  "simi-store",
  "subtle",
+ "tar",
  "tempfile",
  "tiff",
  "tokio",

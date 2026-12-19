@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Assistant;
 use crate::tools::{CallError, Grant, ToolKind, ToolRows};
-use crate::{cards, now_ms};
+use crate::{cards, now_ms, survey};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -71,7 +71,7 @@ fn list(assistant: &Assistant, grant: &Grant) -> Vec<Value> {
     let Some(toolbox) = assistant.inner.toolbox.get() else {
         return Vec::new();
     };
-    toolbox
+    let mut tools: Vec<Value> = toolbox
         .registry
         .iter()
         .filter(|tool| tool.reached_by(grant.role))
@@ -82,7 +82,11 @@ fn list(assistant: &Assistant, grant: &Grant) -> Vec<Value> {
                 "inputSchema": tool.input_schema,
             })
         })
-        .collect()
+        .collect();
+    if grant.survey.is_some() {
+        tools.extend(survey::tools());
+    }
+    tools
 }
 
 async fn call(
@@ -91,6 +95,9 @@ async fn call(
     name: &str,
     arguments: &Map<String, Value>,
 ) -> Result<Value, CallError> {
+    if let Some(answer) = survey::call(assistant, grant, name, arguments).await {
+        return answer;
+    }
     let toolbox = assistant
         .inner
         .toolbox

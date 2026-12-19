@@ -344,7 +344,10 @@ async fn a_large_run_deletes_in_batches_with_the_policy_it_started_with() {
         .write(
             admin(),
             saved.version,
-            SectionSettings::Backup(BackupSettings { retention: policy }),
+            SectionSettings::Backup(BackupSettings {
+                retention: policy,
+                ..BackupSettings::default()
+            }),
         )
         .await
         .unwrap();

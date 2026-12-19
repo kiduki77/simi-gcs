@@ -26,6 +26,9 @@ pub enum AssistantError {
     LocalOnly,
     /// The MCP endpoint never answers a browser page.
     BrowserRefused,
+    /// A turn carried an image, and the caller's own preferences did not read as consenting to
+    /// send it to an external provider. Nothing reached a provider.
+    ImageConsentRequired,
     /// A tool call found the operator's session ended (logout, expiry, or a role change), so the
     /// conversation is closed.
     SessionEnded,
@@ -74,6 +77,7 @@ impl DomainError for AssistantError {
             AssistantError::UnknownProvider => "unknown_assistant_provider",
             AssistantError::LocalOnly => "local_only",
             AssistantError::BrowserRefused => "browser_refused",
+            AssistantError::ImageConsentRequired => "external_image_consent_required",
             AssistantError::SessionEnded => "assistant_session_ended",
             AssistantError::CardNotFound => "card_not_found",
             AssistantError::CardExpired => "card_expired",
@@ -100,7 +104,9 @@ impl DomainError for AssistantError {
             AssistantError::OutputRejected(_) => StatusCode::BAD_GATEWAY,
             AssistantError::TurnTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
-            AssistantError::LocalOnly | AssistantError::BrowserRefused => StatusCode::FORBIDDEN,
+            AssistantError::LocalOnly
+            | AssistantError::BrowserRefused
+            | AssistantError::ImageConsentRequired => StatusCode::FORBIDDEN,
             AssistantError::SessionEnded => StatusCode::UNAUTHORIZED,
             AssistantError::Storage | AssistantError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }

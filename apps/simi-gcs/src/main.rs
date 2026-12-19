@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
+use crate::assembly::platform::backup::{BackupParts, Backups};
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
 };
@@ -154,6 +155,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             assembly::platform::settings::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
             assembly::platform::retention::MIGRATIONS,
+            assembly::platform::backup::MIGRATIONS,
         ])
         .await?;
     ops_mission::upload::mark_interrupted(&store).await?;
@@ -304,11 +306,13 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
-    let retention = Retention::open(RetentionParts::product(
-        store.clone(),
-        &var,
-        ops.recorder.clone(),
-    ))
+    let backups =
+        Backups::open(BackupParts::product(store.clone(), &var, ops.guard.clone())).await?;
+    backups.spawn_monitor();
+    let retention = Retention::open(RetentionParts {
+        backup: backups.facts_port(),
+        ..RetentionParts::product(store.clone(), &var, ops.recorder.clone())
+    })
     .await?;
     retention.spawn_monitor();
     let web_dir = root.join(&config.web_dir);
@@ -336,6 +340,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             studio_link: &link,
             health: &health,
             retention: &retention,
+            backups: &backups,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -419,6 +424,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     transfer_task.abort();
+    backups.stop().await;
     retention.stop().await;
     ops.recorder.flush().await;
     records_tasks.stop().await;
@@ -640,6 +646,7 @@ async fn print_openapi() -> Result<(), Error> {
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
             assembly::platform::retention::MIGRATIONS,
+            assembly::platform::backup::MIGRATIONS,
         ])
         .await?;
     // The sweep at open reads the models table, so it opens after the migrations.
@@ -743,11 +750,16 @@ async fn print_openapi() -> Result<(), Error> {
             .await?;
     let (sortie_cache, filler) =
         assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
-    let retention = Retention::open(RetentionParts::product(
+    let backups = Backups::open(BackupParts::product(
         store.clone(),
         dir.path(),
-        ops.recorder.clone(),
+        ops.guard.clone(),
     ))
+    .await?;
+    let retention = Retention::open(RetentionParts {
+        backup: backups.facts_port(),
+        ..RetentionParts::product(store.clone(), dir.path(), ops.recorder.clone())
+    })
     .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
@@ -776,6 +788,7 @@ async fn print_openapi() -> Result<(), Error> {
                 None,
             ),
             retention: &retention,
+            backups: &backups,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -800,6 +813,7 @@ async fn print_openapi() -> Result<(), Error> {
         AllowedHosts::new(&[]),
     );
     drop(router);
+    backups.stop().await;
     retention.stop().await;
     filler.stop().await;
     sortie_cache.close().await?;
