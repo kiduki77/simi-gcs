@@ -6,6 +6,7 @@
 //! The vehicle and the pre-upload gate are ports the assembly plugs in.
 
 pub mod http;
+pub mod verify;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Airborne, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit, Stamp, Sysid,
+    Airborne, Downloaded, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit,
+    Stamp, Sysid,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -96,6 +98,13 @@ pub trait UploadVehicle: Send + Sync {
         items: &'a [WireItem],
         pushed: &'a HeldPush,
     ) -> BoxFuture<'a, Result<(), MissionError>>;
+
+    /// Reads the vehicle's mission without changing it, holding the link's mission slot (spec
+    /// A-17). A decode failure does not fail the read (spec A-24).
+    fn download_mission(
+        &self,
+        sysid: Sysid,
+    ) -> BoxFuture<'_, Result<Downloaded<Vec<WireItem>>, MissionError>>;
 }
 
 /// The pre-upload checks of spec appendix C-1 to C-4 (G5-30). A refusal is 409 with its code and

@@ -36,7 +36,8 @@ pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
         "0002_spatial",
         "0003_world_packages",
         "0004_mission_safety",
-        "0005_mission_uploads"
+        "0005_mission_uploads",
+        "0006_mission_verify"
     ]
 );
 

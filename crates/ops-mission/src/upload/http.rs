@@ -1,5 +1,5 @@
-//! `POST /vehicles/{sysid}/mission` and `GET /vehicles/{sysid}/mission/uploads` under
-//! `/api/ops/v1`.
+//! `POST /vehicles/{sysid}/mission`, `POST /vehicles/{sysid}/mission/verify` and
+//! `GET /vehicles/{sysid}/mission/uploads` under `/api/ops/v1`.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::{
     MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, list,
-    upload,
+    upload, verify::MissionVerification,
 };
 use crate::http::FenceSource;
 use crate::library::{Library, LibraryError, MissionKey};
@@ -59,6 +59,11 @@ pub fn routes(api: UploadApi) -> Routes {
         audit: Audit::NotAudited("the upload writes its own rows with the sysid"),
         assistant: AssistantClass::Forbidden,
     };
+    let verify = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("audited in the transaction that writes last_verify"),
+        assistant: AssistantClass::Forbidden,
+    };
     let list = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
@@ -66,6 +71,7 @@ pub fn routes(api: UploadApi) -> Routes {
     };
     Routes::new()
         .route(simi_http::handler!(upload_vehicle_mission), upload)
+        .route(simi_http::handler!(verify_vehicle_mission), verify)
         .route(simi_http::handler!(list_vehicle_uploads), list)
         .with_state(Uploads {
             api,
@@ -171,6 +177,20 @@ async fn upload_vehicle_mission(
         Ok(record) => Ok(Json(record?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
+}
+
+/// Reads the vehicle's mission and compares it with the newest upload it may hold. Holds the
+/// vehicle's upload slot, so an upload and a verify of one vehicle never overlap.
+#[utoipa::path(post, path = "/vehicles/{sysid}/mission/verify",
+    params(("sysid" = u8, Path)),
+    responses((status = 200, body = MissionVerification)))]
+async fn verify_vehicle_mission(
+    actor: Actor,
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+) -> Result<Json<MissionVerification>, ApiError> {
+    let _ = (actor, uploads, sysid);
+    todo!("G4-10 verify")
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

@@ -6,8 +6,8 @@ use std::time::Instant;
 use fleet_setup::params::Params;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AltitudeLimit, IdentityState, LinkState, LinkUnavailable, MavlinkFrame, MissionError, Sysid,
-    VehicleSnapshot, VehicleStates,
+    AltitudeLimit, Downloaded, IdentityState, LinkState, LinkUnavailable, MavlinkFrame,
+    MissionError, Sysid, VehicleSnapshot, VehicleStates,
 };
 use ops_link::LinkManager;
 use ops_mission::Library;
@@ -146,6 +146,14 @@ impl UploadVehicle for VehicleUpload {
         _pushed: &'a HeldPush,
     ) -> BoxFuture<'a, Result<(), MissionError>> {
         Box::pin(self.manager.upload_mission(sysid, items))
+    }
+
+    fn download_mission(
+        &self,
+        sysid: Sysid,
+    ) -> BoxFuture<'_, Result<Downloaded<Vec<WireItem>>, MissionError>> {
+        let _ = sysid;
+        todo!("G4-10: LinkManager::download_mission")
     }
 }
 
