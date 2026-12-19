@@ -1,22 +1,27 @@
-//! A GCS with the sortie query routes over a real index, archive and cache, shared by
-//! `tests/query.rs` and `tests/tracks.rs`.
+//! A GCS with the sortie query and review routes over a real index, archive and cache, shared by
+//! `tests/query.rs`, `tests/tracks.rs` and `tests/review.rs`.
 
 #![allow(dead_code)]
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use ops_api::{ArmedGuard, FleetSnapshot, Sysid, SystemClock, VehicleSnapshot, VehicleStates};
 use ops_records::RecordOrigin;
+use ops_records::archive_io::{ArchivedCamera, ContextPort, FlownPlanAnswer};
 use ops_records::cache::{CACHE_FILE, DerivedStep, Fill, Filler, SortieCache};
+use ops_records::clearance::{
+    ClearanceStep, Ground, GroundGrid, SortieTerrain, TerrainTooLarge, TrackBox,
+};
 use ops_records::index::{
     self, Archive, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieFile, SortieId,
     SortieIndexRow, SortieKey,
 };
+use ops_records::series::SeriesStep;
 use ops_records::tracks::MapTrackStep;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -197,6 +202,119 @@ pub fn item_keys(page: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The flown plan the context port answers for every sortie.
+pub struct Plans(pub Mutex<FlownPlanAnswer>);
+
+impl ContextPort for Plans {
+    fn cameras(&self, _: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+        Box::pin(async { None })
+    }
+
+    fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+        let answer = self.0.lock().unwrap().clone();
+        Box::pin(async move { answer })
+    }
+}
+
+/// The ground under `(lat, lon)`.
+pub type GroundAt = Arc<dyn Fn(f64, f64) -> Ground + Send + Sync>;
+
+/// A terrain whose ground is a function, counting the reads it answers.
+pub struct Terrain {
+    pub key: Mutex<String>,
+    pub surface: Mutex<GroundAt>,
+    pub standing: Mutex<GroundAt>,
+    pub reads: Mutex<usize>,
+    pub too_large: Mutex<bool>,
+}
+
+impl Terrain {
+    fn new() -> Terrain {
+        let missing: GroundAt = Arc::new(|_, _| Ground::Missing);
+        Terrain {
+            key: Mutex::new("none".to_owned()),
+            surface: Mutex::new(Arc::clone(&missing)),
+            standing: Mutex::new(missing),
+            reads: Mutex::new(0),
+            too_large: Mutex::new(false),
+        }
+    }
+
+    /// Every ground read answers `at`.
+    pub fn set(&self, key: &str, at: GroundAt) {
+        *self.key.lock().unwrap() = key.to_owned();
+        *self.surface.lock().unwrap() = Arc::clone(&at);
+        *self.standing.lock().unwrap() = at;
+    }
+
+    pub fn reads(&self) -> usize {
+        *self.reads.lock().unwrap()
+    }
+}
+
+impl SortieTerrain for Terrain {
+    fn sources_key(&self) -> BoxFuture<'_, String> {
+        let key = self.key.lock().unwrap().clone();
+        Box::pin(async move { key })
+    }
+
+    fn surface(
+        &self,
+        points: Vec<(f64, f64)>,
+    ) -> BoxFuture<'_, Result<Vec<Ground>, TerrainTooLarge>> {
+        *self.reads.lock().unwrap() += 1;
+        let at = Arc::clone(&self.surface.lock().unwrap());
+        let refused = *self.too_large.lock().unwrap();
+        Box::pin(async move {
+            if refused {
+                return Err(TerrainTooLarge);
+            }
+            Ok(points.iter().map(|&(lat, lon)| at(lat, lon)).collect())
+        })
+    }
+
+    fn standing(&self, (lat, lon): (f64, f64)) -> BoxFuture<'_, Result<Ground, TerrainTooLarge>> {
+        let at = Arc::clone(&self.standing.lock().unwrap());
+        Box::pin(async move { Ok(at(lat, lon)) })
+    }
+
+    fn grid(
+        &self,
+        bounds: TrackBox,
+        cells: u32,
+    ) -> BoxFuture<'_, Result<GroundGrid, TerrainTooLarge>> {
+        let at = Arc::clone(&self.surface.lock().unwrap());
+        Box::pin(async move {
+            let side = cells.min(4);
+            let mut heights = Vec::new();
+            for row in 0..side {
+                for col in 0..side {
+                    let lat = bounds.south
+                        + (bounds.north - bounds.south) * f64::from(row) / f64::from(side - 1);
+                    let lon = bounds.west
+                        + (bounds.east - bounds.west) * f64::from(col) / f64::from(side - 1);
+                    heights.push(at(lat, lon));
+                }
+            }
+            Ok(GroundGrid {
+                bounds,
+                cols: side,
+                rows: side,
+                heights,
+            })
+        })
+    }
+}
+
+/// The steps the product's cache is made for.
+fn product_steps() -> Vec<Arc<dyn DerivedStep>> {
+    vec![
+        Arc::new(MapTrackStep),
+        Arc::new(SeriesStep),
+        Arc::new(ClearanceStep),
+    ]
+}
+
 pub struct Gcs {
     pub dir: TempDir,
     pub store: Store,
@@ -204,10 +322,22 @@ pub struct Gcs {
     pub cache: SortieCache,
     pub filler: Filler,
     pub router: Router,
+    pub plans: Arc<Plans>,
+    pub terrain: Arc<Terrain>,
 }
 
 impl Gcs {
+    /// A GCS whose filler derives map tracks only, so fills count one step per sortie.
     pub async fn new() -> Gcs {
+        Gcs::build(vec![Arc::new(MapTrackStep)]).await
+    }
+
+    /// A GCS whose filler derives every step the product does.
+    pub async fn reviewing() -> Gcs {
+        Gcs::build(product_steps()).await
+    }
+
+    async fn build(filled: Vec<Arc<dyn DerivedStep>>) -> Gcs {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("gcs.db")).unwrap();
         store
@@ -215,8 +345,7 @@ impl Gcs {
             .await
             .unwrap();
         let archive = Archive::new(dir.path().join(index::ARCHIVE_DIR));
-        let steps: Vec<Arc<dyn DerivedStep>> = vec![Arc::new(MapTrackStep)];
-        let cache = SortieCache::open(&dir.path().join(CACHE_FILE), &steps)
+        let cache = SortieCache::open(&dir.path().join(CACHE_FILE), &product_steps())
             .await
             .unwrap();
         let fleet = Arc::new(Grounded(watch::channel(FleetSnapshot::default()).0));
@@ -226,12 +355,23 @@ impl Gcs {
             archive: archive.clone(),
             guard: ArmedGuard::new(fleet, Arc::new(SystemClock)),
             registered: Arc::new(Vec::new),
-            steps,
+            steps: filled,
         };
+        let plans = Arc::new(Plans(Mutex::new(FlownPlanAnswer::Unavailable)));
+        let terrain = Arc::new(Terrain::new());
         let (router, _) = Api::new(ApiContext::new(store.clone(), Arc::new(Operator)))
             .nest(
                 PREFIX,
                 ops_records::query_routes(store.clone(), cache.clone()),
+            )
+            .nest(
+                PREFIX,
+                ops_records::review_routes(
+                    store.clone(),
+                    cache.clone(),
+                    plans.clone(),
+                    terrain.clone(),
+                ),
             )
             .into_parts();
         Gcs {
@@ -241,6 +381,27 @@ impl Gcs {
             cache,
             filler,
             router,
+            plans,
+            terrain,
+        }
+    }
+
+    /// Writes `text` as `path` of a sortie generation in the archive, and returns its index entry.
+    pub fn archived(
+        &self,
+        device: &str,
+        sortie: &str,
+        generation: u64,
+        path: &str,
+        role: &str,
+        text: &str,
+    ) -> SortieFile {
+        let full = self.archived_path(device, sortie, generation, path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, text).unwrap();
+        SortieFile {
+            role: role.to_owned(),
+            ..listed(path, text)
         }
     }
 

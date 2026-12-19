@@ -221,7 +221,8 @@ pub struct PlanSource {
     pub revision: u32,
 }
 
-/// The fields of `MISSION_ITEM_INT` as uploaded, floats as f64.
+/// The fields of `MISSION_ITEM_INT` as uploaded, floats as f64. A float that is not a number
+/// ("leave as is") is written `null`, as JSON has no NaN, and read back as NaN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MissionItem {
@@ -230,14 +231,23 @@ pub struct MissionItem {
     pub command: u16,
     pub current: u8,
     pub autocontinue: u8,
+    #[serde(deserialize_with = "null_as_nan")]
     pub param1: f64,
+    #[serde(deserialize_with = "null_as_nan")]
     pub param2: f64,
+    #[serde(deserialize_with = "null_as_nan")]
     pub param3: f64,
+    #[serde(deserialize_with = "null_as_nan")]
     pub param4: f64,
     pub x: i32,
     pub y: i32,
+    #[serde(deserialize_with = "null_as_nan")]
     pub z: f64,
     pub mission_type: u8,
+}
+
+fn null_as_nan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::NAN))
 }
 
 /// Everything [`write`] puts in an archive except the vehicle files' bytes.

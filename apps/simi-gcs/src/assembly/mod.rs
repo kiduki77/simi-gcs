@@ -172,6 +172,15 @@ pub fn assemble(
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
     let sortie_queries = ops_records::query_routes(store.clone(), derived_cache.clone());
+    let sortie_review = ops_records::review_routes(
+        store.clone(),
+        derived_cache.clone(),
+        sortie_archives.context(),
+        Arc::new(terrain::SortieGround {
+            terrain: terrain.clone(),
+            packages: world_packages.clone(),
+        }),
+    );
     let lineage = ops_records::lineage_routes(store.clone(), sortie_archives.context());
     let sorties = ops_records::Sorties::new(
         store.clone(),
@@ -372,6 +381,7 @@ pub fn assemble(
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, sortie_queries)
+        .nest(OPS_API, sortie_review)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))
