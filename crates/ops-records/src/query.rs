@@ -20,6 +20,7 @@ use crate::index::{
     self, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, SortieId, SortieIndexRow,
     SortieKey,
 };
+use crate::review::{HeldFile, SortieFacts, SortieGcsEvents, detail_parts};
 use crate::tracks::{self, MapTrack};
 use crate::{RecordOrigin, RecordsError, page_limit};
 
@@ -383,12 +384,16 @@ async fn read_tracks(
         .inspect_err(|error| tracing::warn!(%error, "sortie cache unreadable"))
 }
 
-/// One held sortie and the sorties compared with it.
+/// One held sortie in detail and the sorties compared with it.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SortieView {
     pub sortie: SortieSummary,
     /// One per distinct `with` key other than the sortie itself, in request order.
     pub with: Vec<CompareEntry>,
+    /// The files the archive holds, in path order.
+    pub files: Vec<HeldFile>,
+    pub facts: SortieFacts,
+    pub gcs_events: SortieGcsEvents,
 }
 
 /// A sortie named in `with`. `key` is `device_id/sortie_id` in its one spelling.
@@ -424,7 +429,7 @@ pub(crate) struct ViewQuery {
     with: Option<String>,
 }
 
-/// One held sortie and the sorties it is compared with.
+/// One held sortie in detail, and the sorties it is compared with.
 #[utoipa::path(get, path = "/sorties/{device_id}/{sortie_id}",
     params(("device_id" = String, Path), ("sortie_id" = String, Path), ViewQuery),
     responses(
@@ -479,9 +484,13 @@ pub(crate) async fn sortie_view(
             },
         })
         .collect();
+    let detail = detail_parts(&queries.index, &queries.cache, main).await?;
     Ok(Json(SortieView {
         sortie: SortieSummary::of(&main.row),
         with: entries,
+        files: detail.files,
+        facts: detail.facts,
+        gcs_events: detail.gcs_events,
     }))
 }
 

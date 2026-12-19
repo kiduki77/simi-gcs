@@ -988,7 +988,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One held sortie and the sorties it is compared with. */
+        /** One held sortie in detail, and the sorties it is compared with. */
         get: operations["sortie_view"];
         put?: never;
         post?: never;
@@ -997,6 +997,54 @@ export interface paths {
          *     or may have been, needs `confirm_last_copy`.
          */
         delete: operations["delete_sortie"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/channels/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["sortie_channel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/flown-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["flown_plan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/inefficiency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["sortie_inefficiency"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1016,6 +1064,22 @@ export interface paths {
          *     generation the vehicle lists, re-hashed and synced. Admins may.
          */
         post: operations["release_sortie"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/terrain-clearance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["terrain_clearance"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1899,6 +1963,16 @@ export interface components {
             ground_amsl_m: number;
             position: components["schemas"]["PlanPoint"];
         };
+        AttitudeSample: {
+            /** Format: double */
+            pitch_rad?: number | null;
+            /** Format: double */
+            roll_rad?: number | null;
+            /** Format: int64 */
+            t_ms: number;
+            /** Format: double */
+            yaw_rad?: number | null;
+        };
         /** @description The newest download, as the app stream's `ops` `basemap_download` sends it. */
         BasemapDownload: {
             /**
@@ -2012,6 +2086,14 @@ export interface components {
              */
             min_percent: number;
         };
+        BatterySample: {
+            /** Format: double */
+            remaining_pct?: number | null;
+            /** Format: int64 */
+            t_ms: number;
+            /** Format: double */
+            voltage_v?: number | null;
+        };
         /** @description A lon/lat box in EPSG:4326 degrees. */
         Bbox: {
             /** Format: double */
@@ -2085,6 +2167,28 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description One channel of the sortie, thinned to at most `max_points` samples. */
+        ChannelAnswer: {
+            series: components["schemas"]["ChannelSeries"];
+            /** @enum {string} */
+            state: "ready";
+            /**
+             * Format: int64
+             * @description Every `stride`th sample from the first is served.
+             */
+            stride: number;
+            /**
+             * Format: int64
+             * @description Samples the channel holds. Thinning hides peaks, so it is never left out.
+             */
+            total: number;
+        } | {
+            /** @enum {string} */
+            state: "not_held";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
         /** @enum {string} */
         ChannelGap: "agent_drop" | "collect_drop" | "reconnect";
         /** @description The screen limits, sent in `hello` so a screen does not copy them. */
@@ -2106,6 +2210,37 @@ export interface components {
              */
             max_hz: number;
         };
+        /** @description One channel's samples, in file order. */
+        ChannelSeries: {
+            /** @enum {string} */
+            name: "position";
+            samples: components["schemas"]["PositionSample"][];
+        } | {
+            /** @enum {string} */
+            name: "attitude";
+            samples: components["schemas"]["AttitudeSample"][];
+        } | {
+            /** @enum {string} */
+            name: "velocity";
+            samples: components["schemas"]["VelocitySample"][];
+        } | {
+            /** @enum {string} */
+            name: "status";
+            samples: components["schemas"]["StatusSample"][];
+        } | {
+            /** @enum {string} */
+            name: "battery";
+            samples: components["schemas"]["BatterySample"][];
+        } | {
+            /** @enum {string} */
+            name: "gnss";
+            samples: components["schemas"]["GnssSample"][];
+        };
+        /**
+         * @description Whether the sortie holds normalized channel files.
+         * @enum {string}
+         */
+        ChannelState: "present" | "not_downloaded" | "legacy_without_channels";
         /** @description Every message the channel stream sends, one JSON text frame each. */
         ChannelStreamMessage: {
             limits: components["schemas"]["ChannelLimits"];
@@ -2218,6 +2353,28 @@ export interface components {
             lat_deg: number;
             /** Format: double */
             lon_deg: number;
+        };
+        ClearanceSample: {
+            /**
+             * @description `false` before the first climb and after the last descent; those are not in
+             *     `min_clearance_m`.
+             */
+            airborne: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at_ms: number;
+            /**
+             * Format: double
+             * @description `null` where the ground or the vehicle's altitude is unknown. Never 0.
+             */
+            clearance_m?: number | null;
+            /**
+             * Format: double
+             * @description `null` where the ground is void or uncovered. Never filled from the neighbours.
+             */
+            ground_m?: number | null;
         };
         /** @description The vehicle accepted the command. */
         CommandAccepted: {
@@ -3050,6 +3207,34 @@ export interface components {
             sortie_id?: string | null;
             was_pulling: boolean;
         };
+        /** @description The mission card: the plan the sortie flew. */
+        FlownPlanCard: {
+            firmware: components["schemas"]["PlanFirmware"];
+            /** @description Whether `source` is a revision this GCS's library holds, so the card can open it. */
+            in_library: boolean;
+            items: components["schemas"]["PlanItem"][];
+            progress: components["schemas"]["PlanProgress"];
+            source?: components["schemas"]["PlanRevision"] | null;
+            /** @enum {string} */
+            state: "flown";
+            /**
+             * Format: int64
+             * @description The upload record it was sent in (`GET /vehicles/{sysid}/mission/uploads`). `null` for
+             *     an imported sortie.
+             */
+            upload_id?: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            uploaded_at_ms: number;
+        } | {
+            /** @enum {string} */
+            state: "no_plan";
+        } | {
+            /** @enum {string} */
+            state: "unavailable";
+        };
         FollowPreview: {
             home: components["schemas"]["AssumedHome"];
             items: components["schemas"]["PreviewItem"][];
@@ -3103,6 +3288,18 @@ export interface components {
             /** @enum {string} */
             state: "overridden";
         };
+        /**
+         * @description The GNSS fix the drone reports.
+         * @enum {string}
+         */
+        GnssFix: "no_gps" | "no_fix" | "2d" | "3d" | "dgps" | "rtk_float" | "rtk_fixed" | "static" | "ppp";
+        GnssSample: {
+            fix?: components["schemas"]["GnssFix"] | null;
+            /** Format: int64 */
+            satellites?: number | null;
+            /** Format: int64 */
+            t_ms: number;
+        };
         GpsFix: {
             fix: components["schemas"]["FixType"];
             /**
@@ -3151,6 +3348,18 @@ export interface components {
             /** Format: double */
             west: number;
         };
+        /** @description Where a ground height came from. */
+        GroundSource: {
+            /** @description Shown wherever the heights are shown. */
+            attribution: string;
+            id: string;
+            name: string;
+            /**
+             * Format: double
+             * @description North-south post spacing. `None` when the source has no one spacing, as a world package.
+             */
+            resolution_m?: number | null;
+        };
         /** @description Observed values. */
         HealthReading: {
             report: components["schemas"]["AgentHealth"];
@@ -3165,6 +3374,13 @@ export interface components {
         HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
         /** @enum {string} */
         HeightDatum: "egm2008";
+        /** @description A file the archive holds for the sortie. */
+        HeldFile: {
+            /** Format: int64 */
+            bytes: number;
+            path: string;
+            role: string;
+        };
         /**
          * @description Whether the GCS took every file the vehicle offered at the held generation, or chose some.
          * @enum {string}
@@ -3233,11 +3449,78 @@ export interface components {
                 [key: string]: string;
             };
         };
+        InefficiencyAnswer: {
+            /** Format: double */
+            airborne_s: number;
+            /** Format: double */
+            flown_distance_m: number;
+            /**
+             * Format: double
+             * @description `null` when there is no plan line to compare with; `route_check` says why.
+             */
+            planned_distance_m?: number | null;
+            route_check: components["schemas"]["RouteCheck"];
+            /**
+             * Format: int64
+             * @description Located samples read. 0 means no track to look at, not a clean flight.
+             */
+            sample_count: number;
+            /**
+             * Format: int64
+             * @description Every stretch found, kept or not.
+             */
+            segment_total: number;
+            /** @description The 40 longest at most, in time order. */
+            segments: components["schemas"]["InefficientSegment"][];
+            /** @enum {string} */
+            state: "ready";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
+        /** @description One inefficient stretch, as fact. Why it happened is not known. */
+        InefficientSegment: {
+            /**
+             * Format: double
+             * @description Horizontal distance flown inside the stretch.
+             */
+            distance_m: number;
+            /** Format: double */
+            duration_s: number;
+            /** Format: int64 */
+            ended_at_ms: number;
+            kind: components["schemas"]["SegmentKind"];
+            /**
+             * Format: double
+             * @description `backtrack`: the retraced length. `off_route`: the farthest distance from the plan line.
+             *     `altitude_churn`: the summed climbs and sinks. `null` for `hover`.
+             */
+            measure_m?: number | null;
+            /** @description `hover` only: whether it stopped where the plan holds. `null` without a plan. */
+            planned_hold?: boolean | null;
+            /** @description `<kind>-<n>`, numbered per kind in time order before any is left out. */
+            segment_id: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            started_at_ms: number;
+        };
         /**
          * @description Whether an issue stops the plan. Each code has one severity.
          * @enum {string}
          */
         IssueSeverity: "error" | "warning";
+        /** @description The vehicle reported reaching a mission item. */
+        ItemReached: {
+            /** Format: int64 */
+            at_ms: number;
+            /**
+             * Format: int64
+             * @description The wire seq. ArduPilot's seq 0 is home, so its plan step i is seq i + 1; PX4's is i.
+             */
+            seq: number;
+        };
         /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
          *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
@@ -4291,6 +4574,8 @@ export interface components {
          * @enum {string}
          */
         PlanCheck: "plan" | "firmware_support" | "fences";
+        /** @enum {string} */
+        PlanFirmware: "ardupilot" | "px4";
         /**
          * @description One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,
          *     one of the whole plan neither.
@@ -4307,6 +4592,41 @@ export interface components {
          * @enum {string}
          */
         PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit";
+        /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
+        PlanItem: {
+            /** Format: int32 */
+            autocontinue: number;
+            /** Format: int32 */
+            command: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            frame: number;
+            /** Format: int32 */
+            mission_type: number;
+            /** Format: double */
+            param1?: number | null;
+            /** Format: double */
+            param2?: number | null;
+            /** Format: double */
+            param3?: number | null;
+            /** Format: double */
+            param4?: number | null;
+            /** Format: int32 */
+            seq: number;
+            /**
+             * Format: int32
+             * @description Latitude times 1e7 in a global frame.
+             */
+            x: number;
+            /**
+             * Format: int32
+             * @description Longitude times 1e7 in a global frame.
+             */
+            y: number;
+            /** Format: double */
+            z?: number | null;
+        };
         PlanLane: {
             id: string;
             name: string;
@@ -4319,9 +4639,43 @@ export interface components {
             /** Format: double */
             lon_deg: number;
         };
+        /** @description How far the flight got through the plan. */
+        PlanProgress: {
+            /**
+             * @description The plan ended in RTL or land, the vehicle was on it and the sortie ended at disarm.
+             *     That last item reports no arrival of its own.
+             */
+            final_return_executed: boolean;
+            /**
+             * Format: int32
+             * @description Items of the plan, without ArduPilot's home.
+             */
+            item_count: number;
+            /**
+             * Format: int32
+             * @description Arrivals, a DO_JUMP loop counted each time round, so it can exceed the plan.
+             */
+            reach_count: number;
+            /**
+             * Format: int32
+             * @description Items the vehicle reports reaching: navigation items except delays. The denominator.
+             */
+            reachable_item_count: number;
+            /** @enum {string} */
+            state: "counted";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
         /** @description A saved plan by library key and revision. */
         PlanRef: {
             library_key: string;
+            /** Format: int32 */
+            revision: number;
+        };
+        /** @description A mission library revision, as `/lineage/mission_revision/{mission_key}.{revision}` names it. */
+        PlanRevision: {
+            mission_key: string;
             /** Format: int32 */
             revision: number;
         };
@@ -4365,6 +4719,22 @@ export interface components {
             gps?: components["schemas"]["GpsFix"] | null;
             position: components["schemas"]["Position"];
             source: components["schemas"]["SourceKind"];
+        };
+        PositionSample: {
+            /**
+             * Format: double
+             * @description Above where the vehicle armed.
+             */
+            alt_rel_m?: number | null;
+            /** Format: double */
+            lat?: number | null;
+            /** Format: double */
+            lon?: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            t_ms: number;
         };
         /** @enum {string} */
         PrefillAction: "rtl" | "land" | "continue";
@@ -4750,6 +5120,12 @@ export interface components {
             /** @description The survey area ring as drawn, not closed, 3 to 200 points. */
             area: components["schemas"]["PlanPoint"][];
         };
+        /**
+         * @description `checked`: compared with the plan. `no_plan`: flown without one. `plan_unusable`: the plan is
+         *     not one straight line, or names no place. `plan_unavailable`: nobody can say which plan it flew.
+         * @enum {string}
+         */
+        RouteCheck: "checked" | "no_plan" | "plan_unusable" | "plan_unavailable";
         /** @description What a push left on the vehicle, for the upload record, the verification and the response. */
         SafetyApplied: {
             fence?: components["schemas"]["AppliedFence"] | null;
@@ -4867,6 +5243,8 @@ export interface components {
             /** @description Places first, then addresses, each in V-World's order. */
             hits: components["schemas"]["SearchHit"][];
         };
+        /** @enum {string} */
+        SegmentKind: "hover" | "backtrack" | "off_route" | "altitude_churn";
         /** @description Below both of these, two legs are in conflict. */
         SeparationMinimum: {
             /** Format: double */
@@ -5031,6 +5409,21 @@ export interface components {
             keys: components["schemas"]["SortieKeyRef"][];
             media: components["schemas"]["ExportMedia"];
         };
+        /** @description What the sortie's own files state, once the cache has derived them. */
+        SortieFacts: {
+            channel_state: components["schemas"]["ChannelState"];
+            /** @description The vehicle's events, in time order. */
+            events: components["schemas"]["VehicleEvent"][];
+            /** @description Whether it ran a mission. `null` when its files cannot tell. */
+            flew_mission?: boolean | null;
+            /** @description Mission items reached, in time order. */
+            reaches: components["schemas"]["ItemReached"][];
+            /** @enum {string} */
+            state: "ready";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
         /**
          * @description A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256
          *     in lowercase hex, and its size.
@@ -5041,6 +5434,30 @@ export interface components {
             path: string;
             role: string;
             sha256: string;
+        };
+        /** @description One event the GCS recorded about the vehicle during the sortie. */
+        SortieGcsEvent: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at_ms: number;
+            /** @description The GCS event kind. An imported sortie may carry kinds of another GCS version. */
+            kind: string;
+            origin: components["schemas"]["RecordOrigin"];
+            params: Record<string, unknown>;
+        };
+        /** @description The GCS's own events about the vehicle between arm and disarm. */
+        SortieGcsEvents: {
+            events: components["schemas"]["SortieGcsEvent"][];
+            /** @enum {string} */
+            state: "listed";
+        } | {
+            /** @enum {string} */
+            state: "no_window";
+        } | {
+            /** @enum {string} */
+            state: "not_included";
         };
         SortieImport: {
             /** @description sha256 of the uploaded file, lowercase hex. */
@@ -5175,8 +5592,12 @@ export interface components {
             /** @enum {string} */
             storage: "unavailable";
         };
-        /** @description One held sortie and the sorties compared with it. */
+        /** @description One held sortie in detail and the sorties compared with it. */
         SortieView: {
+            facts: components["schemas"]["SortieFacts"];
+            /** @description The files the archive holds, in path order. */
+            files: components["schemas"]["HeldFile"][];
+            gcs_events: components["schemas"]["SortieGcsEvents"];
             sortie: components["schemas"]["SortieSummary"];
             /** @description One per distinct `with` key other than the sortie itself, in request order. */
             with: components["schemas"]["CompareEntry"][];
@@ -5217,6 +5638,13 @@ export interface components {
         StartRetrieval: {
             files?: string[] | null;
             sortie_id: string;
+        };
+        StatusSample: {
+            armed?: boolean | null;
+            /** @description The vehicle's mode name, as the drone reports it. */
+            mode?: string | null;
+            /** Format: int64 */
+            t_ms: number;
         };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
@@ -5260,6 +5688,24 @@ export interface components {
          * @enum {string}
          */
         SuggestedFrom: "plan" | "builtin";
+        /** @description The terrain surface around the track for 3D. */
+        SurfaceGrid: {
+            bounds: components["schemas"]["TrackBox"];
+            /** Format: int32 */
+            cols: number;
+            /**
+             * @description Row-major from the southern row. `null` is unknown ground, never 0, which would be a
+             *     pit at sea level.
+             */
+            elevations: (number | null)[];
+            /** Format: int32 */
+            rows: number;
+            /** @enum {string} */
+            state: "ok";
+        } | {
+            /** @enum {string} */
+            state: "too_large";
+        };
         SurveyBasis: {
             camera?: components["schemas"]["SurveyCamera"] | null;
             /** Format: double */
@@ -5440,6 +5886,57 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @description A sortie's terrain clearance. Only `ok` carries heights; every other state says why not. */
+        TerrainClearance: {
+            /** Format: double */
+            arm_elevation_m: number;
+            /** Format: double */
+            clearance_uncertainty_m: number;
+            /**
+             * Format: double
+             * @description Share of the flight's time whose clearance is known.
+             */
+            covered_ratio: number;
+            grid: components["schemas"]["SurfaceGrid"];
+            /**
+             * Format: double
+             * @description Over airborne samples only. Read it with `uncovered_spans` and the uncertainty.
+             */
+            min_clearance_m?: number | null;
+            /**
+             * Format: double
+             * @description The coarsest spacing among `sources`, `null` when none states one.
+             */
+            resolution_m?: number | null;
+            samples: components["schemas"]["ClearanceSample"][];
+            /** @description Every source a height was read from, in id order. */
+            sources: components["schemas"]["GroundSource"][];
+            /** @enum {string} */
+            state: "ok";
+            uncovered_spans: components["schemas"]["Uncovered"][];
+            vertical_datum: components["schemas"]["VerticalDatum"];
+        } | {
+            /** @enum {string} */
+            state: "track_no_position";
+        } | {
+            /** @enum {string} */
+            state: "arm_elevation_unknown";
+        } | {
+            /** @enum {string} */
+            state: "terrain_no_coverage";
+        } | {
+            /** @enum {string} */
+            state: "terrain_offline";
+        } | {
+            /** @enum {string} */
+            state: "terrain_unreadable";
+        } | {
+            /** @enum {string} */
+            state: "area_too_large";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
         /** @enum {string} */
         TerrainSource: "world_package_dsm" | "world_package_dtm" | "copernicus_glo30";
         /** @description What a [`TerrainSource`] is. */
@@ -5501,6 +5998,16 @@ export interface components {
             /** Format: double */
             west: number;
         };
+        TrackBox: {
+            /** Format: double */
+            east: number;
+            /** Format: double */
+            north: number;
+            /** Format: double */
+            south: number;
+            /** Format: double */
+            west: number;
+        };
         /** @description The last located sample, unthinned. */
         TrackEnd: {
             kind: components["schemas"]["TrackEndKind"];
@@ -5533,6 +6040,14 @@ export interface components {
          * @enum {string}
          */
         TrackPosition: "held" | "not_held";
+        Uncovered: {
+            /** Format: int64 */
+            from_ms: number;
+            /** Format: double */
+            seconds: number;
+            /** Format: int64 */
+            to_ms: number;
+        };
         /** @enum {string} */
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
@@ -5709,6 +6224,26 @@ export interface components {
             /** @description When the vehicle actor last published this vehicle. */
             updated: components["schemas"]["Moment"];
             velocity: components["schemas"]["Observed_Velocity"];
+        };
+        /** @description One line of the vehicle's event file. */
+        VehicleEvent: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at_ms: number;
+            detail: string;
+            /** @description A refused command's result. */
+            error_code?: string | null;
+            /** @description One line to show. */
+            label: string;
+            /** @description The drone's event name, such as `fc.mode_changed`. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The STATUSTEXT severity of an `fc.message`.
+             */
+            severity?: number | null;
         };
         /** @description Spec A-15. */
         VehicleIdentity: {
@@ -5887,6 +6422,15 @@ export interface components {
             /** @enum {string} */
             state: "none";
         };
+        VelocitySample: {
+            /**
+             * Format: double
+             * @description Horizontal, from the north and east components.
+             */
+            ground_speed_m_s?: number | null;
+            /** Format: int64 */
+            t_ms: number;
+        };
         /** @description One verb's verdict. `reason` and `params` are the error code and params issuing it would get. */
         VerbAvailability: {
             allowed: boolean;
@@ -5899,6 +6443,8 @@ export interface components {
          * @enum {string}
          */
         VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
+        /** @enum {string} */
+        VerticalDatum: "egm2008";
         /**
          * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
          *     flight command releases this vehicle from the order.
@@ -8912,6 +9458,179 @@ export interface operations {
             };
         };
     };
+    sortie_channel: {
+        parameters: {
+            query?: {
+                /** @description 1 to 20000. Default 1500. */
+                max_points?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+                name: "position" | "attitude" | "velocity" | "status" | "battery" | "gnss";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelAnswer"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    flown_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlownPlanCard"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_inefficiency: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InefficiencyAnswer"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     release_sortie: {
         parameters: {
             query?: never;
@@ -8965,6 +9684,70 @@ export interface operations {
                 content?: never;
             };
             /** @description companion_unreachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    terrain_clearance: {
+        parameters: {
+            query?: {
+                /** @description Points a side of the 3D surface, 2 to 192. Default 96. */
+                cells?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TerrainClearance"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

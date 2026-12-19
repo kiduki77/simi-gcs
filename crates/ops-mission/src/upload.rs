@@ -17,7 +17,7 @@ use ops_api::link::BoxFuture;
 use ops_api::{
     Airborne, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit, Stamp, Sysid,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use simi_http::{Actor, ApiError, DomainError, EventKind, Params, record_audit};
 use simi_mavlink::{CodecError, MissionCodec, Profile};
@@ -219,7 +219,7 @@ pub struct RecordedHome {
 
 /// One MISSION_ITEM_INT. `frame` and `command` are MAVLink numbers; `seq` is the item's place in
 /// its list. A parameter that is not a number (NaN, "leave as is") is `null`.
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct UploadedItem {
     pub seq: u32,
     pub frame: u32,
@@ -285,13 +285,6 @@ impl Row {
     }
 
     fn record(self) -> Result<Value, StoreError> {
-        let corrupt = |error: serde_json::Error| {
-            StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
-                0,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            ))
-        };
         let mut record: Map<String, Value> =
             serde_json::from_str(&self.record_json).map_err(corrupt)?;
         let mut outcome = Map::new();
@@ -331,6 +324,83 @@ pub(crate) async fn list(
             rows.into_iter().map(Row::record).collect()
         })
         .await
+}
+
+/// The mission a vehicle held when it armed, as this GCS's upload records tell it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MissionAtArm {
+    /// The newest upload that started before the arm and changed the vehicle's mission.
+    Uploaded(HeldUpload),
+    /// No upload of this GCS changed the vehicle's mission before the arm.
+    NoUpload,
+    /// The newest such upload may have changed the mission, but nobody knows to what: it is still
+    /// `sending`, `interrupted`, failed leaving the mission unknown, or finished after the arm.
+    Unknown,
+}
+
+/// An `uploaded` record, as the plan a sortie flew names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldUpload {
+    pub id: i64,
+    pub library_key: String,
+    pub revision: u32,
+    pub firmware: FirmwareName,
+    /// Unix milliseconds.
+    pub finished_at_ms: i64,
+    /// What the vehicle was sent, in its order.
+    pub wire: Vec<UploadedItem>,
+}
+
+/// What [`list`]'s records say `sysid` held when it armed at `armed_at_ms` (Unix milliseconds).
+/// A failed upload that left the mission untouched is passed over for the one before it.
+pub async fn mission_at_arm(
+    store: &Store,
+    sysid: Sysid,
+    armed_at_ms: i64,
+) -> Result<MissionAtArm, StoreError> {
+    let sysid = i64::from(sysid.get());
+    store
+        .read(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, library_key, revision, outcome, \
+                 json_extract(failure_json, '$.onboard'), finished_at_ms, \
+                 json_extract(record_json, '$.firmware'), wire_json \
+                 FROM mission_uploads WHERE sysid = ?1 AND started_at_ms <= ?2 ORDER BY id DESC",
+            )?;
+            let mut rows = statement.query(params![sysid, armed_at_ms])?;
+            while let Some(row) = rows.next()? {
+                let outcome: String = row.get(3)?;
+                let onboard: Option<String> = row.get(4)?;
+                let finished: Option<i64> = row.get(5)?;
+                match (outcome.as_str(), onboard.as_deref(), finished) {
+                    ("failed", Some("untouched"), _) => continue,
+                    ("uploaded", _, Some(finished)) if finished <= armed_at_ms => {
+                        let firmware: Option<String> = row.get(6)?;
+                        let wire: String = row.get(7)?;
+                        return Ok(MissionAtArm::Uploaded(HeldUpload {
+                            id: row.get(0)?,
+                            library_key: row.get(1)?,
+                            revision: row.get(2)?,
+                            firmware: serde_json::from_value(Value::from(firmware))
+                                .map_err(corrupt)?,
+                            finished_at_ms: finished,
+                            wire: serde_json::from_str(&wire).map_err(corrupt)?,
+                        }));
+                    }
+                    _ => return Ok(MissionAtArm::Unknown),
+                }
+            }
+            Ok(MissionAtArm::NoUpload)
+        })
+        .await
+}
+
+fn corrupt(error: serde_json::Error) -> StoreError {
+    StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        Box::new(error),
+    ))
 }
 
 async fn read_back(store: &Store, id: i64) -> Result<Value, StoreError> {

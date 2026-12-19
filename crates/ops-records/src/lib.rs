@@ -9,15 +9,19 @@ pub mod archive_io;
 pub mod auto;
 pub mod cache;
 pub mod check;
+pub mod clearance;
 pub mod delete;
 mod events;
 pub mod index;
+pub mod inefficiency;
 mod lineage;
 pub mod listing;
 mod message_log;
 pub mod query;
 pub mod release;
 pub mod retrieval;
+mod review;
+pub mod series;
 pub mod tracks;
 pub mod yield_port;
 
@@ -35,6 +39,10 @@ pub use events::{
 pub use listing::Sorties;
 pub use message_log::{MessagePage, Severity, StatusText, VehicleMessage};
 pub use retrieval::Retrievals;
+pub use review::{
+    ChannelAnswer, FlownPlanCard, InefficiencyAnswer, InefficientSegment, PlanFirmware, PlanItem,
+    PlanProgress, PlanRevision, SortieFacts, SortieGcsEvent, SortieGcsEvents,
+};
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "ops_records",
@@ -92,6 +100,33 @@ pub fn query_routes(index: Store, cache: cache::SortieCache) -> Routes {
         .route(simi_http::handler!(query::sortie_tracks), read)
         .route(simi_http::handler!(query::sortie_view), read)
         .with_state(query::Queries::new(index, cache))
+}
+
+/// `GET /sorties/{device_id}/{sortie_id}/flown-plan`, `/channels/{name}`, `/terrain-clearance` and
+/// `/inefficiency`, to nest under `/api/ops/v1`. They read the index and the derived cache; the
+/// flown plan also asks `context`, and the clearance reads `terrain`.
+pub fn review_routes(
+    index: Store,
+    cache: cache::SortieCache,
+    context: std::sync::Arc<dyn archive_io::ContextPort>,
+    terrain: std::sync::Arc<dyn clearance::SortieTerrain>,
+) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(review::flown_plan), read)
+        .route(simi_http::handler!(review::sortie_channel), read)
+        .route(simi_http::handler!(review::terrain_clearance), read)
+        .route(simi_http::handler!(review::sortie_inefficiency), read)
+        .with_state(review::Review {
+            index,
+            cache,
+            context,
+            terrain,
+        })
 }
 
 /// The retrieval routes: start, list, cancel, and the archive's usage, to nest under

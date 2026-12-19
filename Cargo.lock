@@ -2612,6 +2612,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "sim-api",
+ "simi-geo",
  "simi-http",
  "simi-identity",
  "simi-mavlink",

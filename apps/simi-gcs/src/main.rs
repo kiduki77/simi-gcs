@@ -303,7 +303,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
     let sortie_archives =
-        assembly::records::sortie_archives(&retrievals, &var, &registry, &catalog).await?;
+        assembly::records::sortie_archives(&store, &retrievals, &var, &registry, &catalog).await?;
     let records_tasks =
         assembly::records::RecordsTasks::start(retrievals.clone(), &registry, &agent, &ops);
     let landing = records_tasks.auto.landing();
@@ -839,6 +839,7 @@ async fn print_openapi() -> Result<(), Error> {
             archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
             sortie_cache: &filler.handle(),
             sortie_archives: &assembly::records::sortie_archives(
+                &store,
                 &retrievals,
                 dir.path(),
                 &registry,
