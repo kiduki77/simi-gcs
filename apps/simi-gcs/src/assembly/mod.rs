@@ -18,6 +18,7 @@ mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
+mod upload;
 pub mod video;
 pub mod work_profile;
 

@@ -35,6 +35,19 @@ impl SafetyPushed {
     }
 }
 
+/// A push made for a mission upload: the proof, and the vehicle's turn, kept until the mission
+/// transaction ends so no safety-only push can slip in between (G4-09 B7). Only the upload's own
+/// push makes one.
+pub struct HeldPush {
+    pushed: SafetyPushed,
+}
+
+impl HeldPush {
+    pub fn pushed(&self) -> &SafetyPushed {
+        &self.pushed
+    }
+}
+
 /// What a push left on the vehicle, for the upload record, the verification and the response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SafetyApplied {
