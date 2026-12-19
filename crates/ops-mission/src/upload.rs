@@ -18,7 +18,7 @@ use ops_api::{
     Airborne, Downloaded, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit,
     Stamp, Sysid,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use simi_http::{Actor, ApiError, DomainError, EventKind, Params, record_audit};
 use simi_mavlink::{CodecError, MissionCodec, Profile};
@@ -43,6 +43,7 @@ use crate::terrain_follow::{FollowConfig, HomeSource, follow, home_ground};
 use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
 
 use self::http::UploadApi;
+use self::verify::LastVerify;
 
 /// How long an upload waits for the vehicle's next HOME_POSITION: three periods of the 1 Hz
 /// stream the link asks for.
@@ -171,6 +172,9 @@ pub struct MissionUploadRecord {
     pub safety: SafetyApplied,
     /// Warnings of the expansion and of terrain following, such as `home_amsl_disagrees`.
     pub warnings: Vec<PlanIssue>,
+    /// The last finished verify of this row. It speaks only for this row: whether the vehicle's
+    /// mission is confirmed is the `last_verify` of its newest row a verify compares with.
+    pub last_verify: Option<LastVerify>,
 }
 
 /// `sending`: the transfer began and its result is not recorded. `interrupted`: a previous run
@@ -220,7 +224,7 @@ pub struct RecordedHome {
 
 /// One MISSION_ITEM_INT. `frame` and `command` are MAVLink numbers; `seq` is the item's place in
 /// its list. A parameter that is not a number (NaN, "leave as is") is `null`.
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct UploadedItem {
     pub seq: u32,
     pub frame: u32,
@@ -237,25 +241,29 @@ pub struct UploadedItem {
 }
 
 fn uploaded_items(items: &[WireItem]) -> Vec<UploadedItem> {
-    let number = |value: f32| (!value.is_nan()).then_some(f64::from(value));
     items
         .iter()
         .enumerate()
-        .map(|(seq, item)| UploadedItem {
-            seq: seq as u32,
-            frame: item.frame as u32,
-            command: item.command as u32,
-            current: item.current,
-            autocontinue: item.autocontinue,
-            param1: number(item.params[0]),
-            param2: number(item.params[1]),
-            param3: number(item.params[2]),
-            param4: number(item.params[3]),
-            x: item.x,
-            y: item.y,
-            z: number(item.z),
-        })
+        .map(|(seq, item)| uploaded_item(seq as u32, item))
         .collect()
+}
+
+fn uploaded_item(seq: u32, item: &WireItem) -> UploadedItem {
+    let number = |value: f32| (!value.is_nan()).then_some(f64::from(value));
+    UploadedItem {
+        seq,
+        frame: item.frame as u32,
+        command: item.command as u32,
+        current: item.current,
+        autocontinue: item.autocontinue,
+        param1: number(item.params[0]),
+        param2: number(item.params[1]),
+        param3: number(item.params[2]),
+        param4: number(item.params[3]),
+        x: item.x,
+        y: item.y,
+        z: number(item.z),
+    }
 }
 
 /// The columns a record is read back from. A response and the list build it the same way.
@@ -266,10 +274,12 @@ struct Row {
     finished_at_ms: Option<i64>,
     record_json: String,
     wire_json: String,
+    last_verify_json: Option<String>,
 }
 
 impl Row {
-    const COLUMNS: &str = "id, outcome, failure_json, finished_at_ms, record_json, wire_json";
+    const COLUMNS: &str =
+        "id, outcome, failure_json, finished_at_ms, record_json, wire_json, last_verify_json";
 
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         Ok(Row {
@@ -279,17 +289,21 @@ impl Row {
             finished_at_ms: row.get(3)?,
             record_json: row.get(4)?,
             wire_json: row.get(5)?,
+            last_verify_json: row.get(6)?,
         })
     }
 
+    /// A failure that left the vehicle's mission as it was, so the vehicle cannot hold this row.
+    fn untouched_failure(&self) -> Result<bool, StoreError> {
+        if self.outcome != "failed" {
+            return Ok(false);
+        }
+        let failure: Map<String, Value> =
+            serde_json::from_str(self.failure_json.as_deref().unwrap_or("{}")).map_err(corrupt)?;
+        Ok(failure.get("onboard") == Some(&json!(UploadOnboard::Untouched)))
+    }
+
     fn record(self) -> Result<Value, StoreError> {
-        let corrupt = |error: serde_json::Error| {
-            StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
-                0,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            ))
-        };
         let mut record: Map<String, Value> =
             serde_json::from_str(&self.record_json).map_err(corrupt)?;
         let mut outcome = Map::new();
@@ -305,8 +319,21 @@ impl Row {
             "wire".to_owned(),
             serde_json::from_str(&self.wire_json).map_err(corrupt)?,
         );
+        let last_verify = match self.last_verify_json {
+            Some(text) => serde_json::from_str(&text).map_err(corrupt)?,
+            None => Value::Null,
+        };
+        record.insert("last_verify".to_owned(), last_verify);
         Ok(Value::Object(record))
     }
+}
+
+fn corrupt(error: serde_json::Error) -> StoreError {
+    StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        Box::new(error),
+    ))
 }
 
 /// The vehicle's uploads, newest first.
@@ -777,6 +804,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         altitude: altitude.to_json(),
         safety: applied,
         warnings,
+        last_verify: None,
     };
     let audits = Audits {
         actor: order.actor,
@@ -897,7 +925,7 @@ impl Audits {
             return Err(UploadError::Storage);
         };
         let wire = body.remove("wire").unwrap_or_default().to_string();
-        for column in ["id", "outcome", "finished_at_ms"] {
+        for column in ["id", "outcome", "finished_at_ms", "last_verify"] {
             body.remove(column);
         }
         let body = Value::Object(body).to_string();

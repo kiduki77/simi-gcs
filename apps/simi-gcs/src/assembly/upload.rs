@@ -152,8 +152,7 @@ impl UploadVehicle for VehicleUpload {
         &self,
         sysid: Sysid,
     ) -> BoxFuture<'_, Result<Downloaded<Vec<WireItem>>, MissionError>> {
-        let _ = sysid;
-        todo!("G4-10: LinkManager::download_mission")
+        Box::pin(self.manager.download_mission(sysid))
     }
 }
 

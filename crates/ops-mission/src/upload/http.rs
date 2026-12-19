@@ -14,9 +14,10 @@ use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, R
 use simi_store::Store;
 use utoipa::{IntoParams, ToSchema};
 
+use super::verify::{MissionVerification, VerifyError, verify};
 use super::{
     MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, list,
-    upload, verify::MissionVerification,
+    upload,
 };
 use crate::http::FenceSource;
 use crate::library::{Library, LibraryError, MissionKey};
@@ -180,7 +181,8 @@ async fn upload_vehicle_mission(
 }
 
 /// Reads the vehicle's mission and compares it with the newest upload it may hold. Holds the
-/// vehicle's upload slot, so an upload and a verify of one vehicle never overlap.
+/// vehicle's upload slot, so an upload and a verify of one vehicle never overlap. The verify runs
+/// to its end even when the caller goes away.
 #[utoipa::path(post, path = "/vehicles/{sysid}/mission/verify",
     params(("sysid" = u8, Path)),
     responses((status = 200, body = MissionVerification)))]
@@ -189,8 +191,17 @@ async fn verify_vehicle_mission(
     State(uploads): State<Uploads>,
     Path(sysid): Path<u8>,
 ) -> Result<Json<MissionVerification>, ApiError> {
-    let _ = (actor, uploads, sysid);
-    todo!("G4-10 verify")
+    let sysid = Sysid::new(sysid).ok_or(VerifyError::UnknownVehicle)?;
+    let slot = uploads.slots.take(sysid).ok_or(VerifyError::Busy)?;
+    let work = async move {
+        let verified = verify(&uploads.api, sysid, actor).await;
+        drop(slot);
+        verified
+    };
+    match tokio::spawn(work).await {
+        Ok(verified) => Ok(Json(verified?)),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
