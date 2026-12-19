@@ -26,6 +26,7 @@ DUMPS = {
     "fleet_readiness.py": ("fleet_readiness.json",),
     "assistant_speech.py": ("speech_mel.json",),
     "setup_wizard.py": ("preview.json",),
+    "backup_bundle.py": ("sealed.json",),
 }
 
 

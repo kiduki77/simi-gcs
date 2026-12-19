@@ -7,6 +7,7 @@
 
 mod approval;
 mod archive;
+mod backup;
 mod compat;
 mod download;
 mod dxmodel;
@@ -43,6 +44,10 @@ pub use approval::{
     ModelRevokeResult, ModelUsage,
 };
 pub use archive::{ModelArchiveResult, ModelDeleted};
+pub use backup::{
+    MODELS_MANIFEST, ModelFilesExport, ModelFilesRestore, ModelFilesRestored, ModelTarError,
+    StageError,
+};
 pub use compat::{
     CompatibilityAsked, CompatibilityCounts, CompatibilityReport, CompatibilityRow,
     CompatibilitySetupReason, CompatibilitySlot, CompatibilityUnavailableReason,
@@ -194,6 +199,8 @@ struct Inner {
     /// Set by `shutdown`: downloads select on the watch, the move's copy reads the flag.
     stop: watch::Sender<bool>,
     stop_flag: Arc<AtomicBool>,
+    /// Set while a model file restore holds the one restore slot.
+    restoring: Arc<AtomicBool>,
 }
 
 const COLUMNS: &str = "sha256, format, size, filename, name, version, labels, notes, metadata, \
@@ -356,6 +363,7 @@ impl FleetModels {
                 space_cache: std::sync::Mutex::new(None),
                 stop,
                 stop_flag: Arc::new(AtomicBool::new(false)),
+                restoring: Arc::new(AtomicBool::new(false)),
             }),
         };
         let check = MarkerCheck {

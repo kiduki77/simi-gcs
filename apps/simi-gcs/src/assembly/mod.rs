@@ -93,6 +93,10 @@ pub struct Domains<'a> {
     pub retention: &'a platform::retention::Retention,
     /// Scheduled and immediate backups.
     pub backups: &'a platform::backup::Backups,
+    /// Sealed exports of kept backups to a download or a removable drive.
+    pub exports: &'a platform::backup::export::Exports,
+    /// Model file restores from a removable drive.
+    pub model_files: &'a platform::model_files::ModelFiles,
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
@@ -145,6 +149,8 @@ pub fn assemble(
         health,
         retention,
         backups,
+        exports,
+        model_files,
         host,
         first_run,
         terrain,
@@ -383,6 +389,14 @@ pub fn assemble(
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
         .nest(PLATFORM_API, platform::backup::routes(backups.clone()))
+        .nest(
+            PLATFORM_API,
+            platform::backup::export::routes(exports.clone()),
+        )
+        .nest(
+            PLATFORM_API,
+            platform::model_files::routes(model_files.clone()),
+        )
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())
