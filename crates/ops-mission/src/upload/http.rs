@@ -1,4 +1,5 @@
-//! `POST /vehicles/{sysid}/mission`, `POST /vehicles/{sysid}/mission/verify` and
+//! `POST /vehicles/{sysid}/mission`, `DELETE /vehicles/{sysid}/mission`,
+//! `POST /vehicles/{sysid}/mission/verify` and
 //! `GET /vehicles/{sysid}/mission/uploads` under `/api/ops/v1`.
 
 use std::sync::Arc;
@@ -16,8 +17,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::verify::{MissionVerification, VerifyError, verify};
 use super::{
-    MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, list,
-    upload,
+    MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, clear,
+    list, upload,
 };
 use crate::http::FenceSource;
 use crate::library::{Library, LibraryError, MissionKey};
@@ -29,7 +30,7 @@ use crate::terrain::Terrain;
 use crate::vworld::SpatialHost;
 use crate::vworld::store::SpatialStore;
 
-/// What both routes need. Cheap to clone.
+/// What the routes need. Cheap to clone.
 #[derive(Clone)]
 pub struct UploadApi {
     pub vehicle: Arc<dyn UploadVehicle>,
@@ -65,6 +66,11 @@ pub fn routes(api: UploadApi) -> Routes {
         audit: Audit::NotAudited("audited in the transaction that writes last_verify"),
         assistant: AssistantClass::Forbidden,
     };
+    let clear = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("the clear writes its own row with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
     let list = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
@@ -73,6 +79,7 @@ pub fn routes(api: UploadApi) -> Routes {
     Routes::new()
         .route(simi_http::handler!(upload_vehicle_mission), upload)
         .route(simi_http::handler!(verify_vehicle_mission), verify)
+        .route(simi_http::handler!(clear_vehicle_mission), clear)
         .route(simi_http::handler!(list_vehicle_uploads), list)
         .with_state(Uploads {
             api,
@@ -200,6 +207,29 @@ async fn verify_vehicle_mission(
     };
     match tokio::spawn(work).await {
         Ok(verified) => Ok(Json(verified?)),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// Clears the mission on a vehicle on the ground. Onboard fences and rally points stay. The
+/// clear runs to its end even when the caller goes away.
+#[utoipa::path(delete, path = "/vehicles/{sysid}/mission",
+    params(("sysid" = u8, Path)),
+    responses((status = 204)))]
+async fn clear_vehicle_mission(
+    actor: Actor,
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+) -> Result<StatusCode, ApiError> {
+    let sysid = Sysid::new(sysid).ok_or(UploadError::UnknownVehicle)?;
+    let slot = uploads.slots.take(sysid).ok_or(UploadError::Busy)?;
+    let work = async move {
+        let cleared = clear(&uploads.api, sysid, &actor).await;
+        drop(slot);
+        cleared
+    };
+    match tokio::spawn(work).await {
+        Ok(cleared) => Ok(cleared.map(|()| StatusCode::NO_CONTENT)?),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }

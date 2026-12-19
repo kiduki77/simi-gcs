@@ -310,6 +310,20 @@ struct Baseline {
     record: Value,
     firmware: Firmware,
     wire: Vec<UploadedItem>,
+    /// A mission clear (G4-11) was ACCEPTED after this upload.
+    cleared: bool,
+}
+
+impl Baseline {
+    /// What the vehicle should hold: the row's wire, or after a clear nothing but ArduPilot's own
+    /// home at seq 0.
+    fn expected(&self) -> &[UploadedItem] {
+        match (self.cleared, self.firmware) {
+            (false, _) => &self.wire,
+            (true, Firmware::ArduPilot) => &self.wire[..self.wire.len().min(1)],
+            (true, Firmware::Px4) => &[],
+        }
+    }
 }
 
 /// Every step from the vehicle's state to the recorded verdict, in the order of the design (§3).
@@ -348,7 +362,7 @@ pub(crate) async fn verify(
         });
     };
     let verdict = if firmware == baseline.firmware {
-        compare(firmware, &baseline.wire, &read.wire)
+        compare(firmware, baseline.expected(), &read.wire)
     } else {
         MissionVerdict::Differs { first_seq: 0 }
     };
@@ -418,6 +432,7 @@ async fn baseline(store: &Store, sysid: Sysid) -> Result<Option<Baseline>, Store
         return Ok(None);
     };
     let id = row.id;
+    let cleared = row.cleared_at_ms.is_some();
     let record = row.record()?;
     let firmware: FirmwareName =
         serde_json::from_value(record["firmware"].clone()).map_err(super::corrupt)?;
@@ -431,6 +446,7 @@ async fn baseline(store: &Store, sysid: Sysid) -> Result<Option<Baseline>, Store
             FirmwareName::Px4 => Firmware::Px4,
         },
         wire,
+        cleared,
     }))
 }
 

@@ -18,8 +18,8 @@ use ops_mission::safety::{HeldPush, PassCache, SafetyVehicle};
 use ops_mission::terrain::Terrain;
 use ops_mission::upload::http::UploadApi;
 use ops_mission::upload::{
-    FirmwareVersion, GateRefusal, HomeFault, HomeReading, StateRefusal, UploadGate, UploadState,
-    UploadVehicle, WireItem,
+    FirmwareVersion, GateRefusal, HomeFault, HomeReading, MissionKind, StateRefusal, UploadGate,
+    UploadState, UploadVehicle, WireItem,
 };
 use ops_mission::vworld::SpatialHost;
 use ops_mission::vworld::store::SpatialStore;
@@ -153,6 +153,10 @@ impl UploadVehicle for VehicleUpload {
         sysid: Sysid,
     ) -> BoxFuture<'_, Result<Downloaded<Vec<WireItem>>, MissionError>> {
         Box::pin(self.manager.download_mission(sysid))
+    }
+
+    fn clear_mission(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
+        Box::pin(self.manager.clear_mission(sysid, MissionKind::Mission))
     }
 }
 
