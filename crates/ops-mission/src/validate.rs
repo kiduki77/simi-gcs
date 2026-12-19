@@ -360,7 +360,10 @@ fn plan_issues(plan: &MissionPlan, checks: &Checks<'_>, issues: &mut Issues) {
     }
 }
 
-fn applicable_fences<'a>(plan: &MissionPlan, fences: Option<&'a PlanFences>) -> Vec<&'a PlanFence> {
+pub(crate) fn applicable_fences<'a>(
+    plan: &MissionPlan,
+    fences: Option<&'a PlanFences>,
+) -> Vec<&'a PlanFence> {
     match fences {
         Some(PlanFences::Loaded(registered)) => registered
             .iter()

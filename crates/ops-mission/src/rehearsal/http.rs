@@ -4,12 +4,15 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use ops_api::Sysid;
 use serde::Deserialize;
 use sim_api::rehearsal::WindA1;
-use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
+use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, RouteSpec, Routes};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{RehearsalView, Rehearsals};
+use super::{ListFilter, RehearsalOrder, RehearsalView, Rehearsals, RequestError, check_wind};
+use crate::library::{LibraryError, MissionKey};
+use crate::upload::UploadError;
 
 pub(super) fn routes(rehearsals: Rehearsals) -> Routes {
     let request = RouteSpec {
@@ -51,13 +54,29 @@ async fn request_rehearsal(
     Path(key): Path<String>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<RehearsalView>), ApiError> {
-    let _ = (actor, rehearsals, key, body);
-    todo!("G4-27: request a rehearsal")
+    let body: RehearsalBody = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::from(HttpError::Status(StatusCode::BAD_REQUEST)))?;
+    check_wind(body.wind.as_ref())?;
+    let key = MissionKey::parse(&key).ok_or(LibraryError::UnknownMission)?;
+    let sysid = Sysid::new(body.sysid).ok_or(UploadError::UnknownVehicle)?;
+    let order = RehearsalOrder {
+        actor,
+        key,
+        revision: body.revision,
+        lane_id: body.lane_id,
+        sysid,
+        wind: body.wind,
+    };
+    // The row and the call to Studio must not be cut by a caller leaving.
+    let work = async move { rehearsals.request(order).await };
+    match tokio::spawn(work).await {
+        Ok(view) => Ok((StatusCode::ACCEPTED, Json(view?))),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-#[expect(dead_code, reason = "G4-27 scaffold: the implementation reads it")]
 struct RehearsalsQuery {
     revision: Option<u32>,
     lane_id: Option<String>,
@@ -75,6 +94,18 @@ async fn list_rehearsals(
     Path(key): Path<String>,
     Query(query): Query<RehearsalsQuery>,
 ) -> Result<Json<Vec<RehearsalView>>, ApiError> {
-    let _ = (rehearsals, key, query);
-    todo!("G4-27: list the rehearsals")
+    let Some(key) = MissionKey::parse(&key) else {
+        return Ok(Json(Vec::new()));
+    };
+    let filter = ListFilter {
+        revision: query.revision,
+        lane_id: query.lane_id,
+        sysid: query.sysid,
+        limit: query.limit.unwrap_or(20).clamp(1, 100),
+    };
+    let views = rehearsals
+        .list(&key, filter)
+        .await
+        .map_err(|_| RequestError::Storage)?;
+    Ok(Json(views))
 }

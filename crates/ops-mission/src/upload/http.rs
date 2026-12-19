@@ -165,6 +165,7 @@ async fn upload_vehicle_mission(
         altitude_permit,
         choice,
         acks: body.ack_warnings,
+        rehearsal_failed_ack: body.rehearsal_failed_ack,
     };
     let work = async move {
         let record = upload(&uploads.api, order).await;

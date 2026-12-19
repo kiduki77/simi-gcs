@@ -661,6 +661,20 @@ fn passable(
 }
 
 fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
+    let (zone_name, limits) = zone_labels(layer, row);
+    ZoneHit {
+        layer: layer.id,
+        kind: layer.kind,
+        zone_name,
+        feature_id: row.feature_id.clone(),
+        limits,
+        step: stop.item.as_ref().map(|(_, step)| step.clone()),
+        point_index: stop.item.as_ref().map(|(index, _)| *index),
+    }
+}
+
+/// The zone's label and its floor and ceiling, as its layer names them.
+fn zone_labels(layer: &VworldLayer, row: &FeatureRow) -> (Option<String>, VerticalLimits) {
     let properties: Value = serde_json::from_str(&row.properties).unwrap_or(Value::Null);
     let text = |key: Option<&'static str>| -> Option<String> {
         let value = properties.get(key?)?.as_str()?.trim();
@@ -670,23 +684,100 @@ fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
         Some(label) => parse_bound(&label),
         None => VerticalBound::Unknown { label: None },
     };
-    ZoneHit {
-        layer: layer.id,
-        kind: layer.kind,
-        zone_name: text(layer.properties.zone_name),
-        feature_id: row.feature_id.clone(),
-        limits: VerticalLimits {
-            lower: bound(layer.properties.lower_limit),
-            upper: bound(layer.properties.upper_limit),
-        },
-        step: stop.item.as_ref().map(|(_, step)| step.clone()),
-        point_index: stop.item.as_ref().map(|(index, _)| *index),
+    let limits = VerticalLimits {
+        lower: bound(layer.properties.lower_limit),
+        upper: bound(layer.properties.upper_limit),
+    };
+    (text(layer.properties.zone_name), limits)
+}
+
+/// The box [`judge`] reads zones in for `path`: every place it stops, with
+/// [`SAFETY_BUFFER_M`] and each loiter's radius around it.
+pub(crate) fn path_bbox(path: &ExpandedPath<'_>) -> Option<Bbox> {
+    Route::of(path).bbox()
+}
+
+/// A kept zone in the box [`judge`] reads for a path, whole.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ZoneShape {
+    pub layer: &'static str,
+    pub feature_id: String,
+    pub name: Option<String>,
+    /// A blocking layer's zone: crossing it needs an approval number.
+    pub blocking: bool,
+    /// The outer ring of each of its polygons, without the closing point.
+    pub outlines: Vec<Vec<LonLat>>,
+    pub limits: VerticalLimits,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ZonesNear {
+    Found(Vec<ZoneShape>),
+    /// More than the limit. `zones` is how many were read before stopping.
+    TooMany {
+        zones: usize,
+    },
+}
+
+/// Every kept airspace zone in the box [`judge`] reads for `path`, or [`ZonesNear::TooMany`]
+/// past `max`: never a cut list. A zone whose geometry cannot be read is left out; [`judge`]
+/// already counts a blocking one as unverified coverage.
+pub(crate) async fn zones_near(
+    path: &ExpandedPath<'_>,
+    store: &SpatialStore,
+    max: usize,
+) -> Result<ZonesNear, StoreError> {
+    let Some(bbox) = path_bbox(path) else {
+        return Ok(ZonesNear::Found(Vec::new()));
+    };
+    let mut rows = Vec::new();
+    for kind in [LayerKind::AirspaceBlocking, LayerKind::AirspaceAdvisory] {
+        let (found, truncated) = store.features(kind, bbox, max + 1).await?;
+        rows.extend(found);
+        if truncated || rows.len() > max {
+            return Ok(ZonesNear::TooMany { zones: rows.len() });
+        }
     }
+    let zones = rows
+        .iter()
+        .filter_map(|row| {
+            let layer = LAYERS.iter().find(|layer| layer.id == row.layer)?;
+            let outlines = zone_rings(&row.geometry)?
+                .into_iter()
+                .filter_map(|polygon| polygon.into_iter().next())
+                .collect();
+            let (name, limits) = zone_labels(layer, row);
+            Some(ZoneShape {
+                layer: layer.id,
+                feature_id: row.feature_id.clone(),
+                name,
+                blocking: layer.kind == LayerKind::AirspaceBlocking,
+                outlines,
+                limits,
+            })
+        })
+        .collect();
+    Ok(ZonesNear::Found(zones))
 }
 
 /// A GeoJSON `Polygon` or `MultiPolygon` as polygons of rings on the UTM-K plane. `None` when it
 /// is neither, or a position is not two finite numbers, or a ring has under three vertices.
 fn zone_polygons(geometry: &str) -> Option<Vec<Vec<Vec<Utmk>>>> {
+    let zone = zone_rings(geometry)?;
+    Some(
+        zone.into_iter()
+            .map(|polygon| {
+                polygon
+                    .into_iter()
+                    .map(|ring| ring.into_iter().map(to_utmk).collect())
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// [`zone_polygons`] in lon/lat.
+fn zone_rings(geometry: &str) -> Option<Vec<Vec<Vec<LonLat>>>> {
     let geometry: Value = serde_json::from_str(geometry).ok()?;
     let coordinates = geometry.get("coordinates")?.as_array()?;
     let polygons: Vec<&Value> = match geometry.get("type")?.as_str()? {
@@ -694,15 +785,15 @@ fn zone_polygons(geometry: &str) -> Option<Vec<Vec<Vec<Utmk>>>> {
         "MultiPolygon" => coordinates.iter().collect(),
         _ => return None,
     };
-    let zone: Vec<Vec<Vec<Utmk>>> = polygons
+    let zone: Vec<Vec<Vec<LonLat>>> = polygons
         .into_iter()
         .map(|polygon| polygon.as_array()?.iter().map(ring).collect())
         .collect::<Option<_>>()?;
     (!zone.is_empty() && zone.iter().all(|polygon| !polygon.is_empty())).then_some(zone)
 }
 
-fn ring(positions: &Value) -> Option<Vec<Utmk>> {
-    let mut ring: Vec<Utmk> = positions
+fn ring(positions: &Value) -> Option<Vec<LonLat>> {
+    let mut ring: Vec<LonLat> = positions
         .as_array()?
         .iter()
         .map(|position| match position.as_array()?.as_slice() {
@@ -715,7 +806,7 @@ fn ring(positions: &Value) -> Option<Vec<Utmk>> {
                     && at.lat.is_finite()
                     && at.lon.abs() <= 180.0
                     && at.lat.abs() <= 90.0;
-                valid.then(|| to_utmk(at))
+                valid.then_some(at)
             }
             _ => None,
         })
