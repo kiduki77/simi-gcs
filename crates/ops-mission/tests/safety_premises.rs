@@ -15,21 +15,22 @@ use ops_api::link::BoxFuture;
 use ops_api::{MissionError, ParamError, ParamName, ParamReading, Sysid, UnverifiedCause};
 use ops_mission::PlanIssueCode;
 use ops_mission::plan::{
-    AltitudeFrame, FenceAction, MissionItem, PlanAltitude, PlanPoint, ReserveAction, SafetyProfile,
+    AltitudeFrame, FenceAction, MissionItem, PlanAltitude, PlanPoint, RallyPoint, ReserveAction,
+    SafetyProfile,
 };
 use ops_mission::safety::rtl::judge_returns;
 use ops_mission::safety::table::{Kind, Missing, Release, When, table};
 use ops_mission::safety::{
-    AckWarning, BUILTIN_SUGGESTION, Px4Cone, READ_BURST, ReturnModel, Reuse, SafetyPreview,
-    SafetyReader, SafetyWarning, Suggested, SuggestedFrom, TargetKind, VehicleIdentity,
-    preview_safety, px4_return_amsl, read_names,
+    AckWarning, BUILTIN_SUGGESTION, FenceSet, FenceShape, Px4Cone, READ_BURST, RallyFault,
+    ReturnModel, Reuse, SafetyPreview, SafetyReader, SafetyWarning, Suggested, SuggestedFrom,
+    TargetKind, VehicleIdentity, preview_safety, px4_return_amsl, read_names,
 };
 use safety_support::*;
 use safety_world::{flown, items, plan as world_plan, step, world};
 use serde_json::{Value, json};
 use simi_geo::LonLat;
 use simi_http::ApiError;
-use simi_mavlink::{Firmware, IntType, ParamType, ParamValue};
+use simi_mavlink::{FenceKind, FencePolygon, Firmware, IntType, ParamType, ParamValue, Vertex};
 use tokio::sync::watch;
 
 const U8: ParamType = ParamType::Int(IntType::U8);
@@ -365,6 +366,19 @@ fn fence_warning(warning: &SafetyWarning) -> bool {
 
 fn hover_warning(warning: &SafetyWarning) -> bool {
     matches!(warning, SafetyWarning::RtlHoverForever { .. })
+}
+
+/// An onboard keep-out polygon another tool uploaded.
+fn keep_out() -> FenceShape {
+    let vertex = |lat_e7, lon_e7| Vertex { lat_e7, lon_e7 };
+    FenceShape::Polygon(FencePolygon {
+        kind: FenceKind::Exclusion,
+        vertices: vec![
+            vertex(363_500_000, 1_273_800_000),
+            vertex(363_500_000, 1_273_810_000),
+            vertex(363_510_000, 1_273_810_000),
+        ],
+    })
 }
 
 fn as_f64(value: &Value) -> f64 {
@@ -1018,6 +1032,14 @@ impl SafetyReader for Window {
     fn battery_remaining_reported(&self, _sysid: Sysid) -> bool {
         true
     }
+
+    fn download_rally(&self, _sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>> {
+        unreachable!("only parameter reads")
+    }
+
+    fn download_fence(&self, _sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>> {
+        unreachable!("only parameter reads")
+    }
 }
 
 /// Q13.
@@ -1485,21 +1507,22 @@ async fn rtl_fence_warning_when_fence_can_act() {
 async fn px4_rtl_fence_warning_follows_geofence() {
     let items = mission();
     type Setup = fn(&mut Vehicle);
-    // (case, setup, fence stage, warns, fence check asked)
+    // (case, setup, fence stage, warns, fence downloads). G4-37: a fence that can act with no
+    // stage is downloaded once to be judged.
     let cases: [(&str, Setup, Option<FenceAction>, bool, usize); 9] = [
         (
             "horizontal limit, Hold",
             |v| v.set("GF_MAX_HOR_DIST", real(500.0), REAL),
             None,
             true,
-            0,
+            1,
         ),
         (
             "vertical limit, Hold",
             |v| v.set("GF_MAX_VER_DIST", real(120.0), REAL),
             None,
             true,
-            0,
+            1,
         ),
         (
             "warning only",
@@ -1524,7 +1547,7 @@ async fn px4_rtl_fence_warning_follows_geofence() {
         ("no limit, no onboard fence", |_| {}, None, false, 1),
         (
             "an onboard fence",
-            |v| v.fence_on_vehicle = true,
+            |v| v.onboard = Some(fence_set(vec![keep_out()], 1)),
             None,
             true,
             1,
@@ -1534,7 +1557,7 @@ async fn px4_rtl_fence_warning_follows_geofence() {
             |v| {
                 v.set("GF_MAX_HOR_DIST", real(0.0), REAL);
                 v.set("GF_MAX_VER_DIST", real(0.0), REAL);
-                v.fence_on_vehicle_fault = Some(MissionError::Busy);
+                v.fence_download_fault = Some(MissionError::Busy);
             },
             None,
             true,
@@ -1566,11 +1589,7 @@ async fn px4_rtl_fence_warning_follows_geofence() {
             .await
             .unwrap_or_else(|error| panic!("{case}: prepared: {error:?}"));
         assert_eq!(warns(&plan_.warnings, fence_warning), warns_, "{case}");
-        assert_eq!(
-            rig.lock().fence_on_vehicle_asks,
-            asks,
-            "{case}: fence check asked"
-        );
+        assert_eq!(rig.lock().fence_downloads, asks, "{case}: fence downloads");
     }
 }
 
@@ -1630,13 +1649,13 @@ async fn safety_only_push_never_warns_rtl_fence() {
     assert!(!shown.warnings.iter().any(|w| fence_warning(&w.warning)));
 
     let rig = Rig::px4().await;
-    rig.lock().fence_on_vehicle = true;
+    rig.lock().onboard = Some(fence_set(vec![keep_out()], 1));
     let plan_ = rig.prepare(&empty(), rtl(10)).await.expect("prepared");
     assert!(!warns(&plan_.warnings, fence_warning));
     assert_eq!(
-        rig.lock().fence_on_vehicle_asks,
+        rig.lock().fence_downloads,
         0,
-        "not asked without a mission"
+        "not downloaded without a mission"
     );
 }
 

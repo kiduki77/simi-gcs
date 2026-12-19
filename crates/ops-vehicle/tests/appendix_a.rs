@@ -12,17 +12,29 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    Armed, Availability, FieldGroup, LinkId, LinkState, ParamFault, Position, Priority,
+    AglLimit, Armed, Availability, FieldGroup, LinkId, LinkState, ParamFault, Position, Priority,
     RejectReason, RouteSummary, Stamp, VehicleSnapshot, Verb,
 };
 use ops_vehicle::{
-    AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
-    TestSecs, ThrottlePct, TurnDeg, YawTarget, availability, validate,
+    AltM, Ceiling, Command, FenceCheck, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon,
+    ModeName, MotorNo, Mps, TestSecs, ThrottlePct, TurnDeg, Validated, YawTarget, availability,
 };
 use simi_mavlink::{Mode, Profile};
 use snapshot_builder::*;
 
 use Age::{Fresh, Stale};
+
+/// Validation under a limit no altitude here reaches, so only appendix A rules refuse. The
+/// altitude limit (spec C-9) has its own tests in `command_altitude.rs`.
+fn validate(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    fences: &dyn FenceCheck,
+    now: Instant,
+) -> Result<Validated, RejectReason> {
+    let highest = AglLimit::new(10_000).expect("a limit above 0");
+    ops_vehicle::validate(vehicle, command, fences, Ceiling::Known(highest), now)
+}
 
 fn check(vehicle: &VehicleSnapshot, command: &Command) -> Result<(), RejectReason> {
     check_with(vehicle, command, &TestFences::None)
@@ -68,6 +80,7 @@ fn goto() -> Command {
         lat: Lat::new(37.51).unwrap(),
         lon: Lon::new(127.01).unwrap(),
         alt_m: alt(30.0),
+        permit: None,
     }
 }
 
@@ -94,7 +107,10 @@ fn airborne_only() -> [Command; 5] {
     [
         goto(),
         land_here(),
-        Command::ChangeAltitude { alt_m: alt(40.0) },
+        Command::ChangeAltitude {
+            alt_m: alt(40.0),
+            permit: None,
+        },
         set_yaw(),
         Command::HoldYaw,
     ]
@@ -259,7 +275,10 @@ fn a03_airborne_only_verbs_rejected_on_ground() {
 
 #[test]
 fn a04_observation_verbs_rejected_when_basis_stale() {
-    let change_altitude = Command::ChangeAltitude { alt_m: alt(40.0) };
+    let change_altitude = Command::ChangeAltitude {
+        alt_m: alt(40.0),
+        permit: None,
+    };
 
     let position_old = Snap::flying().position(Stale).build();
     for command in [change_altitude.clone(), land_here()] {
@@ -331,10 +350,16 @@ fn unsupported_vehicle_refuses_mode_verbs_and_uploads() {
         set_mode("RTL"),
         Command::Pause,
         Command::Continue,
-        Command::Takeoff { alt_m: alt(10.0) },
+        Command::Takeoff {
+            alt_m: alt(10.0),
+            permit: None,
+        },
         goto(),
         land_here(),
-        Command::ChangeAltitude { alt_m: alt(40.0) },
+        Command::ChangeAltitude {
+            alt_m: alt(40.0),
+            permit: None,
+        },
         set_yaw(),
         Command::HoldYaw,
     ] {
@@ -365,10 +390,16 @@ fn a07_profile_unresolved_rejects_all_mode_verbs() {
         set_mode("GUIDED"),
         Command::Pause,
         Command::Continue,
-        Command::Takeoff { alt_m: alt(10.0) },
+        Command::Takeoff {
+            alt_m: alt(10.0),
+            permit: None,
+        },
         goto(),
         land_here(),
-        Command::ChangeAltitude { alt_m: alt(40.0) },
+        Command::ChangeAltitude {
+            alt_m: alt(40.0),
+            permit: None,
+        },
     ] {
         assert_eq!(
             check(&unresolved, &command),
@@ -499,8 +530,14 @@ fn a07_px4_goto_requires_home_amsl() {
     let needs_home = [
         goto(),
         land_here(),
-        Command::Takeoff { alt_m: alt(10.0) },
-        Command::ChangeAltitude { alt_m: alt(40.0) },
+        Command::Takeoff {
+            alt_m: alt(10.0),
+            permit: None,
+        },
+        Command::ChangeAltitude {
+            alt_m: alt(40.0),
+            permit: None,
+        },
     ];
     for vehicle in [px4().build(), px4().home(f64::NAN).build()] {
         for command in &needs_home {
@@ -524,7 +561,10 @@ fn a07_px4_goto_requires_home_amsl() {
 
 #[test]
 fn a08_ardupilot_takeoff_guided_only() {
-    let takeoff = Command::Takeoff { alt_m: alt(10.0) };
+    let takeoff = Command::Takeoff {
+        alt_m: alt(10.0),
+        permit: None,
+    };
     let ready = || {
         Snap::new(ARDUCOPTER)
             .armed(Armed::Armed, Fresh)
@@ -575,7 +615,10 @@ fn a08_ardupilot_takeoff_guided_only() {
 
 #[test]
 fn a08_takeoff_rejected_when_disarmed() {
-    let takeoff = Command::Takeoff { alt_m: alt(10.0) };
+    let takeoff = Command::Takeoff {
+        alt_m: alt(10.0),
+        permit: None,
+    };
     for profile in [ARDUCOPTER, PX4] {
         let disarmed = Snap::new(profile)
             .armed(Armed::Disarmed, Fresh)
@@ -899,7 +942,10 @@ fn fenced_moves_follow_the_registry() {
     assert_eq!(
         check_with(
             &flying,
-            &Command::ChangeAltitude { alt_m: alt(40.0) },
+            &Command::ChangeAltitude {
+                alt_m: alt(40.0),
+                permit: None,
+            },
             &TestFences::NotLoaded
         ),
         Ok(()),
@@ -941,7 +987,10 @@ fn an_hour_old_snapshot_refuses_every_freshness_verb() {
     let cases = [
         (
             &flying,
-            Command::ChangeAltitude { alt_m: alt(40.0) },
+            Command::ChangeAltitude {
+                alt_m: alt(40.0),
+                permit: None,
+            },
             RejectReason::Stale(FieldGroup::Position),
         ),
         (

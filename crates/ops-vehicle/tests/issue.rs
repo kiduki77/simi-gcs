@@ -131,6 +131,7 @@ async fn a12_coordinate_commands_use_command_int_1e7() {
                 lat: Lat::new(37.123_456_75).unwrap(),
                 lon: Lon::new(127.000_000_05).unwrap(),
                 alt_m: AltM::new(30.0).unwrap(),
+                permit: None,
             },
             CommandSource::Operator,
         )
@@ -1037,7 +1038,8 @@ async fn an_ambiguous_ack_is_never_success_for_a_verb_telemetry_cannot_show() {
             .issue(
                 sysid(1),
                 Command::ChangeAltitude {
-                    alt_m: AltM::new(40.0).unwrap()
+                    alt_m: AltM::new(40.0).unwrap(),
+                    permit: None,
                 },
                 CommandSource::Operator,
             )
@@ -1189,11 +1191,13 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
         rig.fences.subscribe(),
         None,
         Arc::new(FakeSafety::default()),
+        Arc::new(FakeAltitude::default()),
     );
     let east = || Command::Goto {
         lat: Lat::new(37.5).unwrap(),
         lon: Lon::new(127.01).unwrap(),
         alt_m: AltM::new(30.0).unwrap(),
+        permit: None,
     };
 
     assert!(matches!(
@@ -1236,6 +1240,7 @@ async fn a19_a_request_overtaken_while_it_waits_never_goes_out() {
                 lat: Lat::new(37.51).unwrap(),
                 lon: Lon::new(127.01).unwrap(),
                 alt_m: AltM::new(30.0).unwrap(),
+                permit: None,
             };
             commander
                 .issue(sysid(1), goto, CommandSource::Operator)
@@ -1469,6 +1474,7 @@ async fn lost(
 fn takeoff(alt_m: f64) -> Command {
     Command::Takeoff {
         alt_m: AltM::new(alt_m).unwrap(),
+        permit: None,
     }
 }
 
@@ -1663,6 +1669,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
         lat: Lat::new(37.5005).unwrap(),
         lon: Lon::new(127.0).unwrap(),
         alt_m: AltM::new(30.0).unwrap(),
+        permit: None,
     };
     let motor_test = Command::MotorTest {
         motor: ops_vehicle::MotorNo::new(1).unwrap(),

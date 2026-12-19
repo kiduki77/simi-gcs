@@ -135,11 +135,21 @@ pub enum PlanIssueCode {
     /// within `params.clearance_m` of the highest ground under it, under the 10 m margin, at the
     /// return altitude `params.return_alt_m` (G4-22).
     RtlBelowTerrain,
+    /// The straight returns from `params.point` toward `params.target` (`home`, `rally[i]`,
+    /// `landing[i]`) leave the fence `params.fence` or come within its 3 m margin: `area`
+    /// (inclusion and exclusion polygons and circle items), `circle` (ArduPilot `FENCE_RADIUS`),
+    /// `max_distance` (PX4 `GF_MAX_HOR_DIST`), `floor` (ArduPilot `FENCE_ALT_MIN`, no step), or
+    /// `max_height` (PX4 `GF_MAX_VER_DIST`). The fence stops the return (G4-37).
+    RtlLeavesFence,
     /// `params.count` rally points, over `params.max`.
     TooManyRallyPoints,
     /// The rally altitude `params.value` at `params.field` is not a whole number of metres.
     /// ArduPilot stores rally altitudes in whole metres, so every plan takes whole metres only.
     RallyAltNotWhole,
+    /// The flown path at `params.point`, or the straight return from it toward `params.target`,
+    /// is `params.agl_m` above the ground, over the limit `params.limit_m` (spec C-9). Upload
+    /// needs an approval number.
+    AboveAltitudeLimit,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.

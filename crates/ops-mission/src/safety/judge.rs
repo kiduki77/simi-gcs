@@ -16,7 +16,7 @@ use super::{
     HoverCause, LinkLossChoice, LinkLossValues, ParamWrite, Px4Cone, RawParam, RcState, ReadSet,
     ReturnModel, ReturnTarget, ReturnTargets, SafetyError, SafetyWarning, TargetKind, Wanted,
 };
-use crate::plan::{FenceAction, MissionItem, PlanPoint, RallyPoint, ReserveAction, SafetyProfile};
+use crate::plan::{MissionItem, PlanPoint, RallyPoint, ReserveAction, SafetyProfile};
 
 /// The sysid Simi's heartbeat carries.
 pub(crate) const OURS: i64 = 255;
@@ -302,7 +302,7 @@ const AP_FENCE_MARGIN_M: f64 = 2.0;
 /// The fence is off and cannot turn itself on: `FENCE_ENABLE` 0, `FENCE_AUTOENABLE` 0 or not
 /// listed (before 4.6), and no onboard fence stage, which turns it on. Only then does ArduPilot
 /// return above `FENCE_ALT_MAX`.
-fn fence_stays_off(read: &ReadSet, profile: &SafetyProfile) -> bool {
+pub(crate) fn fence_stays_off(read: &ReadSet, profile: &SafetyProfile) -> bool {
     profile.fence_action.is_none()
         && int_of(read, "FENCE_ENABLE") == Some(0)
         && int_of(read, "FENCE_AUTOENABLE").unwrap_or(0) == 0
@@ -317,65 +317,6 @@ fn fence_cap_m(read: &ReadSet, profile: &SafetyProfile) -> Option<f64> {
     real_of(read, "FENCE_ALT_MAX")
         .filter(|_| altitude_fence)
         .map(|max| max - margin)
-}
-
-/// ArduPilot `FENCE_TYPE` bits a return can breach: circle, polygon, floor (H1). The altitude
-/// bit caps the return instead (L4a).
-const AP_FENCE_RETURN_BITS: i64 = 0b1110;
-/// PX4 `GF_ACTION` that only report a breach: none, warning (H3).
-const PX4_FENCE_REPORTS: &[i64] = &[0, 1];
-
-/// Whether a fence may cut a return this check does not judge (H1 to H4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FenceCut {
-    Never,
-    May,
-    /// PX4 with no stage and no distance limit: only a fence the vehicle holds can (H4).
-    IfOnboardFence,
-}
-
-/// Whether a fence may cut a return of a mission. A breach action that only reports never does;
-/// otherwise the stage's action counts, or the value read when there is no stage.
-pub(crate) fn fence_cut(firmware: Firmware, read: &ReadSet, profile: &SafetyProfile) -> FenceCut {
-    let acts = match profile.fence_action {
-        Some(action) => action != FenceAction::Report,
-        None => match firmware {
-            Firmware::ArduPilot => int_of(read, "FENCE_ACTION") != Some(0),
-            Firmware::Px4 => {
-                int_of(read, "GF_ACTION").is_none_or(|action| !PX4_FENCE_REPORTS.contains(&action))
-            }
-        },
-    };
-    if !acts {
-        return FenceCut::Never;
-    }
-    match firmware {
-        Firmware::ArduPilot => {
-            let stage_polygon = if profile.fence_action.is_some() {
-                i64::from(AP_FENCE_POLYGON_BIT)
-            } else {
-                0
-            };
-            let breachable = int_of(read, "FENCE_TYPE")
-                .is_none_or(|bits| (bits | stage_polygon) & AP_FENCE_RETURN_BITS != 0);
-            if !fence_stays_off(read, profile) && breachable {
-                FenceCut::May
-            } else {
-                FenceCut::Never
-            }
-        }
-        Firmware::Px4 => {
-            let limited = |name| real_of(read, name).is_some_and(|limit| limit > 0.0);
-            if profile.fence_action.is_some()
-                || limited("GF_MAX_HOR_DIST")
-                || limited("GF_MAX_VER_DIST")
-            {
-                FenceCut::May
-            } else {
-                FenceCut::IfOnboardFence
-            }
-        }
-    }
 }
 
 /// ArduPilot `BATT_FS_CRT_ACT` Land: the only battery action that lands a hovering return.
@@ -445,6 +386,7 @@ pub(crate) fn return_model(
             rtl_alt_m,
             cone_slope: real_of(read, "RTL_CONE_SLOPE"),
             fence_alt_max_m: fence_cap_m(read, profile),
+            climb_min_m: climb_min_m(read),
         },
         Firmware::Px4 => ReturnModel::Px4 {
             return_alt_m: rtl_alt_m,
@@ -452,6 +394,15 @@ pub(crate) fn return_model(
             rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
         },
     }
+}
+
+/// ArduCopter's `RTL_CLIMB_MIN`, centimetres up to 4.6 and metres as `RTL_CLIMB_MIN_M` on 4.7. The
+/// copter climbs `MAX(0, climb_min)`; 0 when the release lists neither.
+fn climb_min_m(read: &ReadSet) -> f64 {
+    real_of(read, "RTL_CLIMB_MIN_M")
+        .or_else(|| real_of(read, "RTL_CLIMB_MIN").map(|cm| cm / 100.0))
+        .unwrap_or(0.0)
+        .max(0.0)
 }
 
 /// PX4 flies a cone only when `RTL_CONE_ANG` is above 0 (`rtl.cpp:603`), and bounds the angle to

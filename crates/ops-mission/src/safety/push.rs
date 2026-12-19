@@ -16,10 +16,10 @@ use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
 
 use super::{
-    AckWarning, ConfirmLinkLoss, CurrentLinkLoss, EffectiveSafety, FenceFault, FirmwareName,
-    LinkLossChoice, OperatorChoice, ParamWrite, PassCache, PortError, RallyFault, RawParam,
-    ReadSet, RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle, SafetyWarning,
-    Staged, judge, read_names, version_text,
+    AckWarning, ConfirmLinkLoss, CurrentLinkLoss, EffectiveSafety, FenceFault, FenceHash,
+    FirmwareName, LinkLossChoice, OperatorChoice, ParamWrite, PassCache, PortError, RallyFault,
+    RawParam, ReadSet, RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle,
+    SafetyWarning, Staged, judge, read_names, version_text,
 };
 use crate::plan::{FenceAction, RallyPoint};
 
@@ -52,6 +52,9 @@ pub struct SafetyApplied {
     pub premises: Vec<RawParam>,
     pub rally: AppliedRally,
     pub fence: Option<AppliedFence>,
+    /// The hash of the fence items the vehicle holds, as G2-17 hashes them: what the push judged
+    /// and the read-back found. The start check compares the vehicle's fence with it (G4-37).
+    pub fence_sha256: String,
     pub warnings: Vec<SafetyWarning>,
     pub verified_at_ms: i64,
 }
@@ -213,7 +216,7 @@ fn with_judged_record(staged: &Staged, name: &ParamName, landed: ParamValue) -> 
 
 /// Rally points as the vehicle stores them: degE7 and float32 metres. A point read back never
 /// equals the plan's f64 exactly.
-fn same_rally(a: &[RallyPoint], b: &[RallyPoint]) -> bool {
+pub(crate) fn same_rally(a: &[RallyPoint], b: &[RallyPoint]) -> bool {
     let wire = |point: &RallyPoint| {
         (
             (point.at.lat_deg * 1e7).round() as i64,
@@ -293,12 +296,14 @@ async fn run_push(
     let SafetyPlan {
         effective,
         warnings,
+        fences: _,
+        fences_settled,
         staged,
         choice,
         turn,
     } = plan;
     let mut push = Push::new(&staged, &effective);
-    check_acks(&warnings, acks).map_err(|error| push.fail(error))?;
+    check_acks(&warnings, acks, fences_settled).map_err(|error| push.fail(error))?;
     let sysid = staged.sysid;
     let audit = Audit {
         store,
@@ -323,8 +328,8 @@ async fn run_push(
         Err(error) => Err(error),
     };
     let result = match result {
-        Ok(()) => {
-            let applied = push.applied(&choice, warnings);
+        Ok(fence) => {
+            let applied = push.applied(&choice, warnings, &fence);
             cache.forget(sysid);
             audit
                 .finish(&push, Some(&applied))
@@ -350,14 +355,24 @@ async fn run_push(
     result
 }
 
-fn check_acks(warnings: &[SafetyWarning], acks: &[AckWarning]) -> Result<(), SafetyError> {
+/// `fences_settled`: the fence judgment dropped `rtl_fence_not_judged`, so its acknowledgement,
+/// given for the warning the preview showed, is not unexpected.
+fn check_acks(
+    warnings: &[SafetyWarning],
+    acks: &[AckWarning],
+    fences_settled: bool,
+) -> Result<(), SafetyError> {
     let required: BTreeSet<AckWarning> = warnings.iter().filter_map(SafetyWarning::ack).collect();
     let given: BTreeSet<AckWarning> = acks.iter().copied().collect();
     let missing: Vec<AckWarning> = required.difference(&given).copied().collect();
     if !missing.is_empty() {
         return Err(SafetyError::WarningAckRequired { warnings: missing });
     }
-    let stale: Vec<AckWarning> = given.difference(&required).copied().collect();
+    let stale: Vec<AckWarning> = given
+        .difference(&required)
+        .copied()
+        .filter(|ack| !(fences_settled && *ack == AckWarning::RtlFenceNotJudged))
+        .collect();
     if !stale.is_empty() {
         return Err(SafetyError::WarningAckUnexpected { warnings: stale });
     }
@@ -674,9 +689,10 @@ impl<'a> Push<'a> {
     }
 
     /// Every name, the rally points and the fence read again and compared: written names with
-    /// what landed, premises and recorded names with what the judgment read. The names a stage
-    /// writes are kept as read once the rally points and the fence verified.
-    async fn read_back(&mut self, vehicle: &dyn SafetyVehicle) -> Result<(), SafetyError> {
+    /// what landed, premises and recorded names with what the judgment read, the fence with what
+    /// was judged. The names a stage writes are kept as read once the rally points and the fence
+    /// verified. Gives the hash of the fence items the vehicle holds.
+    async fn read_back(&mut self, vehicle: &dyn SafetyVehicle) -> Result<FenceHash, SafetyError> {
         let staged = self.staged;
         let sysid = staged.sysid;
         let mut expected: Vec<(ParamName, ParamValue, Compared)> = self
@@ -739,25 +755,47 @@ impl<'a> Push<'a> {
         if !same_rally(&rally, &self.effective.rally) {
             return Err(SafetyError::RallyFailed(RallyFault::NotVerified));
         }
-        if let Some(fence) = &staged.fence {
-            let holds = vehicle
-                .fence_holds(sysid, fence.names.clone(), fence.action)
-                .await
-                .map_err(SafetyError::FenceFailed)?;
-            if !holds {
-                return Err(SafetyError::FenceFailed(FenceFault::NotVerified));
+        let fence = match &staged.fence {
+            Some(fence) => {
+                let holds = vehicle
+                    .fence_holds(sysid, fence.judged.clone(), fence.action)
+                    .await
+                    .map_err(SafetyError::FenceFailed)?;
+                if !holds {
+                    return Err(SafetyError::FenceFailed(FenceFault::NotVerified));
+                }
+                fence.judged.clone()
             }
-        }
+            None => {
+                let held = vehicle
+                    .download_fence(sysid)
+                    .await
+                    .map_err(|error| SafetyError::FenceFailed(FenceFault::Transfer(error)))?;
+                if staged
+                    .fence_judged
+                    .as_ref()
+                    .is_some_and(|judged| *judged != held.hash)
+                {
+                    return Err(SafetyError::FenceFailed(FenceFault::NotVerified));
+                }
+                held.hash
+            }
+        };
         self.sealed = ReadSet(
             read.0
                 .into_iter()
                 .filter(|(name, _)| staged.sealed.contains_key(name))
                 .collect(),
         );
-        Ok(())
+        Ok(fence)
     }
 
-    fn applied(&self, choice: &OperatorChoice, warnings: Vec<SafetyWarning>) -> SafetyApplied {
+    fn applied(
+        &self,
+        choice: &OperatorChoice,
+        warnings: Vec<SafetyWarning>,
+        fence: &FenceHash,
+    ) -> SafetyApplied {
         let staged = self.staged;
         let mut params: Vec<AppliedParam> = staged
             .rows
@@ -839,6 +877,7 @@ impl<'a> Push<'a> {
                 action: fence.action,
                 wrote: self.fence.state == ItemState::Written,
             }),
+            fence_sha256: fence.as_str().to_owned(),
             warnings,
             verified_at_ms: unix_ms(),
         }
