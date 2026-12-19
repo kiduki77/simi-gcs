@@ -338,6 +338,10 @@ export interface components {
             type: "flag";
             value: boolean;
         };
+        /** @enum {string} */
+        ImageMediaType: "png" | "jpeg";
+        /** @description A mission name: 1 to 60 characters, no control character. */
+        MissionName: string;
         /**
          * @description A model name as its provider spells it. It reaches a command line, so only ASCII letters,
          *     digits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot
@@ -409,6 +413,39 @@ export interface components {
              */
             version: number;
         };
+        /** @description One change the model made this turn, in the operator's units. */
+        SurveyChange: {
+            field: components["schemas"]["SurveyField"];
+            /** @description A number, or the text of `objective`, `purpose` or `mission_name`. */
+            value: unknown;
+        };
+        /** @description The auto-survey form the screen sends with a turn. */
+        SurveyDraft: {
+            mission_name?: components["schemas"]["MissionName"] | null;
+            /** @description The screen's `FleetSurveyRequest`. Only the fields [`SurveyField`] names change. */
+            request: Record<string, unknown>;
+        };
+        /**
+         * @description A form field the model may change, in the operator's units.
+         * @enum {string}
+         */
+        SurveyField: "gsd_cm" | "front_overlap_pct" | "side_overlap_pct" | "min_altitude_m" | "max_altitude_m" | "speed_ms" | "battery_minutes" | "gimbal_pitch_deg" | "objective" | "purpose" | "mission_name";
+        /**
+         * @description The form after this turn: the request the planner got when a plan call posted one, else the
+         *     draft with this turn's changes.
+         */
+        SurveyTurn: {
+            changes: components["schemas"]["SurveyChange"][];
+            request: Record<string, unknown>;
+            run?: components["schemas"]["SurveyTurnRun"] | null;
+        };
+        /** @description The planner run this turn used. Only the screen gets its id. */
+        SurveyTurnRun: {
+            id: string;
+            status: components["schemas"]["SurveyTurnRunStatus"];
+        };
+        /** @enum {string} */
+        SurveyTurnRunStatus: "running" | "done" | "rejected" | "failed" | "cancelled";
         /** @enum {string} */
         TaskKind: "lookup" | "explain" | "summary" | "image";
         TaskRoute: {
@@ -422,6 +459,12 @@ export interface components {
             image: components["schemas"]["TaskRoute"];
             lookup: components["schemas"]["TaskRoute"];
             summary: components["schemas"]["TaskRoute"];
+        };
+        /** @description An image a turn carries, as the screen sent it. */
+        TurnImage: {
+            /** @description Standard base64. */
+            data: string;
+            media_type: components["schemas"]["ImageMediaType"];
         };
         /** @description A checked answer, its fact cards, and the rows of the turn. */
         TurnReply: {
@@ -447,6 +490,7 @@ export interface components {
              *     text node. Absent when the model wrote none or the check hid it.
              */
             reply?: string | null;
+            survey?: components["schemas"]["SurveyTurn"] | null;
             task: components["schemas"]["TaskKind"];
             withheld?: components["schemas"]["EvidenceProblem"] | null;
         };
@@ -454,6 +498,8 @@ export interface components {
             context: components["schemas"]["ScreenContext"];
             /** @description Absent: start a new conversation. */
             conversation_id?: string | null;
+            image?: components["schemas"]["TurnImage"] | null;
+            survey?: components["schemas"]["SurveyDraft"] | null;
             /**
              * Format: int32
              * @description So "지난주" means the operator's week.

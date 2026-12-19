@@ -301,7 +301,7 @@ export interface components {
         /** @enum {string} */
         PreferenceErrorCode: "invalid_value" | "out_of_range";
         /** @enum {string} */
-        PreferenceField: "language" | "theme" | "basemap" | "start_location";
+        PreferenceField: "language" | "theme" | "basemap" | "start_location" | "external_image_consent";
         PreferenceFieldError: {
             code: components["schemas"]["PreferenceErrorCode"];
             field: components["schemas"]["PreferenceField"];
@@ -366,6 +366,11 @@ export interface components {
         /** @description The caller's preferences. Every key is always present. */
         UserPreferences: {
             basemap: components["schemas"]["PreferredBasemap"];
+            /**
+             * @description Whether a map image this user attaches may go to an external AI provider (MIS-16). Off
+             *     until the user turns it on; the assistant can never turn it on.
+             */
+            external_image_consent: boolean;
             language: components["schemas"]["UiLanguage"];
             start_location: components["schemas"]["StartLocation"] | null;
             theme: components["schemas"]["UiTheme"];
@@ -377,6 +382,7 @@ export interface components {
          */
         UserPreferencesPatch: {
             basemap?: components["schemas"]["PreferredBasemap"];
+            external_image_consent?: boolean;
             language?: components["schemas"]["UiLanguage"];
             start_location?: components["schemas"]["StartLocation"] | null;
             theme?: components["schemas"]["UiTheme"];

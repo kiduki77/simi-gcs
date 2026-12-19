@@ -113,6 +113,25 @@ pub struct ProviderRequest {
     /// The turn's own rows: the local time, any period the question names, the screen. The
     /// answer may cite them, and the rows its tool calls return.
     pub evidence: Vec<EvidenceRow>,
+    /// The map image of this turn, present only when the caller consented in their own
+    /// preferences.
+    pub image: Option<TurnImage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageMediaType {
+    Png,
+    Jpeg,
+}
+
+/// An image a turn carries, as the screen sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnImage {
+    pub media_type: ImageMediaType,
+    /// Standard base64.
+    pub data: String,
 }
 
 /// How the provider's CLI reaches the tools during this turn: a bearer credential for
