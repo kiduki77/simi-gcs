@@ -30,6 +30,8 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `fleet/fleet_readiness.json` | `backend.api.vehicle_readiness.ReadinessProbe.fleet_readiness`, `backend.fleet.vehicle_teams.VehicleTeamService.list_teams` | 플릿 준비 상태와 팀 구성원 83건 | G5-06 |
 | `assistant/speech_mel.json` | `backend.assistant.whisper_ct2_model.log_mel`, `token_text` | log-mel 5건(80·128 mel, 신호 구간 전부와 패딩 끝 프레임), 토큰 글 16건(특수 토큰, 잘린 UTF-8 포함) | G7-05 |
 | `fleet/setup_wizard/preview.json` | `VehicleSetupWizardService.preview`, `VehicleSetupWizardService.baselines` | 설정 마법사 미리보기와 기준 설정 차이 19건 | G5-18 |
+| `records/terrain_clearance.json` | `backend.missions.terrain.flown_track_terrain.profile_flown_track_sync`, `flown_track_bbox` | 난 항적의 지형 여유 단면과 상자 160건 | G6-05 |
+| `records/inefficiency.json` | `backend.flight_records.sortie_efficiency_analysis.analyze_sortie_efficiency` | 비효율 구간 120건 | G6-05 |
 | `backup/sealed.json` | `backend.platform.storage.backup_bundle._derive`, `_EncryptingWriter`, `write_sealed_tar`(머리), `read_header`, `_DecryptingReader` | 봉인 파일 8건(평문 0바이트~8 MiB+1, scrypt n 2^10·2^17, 한글 암호) | G8-02 |
 
 ## 돌리기
@@ -274,3 +276,12 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `request`는 같은 요청의 Simi `POST /missions/survey/runs` 본문이다. 지형 사례는 합성 지형 창(`terrain`, 북쪽 줄부터)을 싣고, 옛 엔진과 Rust가 같은 높이를 읽는다.
 - `expect`는 옛 라우트의 `plan_json`을 Simi 이름으로 쓴 것이다. 지형을 보지 않은 계획은 `terrain`이 `null`이다. Simi는 이것을 `not_checked`로 낸다.
 - 허용오차는 좌표 `1e-8`도, 옛 코드가 반올림한 값은 그 반올림 한 단위, 개수와 판정과 코드는 그대로다.
+
+## records 묶음
+
+- `terrain_clearance.json`은 합성 항적(표본 0~300개, 좌표 빠짐, 고도 빠짐, 비행 중 3 m 아래로 내려간 표본)을 옛 `profile_flown_track_sync`와 `flown_track_bbox`에 넣는다.
+- 지형 읽기는 덤프가 바꿔 끼운다. 사례는 좌표가 있는 표본마다 지면 높이(`ground_m`, 구멍이면 `null`)를 싣고, 옛 함수는 그 값을 읽는다. 이 묶음은 여유 계산, 떠 있는 구간, 덮이지 않은 구간, 상자를 고정한다. 래스터 읽기는 G4-05의 `terrain/elevations.json`이 고정한다.
+- 출력 `profile`은 성공이면 단면이고 실패면 옛 오류 코드(`track_no_position`, `terrain_arm_elevation_unknown`)다. `profile_bbox`와 `grid_bbox`는 여백 없는 상자와 3D 격자용 상자다.
+- `inefficiency.json`은 합성 비행(제자리 비행, 갔다 되돌아오기, 오르내림, 귀환)과 옛 모양 계획 단계(`steps`)를 옛 `analyze_sortie_efficiency`에 넣는다. 계획 없음, 문서 없음, 빈 단계, `do_jump`가 든 계획도 있다.
+- 시각은 2026-12-08T00:00:00Z부터 센 밀리초다. 옛 코드가 항적 사이를 이어 시각을 만들므로 출력 시각은 소수가 있다.
+- 허용오차는 거리 1e-6 m 또는 상대 1e-6, 시각 2 µs, 종류와 판정과 개수는 그대로다.

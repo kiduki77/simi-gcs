@@ -22,7 +22,9 @@ use simi_store::{Store, StoreError};
 use utoipa::ToSchema;
 
 use crate::RecordsError;
-use crate::archive_io::{ContextPort, FlownPlanAnswer, own_flown_plan};
+use crate::archive_io::{
+    ContextPort, FlownPlanAnswer, FlownUpload, own_flown_plan, own_flown_upload,
+};
 use crate::index::{self, DeviceId, SortieId, SortieIndexRow, SortieKey};
 
 /// Hops from the asked node. A reinspection round adds two, so eight rounds fit.
@@ -177,7 +179,7 @@ pub(crate) async fn get_lineage(
 
 /// A store read failed, or a stored row holds what this build does not read. The answer would be
 /// a guess, so there is none.
-struct Unreadable;
+pub(crate) struct Unreadable;
 
 impl From<StoreError> for Unreadable {
     fn from(error: StoreError) -> Self {
@@ -404,7 +406,7 @@ struct Pending {
 }
 
 /// Where a held sortie's flown plan comes from.
-enum PlanOf {
+pub(crate) enum PlanOf {
     /// A sortie of this GCS's own vehicles: the port knows the plan uploaded to it.
     Own(SortieIndexRow),
     /// An imported sortie: the plan its archive carried. Only an archive this GCS signed names a
@@ -419,6 +421,34 @@ enum Derived {
     Parent(MissionRevision, EdgeBasis),
     Nothing,
     Unresolved(UnresolvedReason),
+}
+
+/// The plan a held sortie flew, as its card shows it.
+pub(crate) struct HeldPlan {
+    pub(crate) plan: FlownPlanAnswer,
+    /// Whether its library revision is one this GCS holds: true for its own sorties and for
+    /// archives it signed.
+    pub(crate) in_library: bool,
+    /// The upload record it was sent in. Only an own sortie has one here.
+    pub(crate) upload_id: Option<i64>,
+}
+
+pub(crate) async fn flown_plan(context: &dyn ContextPort, plan: PlanOf) -> HeldPlan {
+    match plan {
+        PlanOf::Own(row) => {
+            let FlownUpload { plan, upload_id } = own_flown_upload(context, &row).await;
+            HeldPlan {
+                plan,
+                in_library: true,
+                upload_id,
+            }
+        }
+        PlanOf::Archived { own_signer, plan } => HeldPlan {
+            plan,
+            in_library: own_signer,
+            upload_id: None,
+        },
+    }
 }
 
 async fn derive(context: &dyn ContextPort, plan: PlanOf) -> Derived {
@@ -584,7 +614,12 @@ fn held_sortie(conn: &Connection, sortie: &Sortie) -> Result<Option<PlanOf>, Unr
         .zip(SortieId::parse(sortie.sortie_id()))
         .map(|(device, sortie)| SortieKey { device, sortie })
         .ok_or(Unreadable)?;
-    let Some(held) = index::get(conn, &key)? else {
+    plan_of(conn, &key)
+}
+
+/// Where the flown plan of `key` comes from, when the archive holds it.
+pub(crate) fn plan_of(conn: &Connection, key: &SortieKey) -> Result<Option<PlanOf>, Unreadable> {
+    let Some(held) = index::get(conn, key)? else {
         return Ok(None);
     };
     let archived = conn

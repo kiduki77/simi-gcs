@@ -10,8 +10,16 @@ use axum::body::Bytes;
 use axum::http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::connect::HttpConnector;
-use ops_mission::terrain::{Download, Glo30Remote, Terrain, TerrainConfig};
+use ops_mission::terrain::{
+    Download, Elevation, Glo30Remote, MAX_GRID_SPAN_DEG, Terrain, TerrainConfig, TerrainSource,
+    UnknownElevation,
+};
 use ops_mission::world_import::{WorldPackages, WorldPackagesConfig};
+use ops_records::clearance::{
+    Ground, GroundGrid, GroundSource, SortieTerrain, TerrainTooLarge, TrackBox,
+};
+use simi_geo::LonLat;
+use simi_geo::raster::Bounds;
 use simi_http::{BoxFuture, Routes};
 use simi_store::Store;
 use tokio::io::AsyncWriteExt;
@@ -154,6 +162,152 @@ pub async fn world_packages(
 
 pub fn world_package_routes(packages: &WorldPackages) -> Routes {
     ops_mission::world_import_http::routes(packages.clone())
+}
+
+/// The terrain a sortie's clearance reads (spec REC-09): imported world packages first, then
+/// GLO-30, the same service planning reads.
+pub struct SortieGround {
+    pub terrain: Terrain,
+    pub packages: WorldPackages,
+}
+
+fn ground_source(source: TerrainSource) -> GroundSource {
+    let info = source.info();
+    GroundSource {
+        id: match source {
+            TerrainSource::WorldPackageDsm => "world_package_dsm",
+            TerrainSource::WorldPackageDtm => "world_package_dtm",
+            TerrainSource::CopernicusGlo30 => "copernicus_glo30",
+        }
+        .to_owned(),
+        name: info.name.to_owned(),
+        resolution_m: info.resolution_m,
+        attribution: info.attribution.to_owned(),
+    }
+}
+
+/// An offline tile and a tile the fallback setting keeps off may both answer later without the
+/// sources changing, so neither is kept.
+fn grounds(elevations: Vec<Elevation>) -> Vec<Ground> {
+    let mut sources: Vec<(TerrainSource, Arc<GroundSource>)> = Vec::new();
+    elevations
+        .into_iter()
+        .map(|elevation| match elevation {
+            Elevation::Known { amsl_m, source } => {
+                let shared = match sources.iter().find(|(id, _)| *id == source) {
+                    Some((_, shared)) => Arc::clone(shared),
+                    None => {
+                        let shared = Arc::new(ground_source(source));
+                        sources.push((source, Arc::clone(&shared)));
+                        shared
+                    }
+                };
+                Ground::Known {
+                    amsl_m,
+                    source: shared,
+                }
+            }
+            Elevation::Unknown { reason } => match reason {
+                UnknownElevation::Void | UnknownElevation::NoCoverage => Ground::Missing,
+                UnknownElevation::Offline | UnknownElevation::FallbackOff => Ground::Offline,
+                UnknownElevation::Unreadable => Ground::Unreadable,
+            },
+        })
+        .collect()
+}
+
+fn lon_lat(points: &[(f64, f64)]) -> Vec<LonLat> {
+    points
+        .iter()
+        .map(|&(lat, lon)| LonLat { lon, lat })
+        .collect()
+}
+
+impl SortieTerrain for SortieGround {
+    fn sources_key(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            match self.packages.list().await {
+                Ok(list) => list
+                    .packages
+                    .iter()
+                    .map(|package| package.id.as_str())
+                    .chain(std::iter::once("glo30"))
+                    .collect::<Vec<_>>()
+                    .join("+"),
+                Err(error) => {
+                    tracing::warn!(?error, "world packages could not be listed");
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    format!("unlisted-{}", now.as_nanos())
+                }
+            }
+        })
+    }
+
+    fn surface(
+        &self,
+        points: Vec<(f64, f64)>,
+    ) -> BoxFuture<'_, Result<Vec<Ground>, TerrainTooLarge>> {
+        Box::pin(async move {
+            let elevations = self
+                .terrain
+                .elevations(&lon_lat(&points))
+                .await
+                .map_err(|_| TerrainTooLarge)?;
+            Ok(grounds(elevations))
+        })
+    }
+
+    fn standing(&self, point: (f64, f64)) -> BoxFuture<'_, Result<Ground, TerrainTooLarge>> {
+        Box::pin(async move {
+            let elevations = self
+                .terrain
+                .standing_ground(&lon_lat(&[point]))
+                .await
+                .map_err(|_| TerrainTooLarge)?;
+            Ok(grounds(elevations).pop().unwrap_or(Ground::Missing))
+        })
+    }
+
+    fn grid(
+        &self,
+        bounds: TrackBox,
+        cells: u32,
+    ) -> BoxFuture<'_, Result<GroundGrid, TerrainTooLarge>> {
+        Box::pin(async move {
+            if bounds.north - bounds.south > MAX_GRID_SPAN_DEG
+                || bounds.east - bounds.west > MAX_GRID_SPAN_DEG
+            {
+                return Err(TerrainTooLarge);
+            }
+            let heights = self
+                .terrain
+                .grid(
+                    Bounds {
+                        south: bounds.south,
+                        west: bounds.west,
+                        north: bounds.north,
+                        east: bounds.east,
+                    },
+                    cells,
+                )
+                .await
+                .map_err(|_| TerrainTooLarge)?;
+            let grid = heights.grid;
+            Ok(GroundGrid {
+                bounds: TrackBox {
+                    west: grid.bounds.west,
+                    south: grid.bounds.south,
+                    east: grid.bounds.east,
+                    north: grid.bounds.north,
+                },
+                cols: grid.cols,
+                rows: grid.rows,
+                heights: grounds(heights.elevations),
+            })
+        })
+    }
 }
 
 pub fn follow_routes(terrain: &Terrain) -> Routes {

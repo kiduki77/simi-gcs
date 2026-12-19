@@ -699,6 +699,39 @@
         ],
         "type": "object"
       },
+      "AttitudeSample": {
+        "properties": {
+          "pitch_rad": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "roll_rad": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "yaw_rad": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "t_ms"
+        ],
+        "type": "object"
+      },
       "BasemapDownload": {
         "description": "The newest download, as the app stream's `ops` `basemap_download` sends it.",
         "properties": {
@@ -927,6 +960,32 @@
         ],
         "type": "object"
       },
+      "BatterySample": {
+        "properties": {
+          "remaining_pct": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "voltage_v": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "t_ms"
+        ],
+        "type": "object"
+      },
       "Bbox": {
         "additionalProperties": false,
         "description": "A lon/lat box in EPSG:4326 degrees.",
@@ -1112,6 +1171,73 @@
         ],
         "type": "object"
       },
+      "ChannelAnswer": {
+        "description": "One channel of the sortie, thinned to at most `max_points` samples.",
+        "oneOf": [
+          {
+            "properties": {
+              "series": {
+                "$ref": "#/components/schemas/ChannelSeries"
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              },
+              "stride": {
+                "description": "Every `stride`th sample from the first is served.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total": {
+                "description": "Samples the channel holds. Thinning hides peaks, so it is never left out.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "stride",
+              "series",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sortie holds no such channel.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_held"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Not derived yet, or the archive check found its files missing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ChannelGap": {
         "enum": [
           "agent_drop",
@@ -1156,6 +1282,146 @@
           "max_hz"
         ],
         "type": "object"
+      },
+      "ChannelSeries": {
+        "description": "One channel's samples, in file order.",
+        "oneOf": [
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "position"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/PositionSample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "attitude"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/AttitudeSample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "velocity"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/VelocitySample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "status"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/StatusSample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "battery"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/BatterySample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "enum": [
+                  "gnss"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/GnssSample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "samples",
+              "name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ChannelState": {
+        "description": "Whether the sortie holds normalized channel files.",
+        "enum": [
+          "present",
+          "not_downloaded",
+          "legacy_without_channels"
+        ],
+        "type": "string"
       },
       "ChannelStreamMessage": {
         "description": "Every message the channel stream sends, one JSON text frame each.",
@@ -1584,6 +1850,40 @@
         "required": [
           "lat_deg",
           "lon_deg"
+        ],
+        "type": "object"
+      },
+      "ClearanceSample": {
+        "properties": {
+          "airborne": {
+            "description": "`false` before the first climb and after the last descent; those are not in\n`min_clearance_m`.",
+            "type": "boolean"
+          },
+          "at_ms": {
+            "description": "UTC milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "clearance_m": {
+            "description": "`null` where the ground or the vehicle's altitude is unknown. Never 0.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ground_m": {
+            "description": "`null` where the ground is void or uncovered. Never filled from the neighbours.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms",
+          "airborne"
         ],
         "type": "object"
       },
@@ -4307,6 +4607,100 @@
         ],
         "type": "object"
       },
+      "FlownPlanCard": {
+        "description": "The mission card: the plan the sortie flew.",
+        "oneOf": [
+          {
+            "properties": {
+              "firmware": {
+                "$ref": "#/components/schemas/PlanFirmware"
+              },
+              "in_library": {
+                "description": "Whether `source` is a revision this GCS's library holds, so the card can open it.",
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanItem"
+                },
+                "type": "array"
+              },
+              "progress": {
+                "$ref": "#/components/schemas/PlanProgress"
+              },
+              "source": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanRevision",
+                    "description": "The library revision it was uploaded from. `null` for a plan never saved."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "flown"
+                ],
+                "type": "string"
+              },
+              "upload_id": {
+                "description": "The upload record it was sent in (`GET /vehicles/{sysid}/mission/uploads`). `null` for\nan imported sortie.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "uploaded_at_ms": {
+                "description": "UTC milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "firmware",
+              "uploaded_at_ms",
+              "in_library",
+              "items",
+              "progress",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No plan was uploaded for the flight, or it never ran a mission.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "no_plan"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Nobody can say which plan it flew.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "FollowPreview": {
         "oneOf": [
           {
@@ -4527,6 +4921,51 @@
           }
         ]
       },
+      "GnssFix": {
+        "description": "The GNSS fix the drone reports.",
+        "enum": [
+          "no_gps",
+          "no_fix",
+          "2d",
+          "3d",
+          "dgps",
+          "rtk_float",
+          "rtk_fixed",
+          "static",
+          "ppp"
+        ],
+        "type": "string"
+      },
+      "GnssSample": {
+        "properties": {
+          "fix": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GnssFix",
+                "description": "`None` when the drone sent none, or a word this GCS does not know."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "satellites": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "t_ms"
+        ],
+        "type": "object"
+      },
       "GpsFix": {
         "properties": {
           "fix": {
@@ -4647,6 +5086,35 @@
         ],
         "type": "object"
       },
+      "GroundSource": {
+        "description": "Where a ground height came from.",
+        "properties": {
+          "attribution": {
+            "description": "Shown wherever the heights are shown.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resolution_m": {
+            "description": "North-south post spacing. `None` when the source has no one spacing, as a world package.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "attribution"
+        ],
+        "type": "object"
+      },
       "HealthReading": {
         "description": "Observed values.",
         "oneOf": [
@@ -4703,6 +5171,28 @@
           "egm2008"
         ],
         "type": "string"
+      },
+      "HeldFile": {
+        "description": "A file the archive holds for the sortie.",
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "role",
+          "bytes"
+        ],
+        "type": "object"
       },
       "Holding": {
         "description": "Whether the GCS took every file the vehicle offered at the held generation, or chose some.",
@@ -4900,6 +5390,137 @@
         ],
         "type": "object"
       },
+      "InefficiencyAnswer": {
+        "oneOf": [
+          {
+            "properties": {
+              "airborne_s": {
+                "format": "double",
+                "type": "number"
+              },
+              "flown_distance_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "planned_distance_m": {
+                "description": "`null` when there is no plan line to compare with; `route_check` says why.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "route_check": {
+                "$ref": "#/components/schemas/RouteCheck"
+              },
+              "sample_count": {
+                "description": "Located samples read. 0 means no track to look at, not a clean flight.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "segment_total": {
+                "description": "Every stretch found, kept or not.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "segments": {
+                "description": "The 40 longest at most, in time order.",
+                "items": {
+                  "$ref": "#/components/schemas/InefficientSegment"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "sample_count",
+              "airborne_s",
+              "flown_distance_m",
+              "route_check",
+              "segment_total",
+              "segments",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Not derived yet, or the archive check found its files missing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "InefficientSegment": {
+        "description": "One inefficient stretch, as fact. Why it happened is not known.",
+        "properties": {
+          "distance_m": {
+            "description": "Horizontal distance flown inside the stretch.",
+            "format": "double",
+            "type": "number"
+          },
+          "duration_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "ended_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SegmentKind"
+          },
+          "measure_m": {
+            "description": "`backtrack`: the retraced length. `off_route`: the farthest distance from the plan line.\n`altitude_churn`: the summed climbs and sinks. `null` for `hover`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "planned_hold": {
+            "description": "`hover` only: whether it stopped where the plan holds. `null` without a plan.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "segment_id": {
+            "description": "`<kind>-<n>`, numbered per kind in time order before any is left out.",
+            "type": "string"
+          },
+          "started_at_ms": {
+            "description": "UTC milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "segment_id",
+          "kind",
+          "started_at_ms",
+          "ended_at_ms",
+          "duration_s",
+          "distance_m"
+        ],
+        "type": "object"
+      },
       "IssueSeverity": {
         "description": "Whether an issue stops the plan. Each code has one severity.",
         "enum": [
@@ -4907,6 +5528,25 @@
           "warning"
         ],
         "type": "string"
+      },
+      "ItemReached": {
+        "description": "The vehicle reported reaching a mission item.",
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "description": "The wire seq. ArduPilot's seq 0 is home, so its plan step i is seq i + 1; PX4's is i.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_ms",
+          "seq"
+        ],
+        "type": "object"
       },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
@@ -8497,6 +9137,13 @@
         ],
         "type": "string"
       },
+      "PlanFirmware": {
+        "enum": [
+          "ardupilot",
+          "px4"
+        ],
+        "type": "string"
+      },
       "PlanIssue": {
         "description": "One issue. `slot` and `step_index` place it; an issue of a whole lane has a slot and no index,\none of the whole plan neither.",
         "properties": {
@@ -8589,6 +9236,97 @@
         ],
         "type": "string"
       },
+      "PlanItem": {
+        "description": "One `MISSION_ITEM_INT` as uploaded. A float that is not a number (\"leave as is\") is `null`.",
+        "properties": {
+          "autocontinue": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "frame": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mission_type": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "param1": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param2": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param3": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param4": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "seq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x": {
+            "description": "Latitude times 1e7 in a global frame.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "description": "Longitude times 1e7 in a global frame.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "z": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "frame",
+          "command",
+          "current",
+          "autocontinue",
+          "x",
+          "y",
+          "mission_type"
+        ],
+        "type": "object"
+      },
       "PlanLane": {
         "additionalProperties": false,
         "properties": {
@@ -8631,6 +9369,66 @@
         ],
         "type": "object"
       },
+      "PlanProgress": {
+        "description": "How far the flight got through the plan.",
+        "oneOf": [
+          {
+            "properties": {
+              "final_return_executed": {
+                "description": "The plan ended in RTL or land, the vehicle was on it and the sortie ended at disarm.\nThat last item reports no arrival of its own.",
+                "type": "boolean"
+              },
+              "item_count": {
+                "description": "Items of the plan, without ArduPilot's home.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reach_count": {
+                "description": "Arrivals, a DO_JUMP loop counted each time round, so it can exceed the plan.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reachable_item_count": {
+                "description": "Items the vehicle reports reaching: navigation items except delays. The denominator.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "counted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item_count",
+              "reachable_item_count",
+              "reach_count",
+              "final_return_executed",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sortie's files are not derived yet.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PlanRef": {
         "additionalProperties": false,
         "description": "A saved plan by library key and revision.",
@@ -8646,6 +9444,24 @@
         },
         "required": [
           "library_key",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "PlanRevision": {
+        "description": "A mission library revision, as `/lineage/mission_revision/{mission_key}.{revision}` names it.",
+        "properties": {
+          "mission_key": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mission_key",
           "revision"
         ],
         "type": "object"
@@ -8795,6 +9611,41 @@
           "position",
           "at",
           "source"
+        ],
+        "type": "object"
+      },
+      "PositionSample": {
+        "properties": {
+          "alt_rel_m": {
+            "description": "Above where the vehicle armed.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "lat": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "lon": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "description": "UTC milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "t_ms"
         ],
         "type": "object"
       },
@@ -9988,6 +10839,16 @@
         ],
         "type": "object"
       },
+      "RouteCheck": {
+        "description": "`checked`: compared with the plan. `no_plan`: flown without one. `plan_unusable`: the plan is\nnot one straight line, or names no place. `plan_unavailable`: nobody can say which plan it flew.",
+        "enum": [
+          "checked",
+          "no_plan",
+          "plan_unusable",
+          "plan_unavailable"
+        ],
+        "type": "string"
+      },
       "SafetyApplied": {
         "description": "What a push left on the vehicle, for the upload record, the verification and the response.",
         "properties": {
@@ -10419,6 +11280,15 @@
           "hits"
         ],
         "type": "object"
+      },
+      "SegmentKind": {
+        "enum": [
+          "hover",
+          "backtrack",
+          "off_route",
+          "altitude_churn"
+        ],
+        "type": "string"
       },
       "SeparationMinimum": {
         "additionalProperties": false,
@@ -10979,6 +11849,67 @@
         ],
         "type": "object"
       },
+      "SortieFacts": {
+        "description": "What the sortie's own files state, once the cache has derived them.",
+        "oneOf": [
+          {
+            "properties": {
+              "channel_state": {
+                "$ref": "#/components/schemas/ChannelState"
+              },
+              "events": {
+                "description": "The vehicle's events, in time order.",
+                "items": {
+                  "$ref": "#/components/schemas/VehicleEvent"
+                },
+                "type": "array"
+              },
+              "flew_mission": {
+                "description": "Whether it ran a mission. `null` when its files cannot tell.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reaches": {
+                "description": "Mission items reached, in time order.",
+                "items": {
+                  "$ref": "#/components/schemas/ItemReached"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel_state",
+              "events",
+              "reaches",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Not derived yet, or the archive check found its files missing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SortieFile": {
         "description": "A file of a sortie: its path under the sortie directory, the vehicle's role for it, its sha256\nin lowercase hex, and its size.",
         "properties": {
@@ -11004,6 +11935,90 @@
           "bytes"
         ],
         "type": "object"
+      },
+      "SortieGcsEvent": {
+        "description": "One event the GCS recorded about the vehicle during the sortie.",
+        "properties": {
+          "at_ms": {
+            "description": "UTC milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "The GCS event kind. An imported sortie may carry kinds of another GCS version.",
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "at_ms",
+          "kind",
+          "origin",
+          "params"
+        ],
+        "type": "object"
+      },
+      "SortieGcsEvents": {
+        "description": "The GCS's own events about the vehicle between arm and disarm.",
+        "oneOf": [
+          {
+            "description": "In time order. An imported sortie lists what its archive carried.",
+            "properties": {
+              "events": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieGcsEvent"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "listed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "events",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sortie has no sysid or no arm time to bound the window.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "no_window"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The imported archive did not carry them.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_included"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SortieImport": {
         "properties": {
@@ -11458,8 +12473,21 @@
         ]
       },
       "SortieView": {
-        "description": "One held sortie and the sorties compared with it.",
+        "description": "One held sortie in detail and the sorties compared with it.",
         "properties": {
+          "facts": {
+            "$ref": "#/components/schemas/SortieFacts"
+          },
+          "files": {
+            "description": "The files the archive holds, in path order.",
+            "items": {
+              "$ref": "#/components/schemas/HeldFile"
+            },
+            "type": "array"
+          },
+          "gcs_events": {
+            "$ref": "#/components/schemas/SortieGcsEvents"
+          },
           "sortie": {
             "$ref": "#/components/schemas/SortieSummary"
           },
@@ -11473,7 +12501,10 @@
         },
         "required": [
           "sortie",
-          "with"
+          "with",
+          "files",
+          "facts",
+          "gcs_events"
         ],
         "type": "object"
       },
@@ -11605,6 +12636,31 @@
         ],
         "type": "object"
       },
+      "StatusSample": {
+        "properties": {
+          "armed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "The vehicle's mode name, as the drone reports it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "t_ms"
+        ],
+        "type": "object"
+      },
       "StreamRatesBody": {
         "additionalProperties": false,
         "description": "Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates.",
@@ -11700,6 +12756,68 @@
           "builtin"
         ],
         "type": "string"
+      },
+      "SurfaceGrid": {
+        "description": "The terrain surface around the track for 3D.",
+        "oneOf": [
+          {
+            "properties": {
+              "bounds": {
+                "$ref": "#/components/schemas/TrackBox"
+              },
+              "cols": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "elevations": {
+                "description": "Row-major from the southern row. `null` is unknown ground, never 0, which would be a\npit at sea level.",
+                "items": {
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "type": "array"
+              },
+              "rows": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bounds",
+              "cols",
+              "rows",
+              "elevations",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The terrain refuses an area this large.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "too_large"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SurveyBasis": {
         "additionalProperties": false,
@@ -12303,6 +13421,192 @@
         ],
         "type": "object"
       },
+      "TerrainClearance": {
+        "description": "A sortie's terrain clearance. Only `ok` carries heights; every other state says why not.",
+        "oneOf": [
+          {
+            "properties": {
+              "arm_elevation_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "clearance_uncertainty_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "covered_ratio": {
+                "description": "Share of the flight's time whose clearance is known.",
+                "format": "double",
+                "type": "number"
+              },
+              "grid": {
+                "$ref": "#/components/schemas/SurfaceGrid"
+              },
+              "min_clearance_m": {
+                "description": "Over airborne samples only. Read it with `uncovered_spans` and the uncertainty.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "resolution_m": {
+                "description": "The coarsest spacing among `sources`, `null` when none states one.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "samples": {
+                "items": {
+                  "$ref": "#/components/schemas/ClearanceSample"
+                },
+                "type": "array"
+              },
+              "sources": {
+                "description": "Every source a height was read from, in id order.",
+                "items": {
+                  "$ref": "#/components/schemas/GroundSource"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "ok"
+                ],
+                "type": "string"
+              },
+              "uncovered_spans": {
+                "items": {
+                  "$ref": "#/components/schemas/Uncovered"
+                },
+                "type": "array"
+              },
+              "vertical_datum": {
+                "$ref": "#/components/schemas/VerticalDatum"
+              }
+            },
+            "required": [
+              "sources",
+              "vertical_datum",
+              "arm_elevation_m",
+              "samples",
+              "covered_ratio",
+              "uncovered_spans",
+              "clearance_uncertainty_m",
+              "grid",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No track sample has a position.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "track_no_position"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The ground where the vehicle armed is unknown; every altitude is relative to it.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "arm_elevation_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No source covers any located sample.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "terrain_no_coverage"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No located sample has a height, and some tile could not be fetched now.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "terrain_offline"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No located sample has a height, and some data on this PC could not be read.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "terrain_unreadable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The track spans more terrain than one request may read.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "area_too_large"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sortie's channel copy is not in the cache yet.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "TerrainSource": {
         "enum": [
           "world_package_dsm",
@@ -12479,6 +13783,33 @@
         ],
         "type": "object"
       },
+      "TrackBox": {
+        "properties": {
+          "east": {
+            "format": "double",
+            "type": "number"
+          },
+          "north": {
+            "format": "double",
+            "type": "number"
+          },
+          "south": {
+            "format": "double",
+            "type": "number"
+          },
+          "west": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "west",
+          "south",
+          "east",
+          "north"
+        ],
+        "type": "object"
+      },
       "TrackEnd": {
         "description": "The last located sample, unthinned.",
         "properties": {
@@ -12580,6 +13911,28 @@
           "not_held"
         ],
         "type": "string"
+      },
+      "Uncovered": {
+        "properties": {
+          "from_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "to_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_ms",
+          "to_ms",
+          "seconds"
+        ],
+        "type": "object"
       },
       "UnknownCauseName": {
         "enum": [
@@ -13152,6 +14505,49 @@
           "availability",
           "gimbal_pointing",
           "updated"
+        ],
+        "type": "object"
+      },
+      "VehicleEvent": {
+        "description": "One line of the vehicle's event file.",
+        "properties": {
+          "at_ms": {
+            "description": "UTC milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "error_code": {
+            "description": "A refused command's result.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "One line to show.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The drone's event name, such as `fc.mode_changed`.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "The STATUSTEXT severity of an `fc.message`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms",
+          "name",
+          "label",
+          "detail"
         ],
         "type": "object"
       },
@@ -13870,6 +15266,26 @@
           }
         ]
       },
+      "VelocitySample": {
+        "properties": {
+          "ground_speed_m_s": {
+            "description": "Horizontal, from the north and east components.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "t_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "t_ms"
+        ],
+        "type": "object"
+      },
       "VerbAvailability": {
         "description": "One verb's verdict. `reason` and `params` are the error code and params issuing it would get.",
         "properties": {
@@ -13977,6 +15393,12 @@
             "type": "object"
           }
         ]
+      },
+      "VerticalDatum": {
+        "enum": [
+          "egm2008"
+        ],
+        "type": "string"
       },
       "WaitReason": {
         "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",
@@ -17794,7 +19216,233 @@
             "session": []
           }
         ],
-        "summary": "One held sortie and the sorties it is compared with."
+        "summary": "One held sortie in detail, and the sorties it is compared with."
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/channels/{name}": {
+      "get": {
+        "operationId": "sortie_channel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The channels a sortie's copy keeps, by the drone's channel file.",
+              "enum": [
+                "position",
+                "attitude",
+                "velocity",
+                "status",
+                "battery",
+                "gnss"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 20000. Default 1500.",
+            "in": "query",
+            "name": "max_points",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query"
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/flown-plan": {
+      "get": {
+        "operationId": "flown_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlownPlanCard"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/inefficiency": {
+      "get": {
+        "operationId": "sortie_inefficiency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InefficiencyAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
@@ -17880,6 +19528,85 @@
           }
         ],
         "summary": "Releases the sortie's originals on the companion once the archive holds every file of the\ngeneration the vehicle lists, re-hashed and synced. Admins may."
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/terrain-clearance": {
+      "get": {
+        "operationId": "terrain_clearance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Points a side of the 3D surface, 2 to 192. Default 96.",
+            "in": "query",
+            "name": "cells",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerrainClearance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_query"
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/spatial/features": {
