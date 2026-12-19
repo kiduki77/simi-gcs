@@ -784,6 +784,37 @@
         ],
         "type": "string"
       },
+      "InboxPage": {
+        "properties": {
+          "next_before": {
+            "description": "Pass as `before` for the next older page. `null` on the last page.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "notices": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/NoticeView"
+            },
+            "type": "array"
+          },
+          "unread": {
+            "description": "Unread notices of the listed kinds in the window, on every page.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notices",
+          "unread",
+          "next_before"
+        ],
+        "type": "object"
+      },
       "InstallTokenReport": {
         "properties": {
           "exposed_to": {
@@ -1230,6 +1261,82 @@
         "description": "The document of a section whose owner has not added fields yet: `{}`.",
         "type": "object"
       },
+      "NoticeKind": {
+        "description": "What an inbox notice is about. Keys the notification preferences.",
+        "enum": [
+          "link_lost",
+          "geofence_breached",
+          "signup_requested",
+          "archive_problems_found",
+          "video_server_restarted",
+          "records_dropped"
+        ],
+        "type": "string"
+      },
+      "NoticeSeverity": {
+        "enum": [
+          "critical",
+          "warning",
+          "info"
+        ],
+        "type": "string"
+      },
+      "NoticeView": {
+        "description": "One notice, built from one recorded event.",
+        "properties": {
+          "at_wall": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The event's id in `gcs_events`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoticeKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "params": {
+            "description": "The event's params. `records_dropped` adds `dropped`, `events` or `messages`.",
+            "type": "object"
+          },
+          "read_at": {
+            "description": "Unix milliseconds. `null` while unread.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "severity": {
+            "$ref": "#/components/schemas/NoticeSeverity"
+          },
+          "sysid": {
+            "description": "`null` for a GCS notice.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at_wall",
+          "kind",
+          "severity",
+          "sysid",
+          "origin",
+          "params",
+          "read_at"
+        ],
+        "type": "object"
+      },
       "PairingCodeView": {
         "description": "A freshly opened pairing code. It is shown to the admin and never\nstored or logged. `Debug` does not print the code.",
         "properties": {
@@ -1330,6 +1437,14 @@
           "hold_vehicles"
         ],
         "type": "object"
+      },
+      "RecordOrigin": {
+        "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+        "enum": [
+          "real",
+          "sim"
+        ],
+        "type": "string"
       },
       "RestoreModelFiles": {
         "additionalProperties": false,
@@ -3256,6 +3371,125 @@
           }
         },
         "summary": "Readiness. 503 `gcs_not_ready` carries the same fields in `params`."
+      }
+    },
+    "/api/platform/v1/inbox": {
+      "get": {
+        "operationId": "get_inbox",
+        "parameters": [
+          {
+            "description": "Only notices older than this id.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 to 200. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The caller's notices of the last 7 days, newest first."
+      }
+    },
+    "/api/platform/v1/inbox/{id}/read": {
+      "post": {
+        "operationId": "read_notice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`notice_not_found`: no notice by that id for the caller"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Marks one of the caller's notices read. Marking it again keeps the first time."
       }
     },
     "/api/platform/v1/install-token": {

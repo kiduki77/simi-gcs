@@ -4,6 +4,7 @@ pub mod audit;
 pub mod backup;
 pub mod first_run;
 pub mod health;
+pub mod inbox;
 pub mod install_token;
 pub mod listener;
 pub mod model_files;

@@ -1,13 +1,15 @@
-//! The caller's own language, theme, basemap layer, and map start location
-//! under `/api/auth/v1/me/preferences`. They belong to the account, so every
-//! PC the operator logs in from shows the same values.
+//! The caller's own language, theme, basemap layer, map start location, and
+//! notification switches under `/api/auth/v1/me/preferences`. They belong to
+//! the account, so every PC the operator logs in from shows the same values.
 //!
 //! A PATCH body is parsed in two stages. Stage 1 ([`PatchBody`]) accepts only
 //! a JSON object with known keys and tells an absent key from `null`; any
 //! other body is a 422 `validation_error`. Stage 2 ([`PatchBody::parse`])
 //! parses each present field into its type and collects every failure. The
 //! stored row goes through stage 2 as well, so a field that no longer parses
-//! falls back to its default alone.
+//! falls back to its default alone. `notifications` is merged per leaf: a
+//! PATCH changes only the switches it names, and a stored switch that does
+//! not parse falls back alone.
 
 use axum::extract::State;
 use axum::{Extension, Json};
@@ -49,6 +51,147 @@ pub enum PreferredBasemap {
     Satellite,
 }
 
+/// What an inbox notice is about. Keys the notification preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    LinkLost,
+    GeofenceBreached,
+    SignupRequested,
+    ArchiveProblemsFound,
+    VideoServerRestarted,
+    RecordsDropped,
+}
+
+impl NoticeKind {
+    pub const ALL: [NoticeKind; 6] = [
+        NoticeKind::LinkLost,
+        NoticeKind::GeofenceBreached,
+        NoticeKind::SignupRequested,
+        NoticeKind::ArchiveProblemsFound,
+        NoticeKind::VideoServerRestarted,
+        NoticeKind::RecordsDropped,
+    ];
+}
+
+/// One notice kind's switches. Turning `toast` off also silences its sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NoticePreference {
+    /// Listed in the inbox.
+    pub inbox: bool,
+    /// Shown as a toast when it arrives.
+    pub toast: bool,
+}
+
+impl Default for NoticePreference {
+    fn default() -> Self {
+        Self {
+            inbox: true,
+            toast: true,
+        }
+    }
+}
+
+/// One switch pair per notice kind. Every kind is always present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+pub struct NoticeKindPreferences {
+    pub link_lost: NoticePreference,
+    pub geofence_breached: NoticePreference,
+    pub signup_requested: NoticePreference,
+    pub archive_problems_found: NoticePreference,
+    pub video_server_restarted: NoticePreference,
+    pub records_dropped: NoticePreference,
+}
+
+impl NoticeKindPreferences {
+    pub fn of(&self, kind: NoticeKind) -> NoticePreference {
+        let mut kinds = *self;
+        *kinds.of_mut(kind)
+    }
+
+    fn of_mut(&mut self, kind: NoticeKind) -> &mut NoticePreference {
+        match kind {
+            NoticeKind::LinkLost => &mut self.link_lost,
+            NoticeKind::GeofenceBreached => &mut self.geofence_breached,
+            NoticeKind::SignupRequested => &mut self.signup_requested,
+            NoticeKind::ArchiveProblemsFound => &mut self.archive_problems_found,
+            NoticeKind::VideoServerRestarted => &mut self.video_server_restarted,
+            NoticeKind::RecordsDropped => &mut self.records_dropped,
+        }
+    }
+}
+
+/// Whether a toast sounds, by severity. Info notices never sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NotificationSound {
+    pub critical: bool,
+    pub warning: bool,
+}
+
+impl Default for NotificationSound {
+    fn default() -> Self {
+        Self {
+            critical: true,
+            warning: false,
+        }
+    }
+}
+
+/// The caller's notification switches. Every key is always present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+pub struct NotificationPreferences {
+    pub kinds: NoticeKindPreferences,
+    pub sound: NotificationSound,
+}
+
+/// A PATCH of one notice kind's switches. Only the named ones change.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticePreferencePatch {
+    #[schema(nullable = false)]
+    pub inbox: Option<bool>,
+    #[schema(nullable = false)]
+    pub toast: Option<bool>,
+}
+
+/// A PATCH of the notice kinds' switches. Only the named kinds change.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeKindPreferencesPatch {
+    #[schema(nullable = false)]
+    pub link_lost: Option<NoticePreferencePatch>,
+    #[schema(nullable = false)]
+    pub geofence_breached: Option<NoticePreferencePatch>,
+    #[schema(nullable = false)]
+    pub signup_requested: Option<NoticePreferencePatch>,
+    #[schema(nullable = false)]
+    pub archive_problems_found: Option<NoticePreferencePatch>,
+    #[schema(nullable = false)]
+    pub video_server_restarted: Option<NoticePreferencePatch>,
+    #[schema(nullable = false)]
+    pub records_dropped: Option<NoticePreferencePatch>,
+}
+
+/// A PATCH of the sound switches. Only the named ones change.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationSoundPatch {
+    #[schema(nullable = false)]
+    pub critical: Option<bool>,
+    #[schema(nullable = false)]
+    pub warning: Option<bool>,
+}
+
+/// A PATCH of the notification switches. Only the named leaves change.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationPreferencesPatch {
+    #[schema(nullable = false)]
+    pub kinds: Option<NoticeKindPreferencesPatch>,
+    #[schema(nullable = false)]
+    pub sound: Option<NotificationSoundPatch>,
+}
+
 /// WGS84 degrees, bounds inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +215,7 @@ pub struct UserPreferences {
     /// `null` until the operator saves one.
     #[schema(required = true)]
     pub start_location: Option<StartLocation>,
+    pub notifications: NotificationPreferences,
     /// Whether a map image this user attaches may go to an external AI provider (MIS-16). Off
     /// until the user turns it on; the assistant can never turn it on.
     pub external_image_consent: bool,
@@ -84,6 +228,7 @@ impl Default for UserPreferences {
             theme: UiTheme::Dark,
             basemap: PreferredBasemap::Base,
             start_location: None,
+            notifications: NotificationPreferences::default(),
             external_image_consent: false,
         }
     }
@@ -104,6 +249,8 @@ pub struct UserPreferencesPatch {
     /// `null` clears the saved location.
     pub start_location: Option<StartLocation>,
     #[schema(nullable = false)]
+    pub notifications: Option<NotificationPreferencesPatch>,
+    #[schema(nullable = false)]
     pub external_image_consent: Option<bool>,
 }
 
@@ -114,15 +261,17 @@ pub enum PreferenceField {
     Theme,
     Basemap,
     StartLocation,
+    Notifications,
     ExternalImageConsent,
 }
 
 impl PreferenceField {
-    const ALL: [PreferenceField; 5] = [
+    const ALL: [PreferenceField; 6] = [
         PreferenceField::Language,
         PreferenceField::Theme,
         PreferenceField::Basemap,
         PreferenceField::StartLocation,
+        PreferenceField::Notifications,
         PreferenceField::ExternalImageConsent,
     ];
 }
@@ -157,6 +306,7 @@ struct PatchBody {
     theme: Option<Value>,
     basemap: Option<Value>,
     start_location: Option<Value>,
+    notifications: Option<Value>,
     external_image_consent: Option<Value>,
 }
 
@@ -180,7 +330,28 @@ struct PreferencesPatch {
     theme: Option<UiTheme>,
     basemap: Option<PreferredBasemap>,
     start_location: Option<Option<StartLocation>>,
+    notifications: Vec<NotificationLeaf>,
     external_image_consent: Option<bool>,
+}
+
+/// One notification switch a patch sets.
+#[derive(Debug, Clone, Copy)]
+enum NotificationLeaf {
+    Inbox(NoticeKind, bool),
+    Toast(NoticeKind, bool),
+    CriticalSound(bool),
+    WarningSound(bool),
+}
+
+impl NotificationLeaf {
+    fn apply(self, notifications: &mut NotificationPreferences) {
+        match self {
+            NotificationLeaf::Inbox(kind, on) => notifications.kinds.of_mut(kind).inbox = on,
+            NotificationLeaf::Toast(kind, on) => notifications.kinds.of_mut(kind).toast = on,
+            NotificationLeaf::CriticalSound(on) => notifications.sound.critical = on,
+            NotificationLeaf::WarningSound(on) => notifications.sound.warning = on,
+        }
+    }
 }
 
 impl PatchBody {
@@ -190,6 +361,7 @@ impl PatchBody {
             theme: object.remove("theme"),
             basemap: object.remove("basemap"),
             start_location: object.remove("start_location"),
+            notifications: object.remove("notifications"),
             external_image_consent: object.remove("external_image_consent"),
         }
     }
@@ -200,6 +372,7 @@ impl PatchBody {
             self.theme.is_some(),
             self.basemap.is_some(),
             self.start_location.is_some(),
+            self.notifications.is_some(),
             self.external_image_consent.is_some(),
         ];
         PreferenceField::ALL
@@ -210,7 +383,9 @@ impl PatchBody {
     }
 
     /// Every present field parsed, with one error per field that failed.
-    /// A failed field stays `None`.
+    /// A failed field stays `None`. `notifications` keeps the leaves that
+    /// parsed even when another leaf failed, so a stored row falls back per
+    /// leaf; a PATCH with any error saves nothing.
     fn parse(self) -> (PreferencesPatch, Vec<PreferenceFieldError>) {
         let mut errors = Vec::new();
         let patch = PreferencesPatch {
@@ -218,6 +393,7 @@ impl PatchBody {
             theme: parse_field(PreferenceField::Theme, self.theme, &mut errors),
             basemap: parse_field(PreferenceField::Basemap, self.basemap, &mut errors),
             start_location: parse_start_location(self.start_location, &mut errors),
+            notifications: parse_notifications(self.notifications, &mut errors),
             external_image_consent: parse_field(
                 PreferenceField::ExternalImageConsent,
                 self.external_image_consent,
@@ -263,6 +439,77 @@ fn parse_start_location(
     None
 }
 
+/// Every leaf that parsed. Any unknown key, non-object, or non-bool leaf is
+/// one `notifications` `invalid_value` error.
+fn parse_notifications(
+    value: Option<Value>,
+    errors: &mut Vec<PreferenceFieldError>,
+) -> Vec<NotificationLeaf> {
+    let mut leaves = Vec::new();
+    if let Some(value) = value
+        && !notification_leaves(value, &mut leaves)
+    {
+        errors.push(PreferenceFieldError {
+            field: PreferenceField::Notifications,
+            code: PreferenceErrorCode::InvalidValue,
+        });
+    }
+    leaves
+}
+
+/// Pushes every leaf of `value` that parses. False when anything did not.
+fn notification_leaves(value: Value, leaves: &mut Vec<NotificationLeaf>) -> bool {
+    let Value::Object(object) = value else {
+        return false;
+    };
+    let mut valid = true;
+    for (key, value) in object {
+        valid &= match key.as_str() {
+            "kinds" => kind_leaves(value, leaves),
+            "sound" => sound_leaves(value, leaves),
+            _ => false,
+        };
+    }
+    valid
+}
+
+fn kind_leaves(value: Value, leaves: &mut Vec<NotificationLeaf>) -> bool {
+    let Value::Object(kinds) = value else {
+        return false;
+    };
+    let mut valid = true;
+    for (key, switches) in kinds {
+        let kind = serde_json::from_value::<NoticeKind>(Value::String(key));
+        let (Ok(kind), Value::Object(switches)) = (kind, switches) else {
+            valid = false;
+            continue;
+        };
+        for (leaf, value) in switches {
+            match (leaf.as_str(), value) {
+                ("inbox", Value::Bool(on)) => leaves.push(NotificationLeaf::Inbox(kind, on)),
+                ("toast", Value::Bool(on)) => leaves.push(NotificationLeaf::Toast(kind, on)),
+                _ => valid = false,
+            }
+        }
+    }
+    valid
+}
+
+fn sound_leaves(value: Value, leaves: &mut Vec<NotificationLeaf>) -> bool {
+    let Value::Object(sound) = value else {
+        return false;
+    };
+    let mut valid = true;
+    for (leaf, value) in sound {
+        match (leaf.as_str(), value) {
+            ("critical", Value::Bool(on)) => leaves.push(NotificationLeaf::CriticalSound(on)),
+            ("warning", Value::Bool(on)) => leaves.push(NotificationLeaf::WarningSound(on)),
+            _ => valid = false,
+        }
+    }
+    valid
+}
+
 impl PreferencesPatch {
     fn apply(self, mut prefs: UserPreferences) -> UserPreferences {
         if let Some(language) = self.language {
@@ -276,6 +523,9 @@ impl PreferencesPatch {
         }
         if let Some(start_location) = self.start_location {
             prefs.start_location = start_location;
+        }
+        for leaf in self.notifications {
+            leaf.apply(&mut prefs.notifications);
         }
         if let Some(consent) = self.external_image_consent {
             prefs.external_image_consent = consent;
@@ -341,6 +591,22 @@ fn user_id_of(actor: &Actor) -> Result<i64, AuthError> {
     match actor {
         Actor::User { id, .. } => Ok(*id),
         Actor::Service { .. } => Err(AuthError::SessionExpired),
+    }
+}
+
+impl Accounts {
+    /// `user_id`'s notification switches, or the defaults when they never
+    /// saved any. An error when the store cannot be read.
+    pub async fn notification_preferences(
+        &self,
+        user_id: i64,
+    ) -> Result<NotificationPreferences, AuthError> {
+        let prefs = self
+            .inner
+            .store
+            .read(move |conn| load(conn, user_id))
+            .await?;
+        Ok(prefs.notifications)
     }
 }
 

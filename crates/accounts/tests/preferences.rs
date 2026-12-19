@@ -137,12 +137,28 @@ async fn saved(server: &TestServer, cookie: &str, body: Value) -> Value {
     reply.json()
 }
 
+fn default_notifications() -> Value {
+    let on = json!({ "inbox": true, "toast": true });
+    json!({
+        "kinds": {
+            "link_lost": on,
+            "geofence_breached": on,
+            "signup_requested": on,
+            "archive_problems_found": on,
+            "video_server_restarted": on,
+            "records_dropped": on,
+        },
+        "sound": { "critical": true, "warning": false },
+    })
+}
+
 fn defaults() -> Value {
     json!({
         "language": "ko",
         "theme": "dark",
         "basemap": "base",
         "start_location": null,
+        "notifications": default_notifications(),
         "external_image_consent": false,
     })
 }
@@ -234,6 +250,7 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "notifications": default_notifications(),
         "external_image_consent": true,
     });
     assert_eq!(saved(&server, &pilot, full.clone()).await, full);
@@ -243,6 +260,7 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "notifications": default_notifications(),
         "external_image_consent": true,
     });
     assert_eq!(
@@ -694,6 +712,7 @@ async fn stored_fields_fall_back_one_by_one() {
             "theme": "light",
             "basemap": "base",
             "start_location": null,
+            "notifications": default_notifications(),
             "external_image_consent": false,
         }),
         "the unreadable language falls back alone; the theme is kept"
@@ -907,7 +926,16 @@ fn preferences_openapi_is_typed() {
     assert_eq!(patch["additionalProperties"], Value::Bool(false));
     assert!(required(patch).is_empty(), "every patch key is optional");
     let properties = patch["properties"].as_object().expect("patch properties");
-    assert_eq!(properties.len(), fields.len() + 1, "{properties:?}");
+    assert_eq!(properties.len(), fields.len() + 2, "{properties:?}");
+    let notifications = &properties["notifications"];
+    assert!(
+        refers_to(notifications, "NotificationPreferencesPatch"),
+        "notifications refers to its patch: {notifications}"
+    );
+    assert!(
+        !nullable(notifications),
+        "notifications is never null: {notifications}"
+    );
     let consent = &properties["external_image_consent"];
     assert_eq!(consent["type"], "boolean", "{consent}");
     assert!(!nullable(consent), "consent is never null: {consent}");

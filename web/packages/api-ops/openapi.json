@@ -3066,7 +3066,8 @@
           "video_server_restarted",
           "archive_problems_found",
           "storage_low",
-          "storage_recovered"
+          "storage_recovered",
+          "signup_requested"
         ],
         "type": "string"
       },
@@ -14740,7 +14741,8 @@
                 "video_server_restarted",
                 "archive_problems_found",
                 "storage_low",
-                "storage_recovered"
+                "storage_recovered",
+                "signup_requested"
               ],
               "type": "string"
             }
@@ -14813,7 +14815,7 @@
             "session": []
           }
         ],
-        "summary": "Recorded GCS events, newest first."
+        "summary": "Recorded GCS events, newest first. `signup_requested` rows are listed to admins only."
       }
     },
     "/api/ops/v1/fences": {

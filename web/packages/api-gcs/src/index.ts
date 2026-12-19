@@ -627,6 +627,10 @@ export interface components {
             data: components["schemas"]["RecordsMessage"];
             /** @enum {string} */
             type: "records";
+        } | {
+            data: components["schemas"]["PlatformMessage"];
+            /** @enum {string} */
+            type: "platform";
         };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
@@ -795,6 +799,49 @@ export interface components {
             code: string;
             /** @enum {string} */
             kind: "failed";
+        };
+        /** @description A new notice on the app stream, decided for the connection's user. */
+        NoticeFrame: {
+            notice: components["schemas"]["NoticeView"];
+            /** @description Play the sound. Never without a toast, never for `info`. */
+            sound: boolean;
+            /** @description Show it as a toast. */
+            toast: boolean;
+        };
+        /**
+         * @description What an inbox notice is about. Keys the notification preferences.
+         * @enum {string}
+         */
+        NoticeKind: "link_lost" | "geofence_breached" | "signup_requested" | "archive_problems_found" | "video_server_restarted" | "records_dropped";
+        /** @enum {string} */
+        NoticeSeverity: "critical" | "warning" | "info";
+        /** @description One notice, built from one recorded event. */
+        NoticeView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_wall: number;
+            /**
+             * Format: int64
+             * @description The event's id in `gcs_events`.
+             */
+            id: number;
+            kind: components["schemas"]["NoticeKind"];
+            origin: components["schemas"]["RecordOrigin"];
+            /** @description The event's params. `records_dropped` adds `dropped`, `events` or `messages`. */
+            params: Record<string, unknown>;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while unread.
+             */
+            read_at: number | null;
+            severity: components["schemas"]["NoticeSeverity"];
+            /**
+             * Format: int32
+             * @description `null` for a GCS notice.
+             */
+            sysid: number | null;
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
         Observed_Altitude: {
@@ -1205,6 +1252,13 @@ export interface components {
             /** Format: double */
             lon_deg: number;
         };
+        /** @description Messages for one user: each goes only to that user's connections. */
+        PlatformMessage: {
+            /** @description A new inbox notice, with whether this user toasts and sounds it. */
+            data: components["schemas"]["NoticeFrame"];
+            /** @enum {string} */
+            type: "notice";
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -1255,6 +1309,11 @@ export interface components {
         };
         /** @enum {string} */
         RebootAdvice: "none" | "advised" | "required";
+        /**
+         * @description Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.
+         * @enum {string}
+         */
+        RecordOrigin: "real" | "sim";
         /** @description Flight record jobs, sent when they move. */
         RecordsMessage: {
             /** @description A retrieval job whose state changed, whole. `verified` means the sortie is indexed now. */

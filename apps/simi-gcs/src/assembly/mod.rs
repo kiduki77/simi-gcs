@@ -115,6 +115,8 @@ pub struct Domains<'a> {
     pub sortie_archives: &'a ops_records::archive_io::SortieArchives,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
+    /// Every user's notices and the stream's notice book.
+    pub inbox: &'a platform::inbox::Inbox,
     /// Derived sortie data: the map tracks the sortie queries read.
     pub derived_cache: &'a ops_records::cache::SortieCache,
 }
@@ -161,6 +163,7 @@ pub fn assemble(
         sortie_archives,
         video,
         basemap,
+        inbox,
         derived_cache,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -264,6 +267,8 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    notices: inbox.notices(),
+                    accounts: accounts.clone(),
                 },
             ),
         )
@@ -398,6 +403,7 @@ pub fn assemble(
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
+        .nest(PLATFORM_API, inbox.routes())
         .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
     let routes: Vec<_> = api.routes().collect();
