@@ -1051,6 +1051,65 @@ mod tests {
         assert_eq!(state.request["target_gsd_m_per_px"], json!(0.02));
     }
 
+    /// The planner rounds the survey points' altitude as one difference, 87.346 - 12.344 to 75.0,
+    /// while the plan rounds the altitude and the offset apart, 87.35 - 12.34 = 75.01. The lane
+    /// still flies out and back on its transit layer.
+    #[test]
+    fn legs_stay_on_the_transit_layer_when_roundings_differ() {
+        let point = |lat: f64, alt: f64| json!({ "lat_deg": lat, "lon_deg": 127.0, "alt_m": alt });
+        let plan: DonePlan = serde_json::from_value(json!({
+            "sweep_deg": 0.0,
+            "alt_m": 87.35,
+            "line_spacing_m": 20.0,
+            "trigger_distance_m": 14.5,
+            "gsd_m_per_px": 0.03,
+            "line_count": 2,
+            "makespan_s": 600.0,
+            "cruise_speed_ms": 8.0,
+            "terrain": { "kind": "checked" },
+            "checks": { "coverage": { "seen_once_pct": 100.0, "multi_view_pct": 90.0, "photos": 40 } },
+            "vehicles": [{
+                "index": 0,
+                "name": "v1",
+                "cells": 2,
+                "layer_m": 40.0,
+                "flight_s": 600.0,
+                "survey_length_m": 500.0,
+                "survey_route": [],
+                "flight_path": [
+                    point(36.0, 40.0),
+                    point(36.001, 40.0),
+                    point(36.002, 75.0),
+                    point(36.003, 75.0),
+                    point(36.004, 40.0),
+                    point(36.0, 40.0),
+                ],
+                "home_offset_m": 12.34,
+                "basis": null,
+            }],
+        }))
+        .unwrap();
+        let mission = mission_plan(&plan, &Value::Null, "측량");
+        let steps: Vec<(&str, Option<f64>)> = mission["lanes"][0]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| (step["id"].as_str().unwrap(), step["item"]["alt"]["m"].as_f64()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("v1-takeoff", Some(40.0)),
+                ("v1-speed", None),
+                ("v1-out-1", Some(40.0)),
+                ("v1-survey", None),
+                ("v1-back-1", Some(40.0)),
+                ("v1-back-2", Some(40.0)),
+                ("v1-rtl", None),
+            ]
+        );
+    }
+
     #[test]
     fn mission_names_are_short_plain_text() {
         assert!(MissionName::try_from("자동 측량 시험".to_owned()).is_ok());
