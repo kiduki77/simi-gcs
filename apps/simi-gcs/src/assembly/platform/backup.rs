@@ -195,6 +195,16 @@ impl Trigger {
     }
 }
 
+/// What a tick learned the schedule waits on.
+enum Waits {
+    /// Not on a vehicle: the schedule is off, not due, spaced after a run, or found no room.
+    OnNothing,
+    OnVehicles(Vec<Blocker>),
+    /// Not learned, or a run goes. A started scheduled run cleared `deferred` before its task
+    /// could defer, and a run that goes owns `deferred` until it ends.
+    Unchanged,
+}
+
 /// A run whose `running` row is committed.
 struct Plan {
     id: i64,
@@ -541,37 +551,43 @@ impl Inner {
             .await
     }
 
-    /// One monitor tick.
+    /// One monitor tick. `deferred` says why the schedule waits, so a tick that learns the
+    /// schedule does not wait on a vehicle clears it.
     async fn tick(self: &Arc<Self>) {
         if self.stopping() {
             return;
         }
-        let Ok(schedule) = self.schedule().await else {
-            return;
-        };
-        if !schedule.enabled {
-            *lock(&self.deferred) = None;
-            return;
+        match self.scheduled().await {
+            Waits::OnNothing => *lock(&self.deferred) = None,
+            Waits::OnVehicles(blockers) => self.defer(&blockers),
+            Waits::Unchanged => {}
         }
-        if lock(&self.not_before).is_some_and(|at| Instant::now() < at) {
-            return;
+    }
+
+    /// Starts the scheduled run when it is due, and says what the schedule waits on.
+    async fn scheduled(self: &Arc<Self>) -> Waits {
+        let Ok(schedule) = self.schedule().await else {
+            return Waits::Unchanged;
+        };
+        if !schedule.enabled || lock(&self.not_before).is_some_and(|at| Instant::now() < at) {
+            return Waits::OnNothing;
         }
         let failed = match self.last_failed_started().await {
             Ok(failed) => failed,
             Err(error) => {
                 tracing::warn!(%error, "backup schedule unreadable");
-                return;
+                return Waits::Unchanged;
             }
         };
         if !due(self.now_ms(), self.facts().last_success_at_ms, failed) {
-            return;
+            return Waits::OnNothing;
         }
         match self
             .start(Trigger::Schedule, schedule.include_sortie_archives)
             .await
         {
-            Ok(_) | Err(BackupError::InProgress { .. }) => {}
-            Err(BackupError::Blocked(blockers)) => self.defer(&blockers),
+            Ok(_) | Err(BackupError::InProgress { .. }) => Waits::Unchanged,
+            Err(BackupError::Blocked(blockers)) => Waits::OnVehicles(blockers),
             Err(BackupError::InsufficientDiskSpace {
                 needed_bytes,
                 free_bytes,
@@ -581,8 +597,12 @@ impl Inner {
                 if let Err(error) = self.record_no_room(schedule.include_sortie_archives).await {
                     tracing::error!(%error, "backup failure not recorded");
                 }
+                Waits::OnNothing
             }
-            Err(BackupError::StoreUnavailable) => tracing::warn!("scheduled backup not started"),
+            Err(BackupError::StoreUnavailable) => {
+                tracing::warn!("scheduled backup not started");
+                Waits::Unchanged
+            }
         }
     }
 
@@ -732,7 +752,10 @@ impl Inner {
             Ok(written) => {
                 *lock(&self.not_before) = Some(plan.started + DONE_SPACING);
                 match self.record_done(plan.id, &written).await {
-                    Ok(()) => self.rotate().await,
+                    Ok(()) => {
+                        *lock(&self.deferred) = None;
+                        self.rotate().await;
+                    }
                     Err(error) => tracing::error!(%error, run = plan.id, "backup not recorded"),
                 }
             }
