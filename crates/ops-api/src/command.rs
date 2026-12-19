@@ -2,7 +2,9 @@
 //! why not. `ops-vehicle` computes it with the same function that validates a command at issue
 //! time (spec OPS-07, appendix A), so the screen reads a verdict instead of judging again.
 
+use crate::altitude::AglLimit;
 use crate::fence::FenceBlock;
+use crate::safety::UnverifiedCause;
 use crate::vehicle::Sysid;
 
 macro_rules! verbs {
@@ -128,6 +130,14 @@ pub enum RejectReason {
     /// A-13. The vehicle reported that it cannot point its gimbal at a location now.
     PointingUnavailable,
     InvalidParam(ParamFault),
+    /// C-8. A mission entry whose safety values do not match the last verified push.
+    SafetyUnverified(UnverifiedCause),
+    /// C-9. Takeoff, goto or change_altitude above the altitude limit, with no approval number.
+    AltitudeAboveLimit {
+        limit_m: AglLimit,
+    },
+    /// C-9. The altitude limit could not be read, and the request carries no approval number.
+    AltitudeLimitUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

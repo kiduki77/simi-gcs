@@ -137,8 +137,30 @@ async fn saved(server: &TestServer, cookie: &str, body: Value) -> Value {
     reply.json()
 }
 
+fn default_notifications() -> Value {
+    let on = json!({ "inbox": true, "toast": true });
+    json!({
+        "kinds": {
+            "link_lost": on,
+            "geofence_breached": on,
+            "signup_requested": on,
+            "archive_problems_found": on,
+            "video_server_restarted": on,
+            "records_dropped": on,
+        },
+        "sound": { "critical": true, "warning": false },
+    })
+}
+
 fn defaults() -> Value {
-    json!({ "language": "ko", "theme": "dark", "basemap": "base", "start_location": null })
+    json!({
+        "language": "ko",
+        "theme": "dark",
+        "basemap": "base",
+        "start_location": null,
+        "notifications": default_notifications(),
+        "external_image_consent": false,
+    })
 }
 
 fn assert_refused(reply: &Reply, status: StatusCode, code: &str, context: &str) {
@@ -228,6 +250,8 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "notifications": default_notifications(),
+        "external_image_consent": true,
     });
     assert_eq!(saved(&server, &pilot, full.clone()).await, full);
 
@@ -236,6 +260,8 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "notifications": default_notifications(),
+        "external_image_consent": true,
     });
     assert_eq!(
         saved(&server, &pilot, json!({ "language": "ko" })).await,
@@ -681,7 +707,14 @@ async fn stored_fields_fall_back_one_by_one() {
     insert(r#"{"language":"ja","theme":"light"}"#).unwrap();
     assert_eq!(
         prefs(&server, &pilot).await,
-        json!({ "language": "ko", "theme": "light", "basemap": "base", "start_location": null }),
+        json!({
+            "language": "ko",
+            "theme": "light",
+            "basemap": "base",
+            "start_location": null,
+            "notifications": default_notifications(),
+            "external_image_consent": false,
+        }),
         "the unreadable language falls back alone; the theme is kept"
     );
 }
@@ -745,6 +778,47 @@ async fn preference_writes_are_audited() {
             assert!(!params.contains(value), "{params} holds the value {value}");
         }
     }
+}
+
+/// G7-07 C6. Consent to send a map image to an external provider is off until the caller turns
+/// it on, and turning it on is an audited preference write that names the field.
+#[tokio::test]
+async fn external_image_consent_defaults_off() {
+    let World {
+        server,
+        pilot,
+        pilot_id,
+        ..
+    } = world().await;
+    assert_eq!(stored_row(&server, pilot_id), None);
+    assert_eq!(
+        prefs(&server, &pilot).await["external_image_consent"],
+        false
+    );
+
+    let saved = saved(&server, &pilot, json!({ "external_image_consent": true })).await;
+    assert_eq!(saved["external_image_consent"], true, "{saved}");
+    assert_eq!(prefs(&server, &pilot).await["external_image_consent"], true);
+    server.settle_writes().await;
+
+    let params: Vec<String> = server
+        .cli()
+        .prepare(
+            "SELECT params_json FROM audit_events
+             WHERE kind = 'accounts.preferences' AND result = 'accepted' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(params.len(), 1, "{params:?}");
+    let params: Value = serde_json::from_str(&params[0]).unwrap();
+    assert_eq!(
+        params["outcome"]["changed"],
+        json!(["external_image_consent"]),
+        "{params}"
+    );
 }
 
 #[test]
@@ -852,7 +926,10 @@ fn preferences_openapi_is_typed() {
     assert_eq!(patch["additionalProperties"], Value::Bool(false));
     assert!(required(patch).is_empty(), "every patch key is optional");
     let properties = patch["properties"].as_object().expect("patch properties");
-    assert_eq!(properties.len(), fields.len(), "{properties:?}");
+    assert_eq!(properties.len(), fields.len() + 1, "{properties:?}");
+    let consent = &properties["external_image_consent"];
+    assert_eq!(consent["type"], "boolean", "{consent}");
+    assert!(!nullable(consent), "consent is never null: {consent}");
     for (field, type_name) in fields {
         let property = &properties[field];
         assert!(
@@ -873,6 +950,11 @@ fn preferences_openapi_is_typed() {
 
     let whole = schema(&doc, "UserPreferences");
     let whole_required = required(whole);
+    assert!(whole_required.contains(&"external_image_consent"));
+    assert_eq!(
+        whole["properties"]["external_image_consent"]["type"],
+        "boolean"
+    );
     for (field, type_name) in fields {
         assert!(whole_required.contains(&field), "{field} is always present");
         assert!(

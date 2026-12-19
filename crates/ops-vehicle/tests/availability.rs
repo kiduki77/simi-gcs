@@ -6,11 +6,12 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    Armed, Availability, FieldGroup, LinkId, ParamFault, Position, Profile, RejectReason, Verb,
+    AglLimit, Armed, Availability, FieldGroup, LinkId, ParamFault, Permit, Position, Profile,
+    RejectReason, Verb,
 };
 use ops_vehicle::{
-    AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
-    TestSecs, ThrottlePct, TurnDeg, YawTarget, availability, validate,
+    AltM, Ceiling, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName,
+    MotorNo, Mps, TestSecs, ThrottlePct, TurnDeg, YawTarget, availability, validate,
 };
 use proptest::prelude::*;
 use simi_mavlink::Mode;
@@ -155,7 +156,7 @@ fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
         Just(Command::Arm),
         Just(Command::Disarm),
-        alt_m().prop_map(|alt_m| Command::Takeoff { alt_m }),
+        (alt_m(), permit()).prop_map(|(alt_m, permit)| Command::Takeoff { alt_m, permit }),
         Just(Command::Land),
         Just(Command::Rtl),
         mode_name().prop_map(|name| Command::SetMode {
@@ -170,9 +171,14 @@ fn command() -> impl Strategy<Value = Command> {
             first_item: ItemNo(item)
         }),
         any::<u16>().prop_map(|item| Command::SetCurrent { item: ItemNo(item) }),
-        (lat(), lon(), alt_m()).prop_map(|(lat, lon, alt_m)| Command::Goto { lat, lon, alt_m }),
+        (lat(), lon(), alt_m(), permit()).prop_map(|(lat, lon, alt_m, permit)| Command::Goto {
+            lat,
+            lon,
+            alt_m,
+            permit
+        }),
         (lat(), lon()).prop_map(|(lat, lon)| Command::LandHere { lat, lon }),
-        alt_m().prop_map(|alt_m| Command::ChangeAltitude { alt_m }),
+        (alt_m(), permit()).prop_map(|(alt_m, permit)| Command::ChangeAltitude { alt_m, permit }),
         prop_oneof![
             (0.0..=360.0f64).prop_map(|deg| YawTarget::Absolute(HeadingDeg::new(deg).unwrap())),
             (-360.0..=360.0f64).prop_map(|deg| YawTarget::Relative(TurnDeg::new(deg).unwrap())),
@@ -195,6 +201,19 @@ fn command() -> impl Strategy<Value = Command> {
             }
         }),
         prop::option::of(motor()).prop_map(|motor| Command::MotorStop { motor }),
+    ]
+}
+
+fn permit() -> impl Strategy<Value = Option<Permit>> {
+    prop::option::of(Just(Permit::new("2026-0142", None).unwrap()))
+}
+
+/// The altitude limit (spec C-9): any limit, unreadable settings, or not read.
+fn ceiling() -> impl Strategy<Value = Ceiling> {
+    prop_oneof![
+        (1..=10_000u32).prop_map(|metres| Ceiling::Known(AglLimit::new(metres).unwrap())),
+        Just(Ceiling::Unreadable),
+        Just(Ceiling::NotRead),
     ]
 }
 
@@ -242,6 +261,9 @@ fn from_parameters(verb: Verb, reason: &RejectReason) -> bool {
         ) | (
             Verb::Goto | Verb::LandHere,
             RejectReason::GeofenceBlocked { .. }
+        ) | (
+            Verb::Takeoff | Verb::Goto | Verb::ChangeAltitude,
+            RejectReason::AltitudeAboveLimit { .. } | RejectReason::AltitudeLimitUnknown
         )
     )
 }
@@ -254,11 +276,12 @@ proptest! {
         vehicle in snapshot(),
         command in command(),
         fences in fences(),
+        ceiling in ceiling(),
         elapsed in elapsed(),
     ) {
         let now = vehicle.updated.mono + elapsed;
         let preview = availability(&vehicle, &fences, now);
-        let issued = validate(&vehicle, &command, &fences, now).map(drop);
+        let issued = validate(&vehicle, &command, &fences, ceiling, now).map(drop);
         match preview.get(command.verb()) {
             Availability::Blocked(reason) => prop_assert_eq!(issued, Err(reason.clone())),
             Availability::Allowed => {
@@ -280,12 +303,13 @@ proptest! {
         identity in untrusted(),
         command in command(),
         fences in fences(),
+        ceiling in ceiling(),
         elapsed in elapsed(),
     ) {
         let vehicle = ops_api::VehicleSnapshot { identity, ..vehicle };
         let now: Instant = vehicle.updated.mono + elapsed;
         let emergency = matches!(command.verb(), Verb::Rtl | Verb::Land | Verb::ChangeSpeed);
-        let issued = validate(&vehicle, &command, &fences, now).map(drop);
+        let issued = validate(&vehicle, &command, &fences, ceiling, now).map(drop);
         if emergency {
             prop_assert_eq!(issued, Ok(()), "A-26 {:?}", command);
         } else {

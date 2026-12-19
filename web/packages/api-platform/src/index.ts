@@ -41,6 +41,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The schedule, the running and last runs, the deferral, and the kept backups. */
+        get: operations["get_backups"];
+        put?: never;
+        /** Starts a backup now, unless a vehicle may be armed. */
+        post: operations["post_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/first-run": {
         parameters: {
             query?: never;
@@ -263,6 +281,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's notices of the last 7 days, newest first. */
+        get: operations["get_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/inbox/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Marks one of the caller's notices read. Marking it again keeps the first time. */
+        post: operations["read_notice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/install-token": {
         parameters: {
             query?: never;
@@ -312,6 +364,40 @@ export interface paths {
         get: operations["get_network_adapters"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The policy per class, the last run, why runs are blocked, and the storage usage. */
+        get: operations["get_retention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/retention/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a run now. */
+        post: operations["run_retention"];
         delete?: never;
         options?: never;
         head?: never;
@@ -502,6 +588,15 @@ export interface components {
              */
             max_age_days: number;
         };
+        /** @description Read on every altitude command's validation and by the mission altitude check (spec C-9). */
+        AltitudeSettings: {
+            /**
+             * Format: int32
+             * @description Metres above the ground no mission or command flies without an approval number. Whole
+             *     metres, 1 to 10000.
+             */
+            default_max_agl_m: number;
+        };
         AuditEvent: {
             actor: string;
             /** @description UTC, `2026-12-08T00:00:00.000Z`. */
@@ -522,6 +617,77 @@ export interface components {
         };
         /** @enum {string} */
         AuditResult: "accepted" | "rejected" | "result_unknown";
+        /** @description Why the schedule waits, since when, and which vehicles hold it. */
+        BackupDeferral: {
+            blockers: components["schemas"]["HoldBlocker"][];
+            /** Format: int64 */
+            since_ms: number;
+        };
+        /** @enum {string} */
+        BackupOutcome: "running" | "done" | "failed" | "interrupted";
+        BackupRun: {
+            actor?: string | null;
+            /** Format: int64 */
+            bytes?: number | null;
+            error?: components["schemas"]["BackupRunError"] | null;
+            file_missing: boolean;
+            /** @description Under `var/backups/`. */
+            file_name?: string | null;
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            includes_sortie_archives: boolean;
+            outcome: components["schemas"]["BackupOutcome"];
+            pruned: boolean;
+            sha256?: string | null;
+            /** Format: int64 */
+            snapshot_at_ms?: number | null;
+            /** Format: int32 */
+            sortie_files_missing: number;
+            /** Format: int64 */
+            started_at_ms: number;
+            trigger: components["schemas"]["BackupTrigger"];
+        };
+        /** @enum {string} */
+        BackupRunError: "maintenance_blocked" | "insufficient_disk_space" | "identity_unreadable" | "var_file_unreadable" | "copy_failed" | "copy_corrupt" | "file_write_failed";
+        /** @description Read by every backup tick, and by a backup a person starts without saying about archives. */
+        BackupSchedule: {
+            /** @description Back up once every 24 h. Off, a person can still back up. */
+            enabled: boolean;
+            /** @description Put the held sortie archive files in each backup. */
+            include_sortie_archives: boolean;
+        };
+        BackupScheduleView: {
+            enabled: boolean;
+            include_sortie_archives: boolean;
+            /** Format: int32 */
+            interval_hours: number;
+            /** Format: int32 */
+            keep: number;
+        };
+        /** @description Backups, exports, restore and retention. */
+        BackupSettings: {
+            retention: components["schemas"]["RetentionSettings"];
+            /** @description A document saved without it reads as the default: on, without sortie archives. */
+            schedule?: components["schemas"]["BackupSchedule"];
+        };
+        BackupStatus: {
+            deferred?: components["schemas"]["BackupDeferral"] | null;
+            /** @description Newest first. */
+            kept: components["schemas"]["BackupRun"][];
+            last_failure?: components["schemas"]["BackupRun"] | null;
+            last_success?: components["schemas"]["BackupRun"] | null;
+            /** Format: int64 */
+            next_due_at_ms?: number | null;
+            running?: components["schemas"]["BackupRun"] | null;
+            /** @description The newest 20, newest first. */
+            runs: components["schemas"]["BackupRun"][];
+            schedule: components["schemas"]["BackupScheduleView"];
+            stale: boolean;
+        };
+        /** @enum {string} */
+        BackupTrigger: "schedule" | "person";
         /**
          * @description What a check found. Each code has one sentence in each screen catalog.
          * @enum {string}
@@ -538,6 +704,14 @@ export interface components {
          * @enum {string}
          */
         CheckStatus: "ok" | "warning" | "failed";
+        ClassDeletion: {
+            class: components["schemas"]["RetentionClass"];
+            /** Format: int64 */
+            cutoff_ms?: number | null;
+            /** Format: int64 */
+            rows: number;
+            skipped: boolean;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -596,6 +770,20 @@ export interface components {
         };
         /** @enum {string} */
         HoldReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        InboxPage: {
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `null` on the last page.
+             */
+            next_before: number | null;
+            /** @description Newest first. */
+            notices: components["schemas"]["NoticeView"][];
+            /**
+             * Format: int32
+             * @description Unread notices of the listed kinds in the window, on every page.
+             */
+            unread: number;
+        };
         InstallTokenReport: {
             /**
              * @description Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and
@@ -667,6 +855,8 @@ export interface components {
         };
         MapSettings: {
             airspace?: components["schemas"]["AirspaceSettings"];
+            /** @description A document saved without it reads, and saves, as the default 150. */
+            altitude?: components["schemas"]["AltitudeSettings"];
             terrain: components["schemas"]["TerrainSettings"];
         };
         MapStep: {
@@ -701,6 +891,41 @@ export interface components {
         };
         /** @description The document of a section whose owner has not added fields yet: `{}`. */
         NoSettingsYet: Record<string, unknown>;
+        /**
+         * @description What an inbox notice is about. Keys the notification preferences.
+         * @enum {string}
+         */
+        NoticeKind: "link_lost" | "geofence_breached" | "signup_requested" | "archive_problems_found" | "video_server_restarted" | "records_dropped";
+        /** @enum {string} */
+        NoticeSeverity: "critical" | "warning" | "info";
+        /** @description One notice, built from one recorded event. */
+        NoticeView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_wall: number;
+            /**
+             * Format: int64
+             * @description The event's id in `gcs_events`.
+             */
+            id: number;
+            kind: components["schemas"]["NoticeKind"];
+            origin: components["schemas"]["RecordOrigin"];
+            /** @description The event's params. `records_dropped` adds `dropped`, `events` or `messages`. */
+            params: Record<string, unknown>;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while unread.
+             */
+            read_at: number | null;
+            severity: components["schemas"]["NoticeSeverity"];
+            /**
+             * Format: int32
+             * @description `null` for a GCS notice.
+             */
+            sysid: number | null;
+        };
         /**
          * @description A freshly opened pairing code. It is shown to the admin and never
          *     stored or logged. `Debug` does not print the code.
@@ -748,6 +973,77 @@ export interface components {
              */
             vehicle_actors: number;
         };
+        /**
+         * @description Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.
+         * @enum {string}
+         */
+        RecordOrigin: "real" | "sim";
+        /** @enum {string} */
+        RetentionClass: "flight_events" | "audit_events" | "sorties" | "data_lineage";
+        RetentionClassView: {
+            adjustable: boolean;
+            class: components["schemas"]["RetentionClass"];
+            /** Format: int32 */
+            default_days?: number | null;
+            /**
+             * Format: int32
+             * @description `null` keeps forever.
+             */
+            keep_days?: number | null;
+            /** Format: int32 */
+            max_days?: number | null;
+            /** Format: int32 */
+            min_days?: number | null;
+        };
+        /** @enum {string} */
+        RetentionDeferral: "backup_missing" | "backup_due" | "backup_in_future" | "backup_running";
+        /** @enum {string} */
+        RetentionOutcome: "running" | "done" | "deferred" | "failed" | "interrupted";
+        RetentionRun: {
+            actor?: string | null;
+            /** Format: int32 */
+            attempts: number;
+            deferred?: components["schemas"]["RetentionDeferral"] | null;
+            deleted: components["schemas"]["ClassDeletion"][];
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            outcome: components["schemas"]["RetentionOutcome"];
+            /** Format: int64 */
+            started_at_ms: number;
+            trigger: components["schemas"]["RetentionTrigger"];
+        };
+        /** @description Read by every retention run at its start and by every disk-low check. */
+        RetentionSettings: {
+            /**
+             * Format: int32
+             * @description Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.
+             */
+            audit_events_days: number | null;
+            /**
+             * Format: int32
+             * @description A notice is raised when the volume that holds `var` has less free space. 1 to 1024.
+             */
+            disk_low_below_gib: number;
+            /**
+             * Format: int32
+             * @description GCS events and vehicle messages older than this many days are deleted, except those inside
+             *     a held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out
+             *     never means forever.
+             */
+            flight_events_days: number | null;
+        };
+        RetentionStatus: {
+            blocked?: components["schemas"]["RetentionDeferral"] | null;
+            classes: components["schemas"]["RetentionClassView"][];
+            last_run?: components["schemas"]["RetentionRun"] | null;
+            /** Format: int64 */
+            next_due_at_ms?: number | null;
+            storage: components["schemas"]["StorageUsage"];
+        };
+        /** @enum {string} */
+        RetentionTrigger: "schedule" | "person";
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
          *     it was set.
@@ -802,7 +1098,7 @@ export interface components {
             /** @enum {string} */
             section: "assistant";
         } | {
-            doc: components["schemas"]["NoSettingsYet"];
+            doc: components["schemas"]["BackupSettings"];
             /** @enum {string} */
             section: "backup";
         } | {
@@ -873,6 +1169,31 @@ export interface components {
             base_version: number;
             /** @description Its `section` must be the one in the path. */
             settings: components["schemas"]["SectionSettings"];
+        };
+        StartBackup: {
+            /** @description Overrides the schedule setting for this run. */
+            include_sortie_archives?: boolean | null;
+        };
+        StorageArea: {
+            area: components["schemas"]["StorageAreaName"];
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+        };
+        /** @enum {string} */
+        StorageAreaName: "sorties" | "sortie_cache" | "database" | "models" | "terrain" | "world_packages" | "basemap";
+        StorageUsage: {
+            areas: components["schemas"]["StorageArea"][];
+            disk_low?: boolean | null;
+            /** Format: int64 */
+            disk_low_below_bytes: number;
+            /** Format: int64 */
+            free_bytes?: number | null;
+            /** Format: int64 */
+            measured_at_ms: number;
+            /** Format: int64 */
+            total_bytes?: number | null;
         };
         SystemCheckReport: {
             checks: components["schemas"]["CheckResult"][];
@@ -1027,6 +1348,112 @@ export interface operations {
                 content: {
                     "text/csv": string;
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatus"];
+                };
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartBackup"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            /** @description `maintenance_blocked` with `params.blockers`; `backup_in_progress` with `params.run_id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -1646,6 +2073,106 @@ export interface operations {
             };
         };
     };
+    get_inbox: {
+        parameters: {
+            query?: {
+                /** @description Only notices older than this id. */
+                before?: number;
+                /** @description 1 to 200. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxPage"];
+                };
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_notice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `notice_not_found`: no notice by that id for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_install_token: {
         parameters: {
             query?: never;
@@ -1738,6 +2265,94 @@ export interface operations {
                 };
             };
             /** @description `adapters_unavailable`: the OS did not list them */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_retention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionStatus"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_retention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionRun"];
+                };
+            };
+            /** @description `retention_running`; `retention_deferred` with `params.reason` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;

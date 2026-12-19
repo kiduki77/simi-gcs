@@ -51,6 +51,47 @@
           }
         ]
       },
+      "AssistantCard": {
+        "properties": {
+          "basis": {
+            "items": {
+              "$ref": "#/components/schemas/CardBasis"
+            },
+            "type": "array"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_at_ms": {
+            "description": "Approving at or after this instant answers `card_expired`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "128 random bits in hex.",
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/CardRequest"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CardState"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "created_at_ms",
+          "expires_at_ms",
+          "requests",
+          "basis"
+        ],
+        "type": "object"
+      },
       "AssistantSettings": {
         "additionalProperties": false,
         "description": "The whole of the assistant's settings. A write replaces all of it.",
@@ -67,6 +108,159 @@
           "routes"
         ],
         "type": "object"
+      },
+      "CardBasis": {
+        "description": "One value the card relies on, as the turn read it.",
+        "properties": {
+          "path": {
+            "description": "A JSON Pointer into the row.",
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "value": {
+            "description": "The cited JSON value, of any type."
+          }
+        },
+        "required": [
+          "source_id",
+          "path",
+          "value"
+        ],
+        "type": "object"
+      },
+      "CardOutcome": {
+        "description": "What approving a card did.",
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/AssistantCard"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/CardStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "card",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "CardRequest": {
+        "description": "One request of a card, as approving it sends it.",
+        "properties": {
+          "body": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "What the route does, from its documentation.",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardRole",
+                "description": "The role the route needs; `None` when any session may call it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool": {
+            "description": "The card tool that drafted it.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "The path with its arguments filled in, and its query.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "method",
+          "uri",
+          "description"
+        ],
+        "type": "object"
+      },
+      "CardRole": {
+        "description": "The role a session needs for a card's request.",
+        "enum": [
+          "operator",
+          "admin"
+        ],
+        "type": "string"
+      },
+      "CardState": {
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "failed",
+          "stale",
+          "expired",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "CardStep": {
+        "description": "How one request of an approved card ended.",
+        "properties": {
+          "body": {
+            "description": "The route's answer, when it is a JSON object of at most 64 KiB.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "The route's error code, for a failed request.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CardStepOutcome"
+          },
+          "status": {
+            "description": "The route's status, for a request that was answered.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "CardStepOutcome": {
+        "enum": [
+          "applied",
+          "failed",
+          "skipped",
+          "unknown"
+        ],
+        "type": "string"
       },
       "DroppedPart": {
         "properties": {
@@ -522,6 +716,17 @@
           }
         ]
       },
+      "ImageMediaType": {
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "type": "string"
+      },
+      "MissionName": {
+        "description": "A mission name: 1 to 60 characters, no control character.",
+        "type": "string"
+      },
       "ModelName": {
         "description": "A model name as its provider spells it. It reaches a command line, so only ASCII letters,\ndigits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot\npass for a flag.",
         "type": "string"
@@ -749,6 +954,119 @@
         ],
         "type": "object"
       },
+      "SurveyChange": {
+        "description": "One change the model made this turn, in the operator's units.",
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/SurveyField"
+          },
+          "value": {
+            "description": "A number, or the text of `objective`, `purpose` or `mission_name`."
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "type": "object"
+      },
+      "SurveyDraft": {
+        "additionalProperties": false,
+        "description": "The auto-survey form the screen sends with a turn.",
+        "properties": {
+          "mission_name": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MissionName",
+                "description": "Absent: \"자동 측량\" and the local date and time."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "description": "The screen's `FleetSurveyRequest`. Only the fields [`SurveyField`] names change.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "SurveyField": {
+        "description": "A form field the model may change, in the operator's units.",
+        "enum": [
+          "gsd_cm",
+          "front_overlap_pct",
+          "side_overlap_pct",
+          "min_altitude_m",
+          "max_altitude_m",
+          "speed_ms",
+          "battery_minutes",
+          "gimbal_pitch_deg",
+          "objective",
+          "purpose",
+          "mission_name"
+        ],
+        "type": "string"
+      },
+      "SurveyTurn": {
+        "description": "The form after this turn: the request the planner got when a plan call posted one, else the\ndraft with this turn's changes.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/SurveyChange"
+            },
+            "type": "array"
+          },
+          "request": {
+            "type": "object"
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyTurnRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request",
+          "changes"
+        ],
+        "type": "object"
+      },
+      "SurveyTurnRun": {
+        "description": "The planner run this turn used. Only the screen gets its id.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SurveyTurnRunStatus"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SurveyTurnRunStatus": {
+        "enum": [
+          "running",
+          "done",
+          "rejected",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
       "TaskKind": {
         "enum": [
           "lookup",
@@ -810,11 +1128,36 @@
         ],
         "type": "object"
       },
+      "TurnImage": {
+        "additionalProperties": false,
+        "description": "An image a turn carries, as the screen sent it.",
+        "properties": {
+          "data": {
+            "description": "Standard base64.",
+            "type": "string"
+          },
+          "media_type": {
+            "$ref": "#/components/schemas/ImageMediaType"
+          }
+        },
+        "required": [
+          "media_type",
+          "data"
+        ],
+        "type": "object"
+      },
       "TurnReply": {
         "description": "A checked answer, its fact cards, and the rows of the turn.",
         "properties": {
           "answered_by": {
             "$ref": "#/components/schemas/AnsweredBy"
+          },
+          "cards": {
+            "description": "The approval cards this turn drafted, pending until their owner approves them. They show\neven when the check hid the reply.",
+            "items": {
+              "$ref": "#/components/schemas/AssistantCard"
+            },
+            "type": "array"
           },
           "conversation_id": {
             "type": "string"
@@ -871,6 +1214,17 @@
               "null"
             ]
           },
+          "survey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyTurn",
+                "description": "The survey form after this turn, for a turn that sent one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task": {
             "$ref": "#/components/schemas/TaskKind"
           },
@@ -894,7 +1248,8 @@
           "guesses",
           "next_checks",
           "dropped",
-          "evidence"
+          "evidence",
+          "cards"
         ],
         "type": "object"
       },
@@ -909,6 +1264,28 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TurnImage",
+                "description": "A map image for this turn alone. It reaches a provider only when the caller turned on\n`external_image_consent` in their own preferences."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "survey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyDraft",
+                "description": "The auto-survey form, from the survey screen."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "utc_offset_minutes": {
@@ -946,6 +1323,58 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/assistant/v1/cards/{card_id}/approve": {
+      "post": {
+        "operationId": "approve_card",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardOutcome"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Run an approval card the caller drafted: re-read its basis, then send each request through\nits own route as the caller, in order, at most once. A request that fails stops the card."
+      }
+    },
     "/api/assistant/v1/conversations/{conversation_id}": {
       "delete": {
         "operationId": "close_conversation",

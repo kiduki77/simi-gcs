@@ -96,6 +96,15 @@ pub enum EventKind {
         hash_mismatch: u64,
         orphans: u64,
     },
+    /// Free space on the volume that holds `var` fell below the admin's threshold.
+    StorageLow {
+        free_bytes: u64,
+        threshold_bytes: u64,
+    },
+    /// Free space rose back above the threshold plus 10%.
+    StorageRecovered {
+        free_bytes: u64,
+    },
     /// Someone asked for an account. Only the request's id is kept, never the username, and only
     /// admins read these rows.
     SignupRequested {
@@ -117,11 +126,13 @@ pub enum EventKindName {
     MessagesDropped,
     VideoServerRestarted,
     ArchiveProblemsFound,
+    StorageLow,
+    StorageRecovered,
     SignupRequested,
 }
 
 impl EventKindName {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -132,6 +143,8 @@ impl EventKindName {
         Self::MessagesDropped,
         Self::VideoServerRestarted,
         Self::ArchiveProblemsFound,
+        Self::StorageLow,
+        Self::StorageRecovered,
         Self::SignupRequested,
     ];
 
@@ -147,6 +160,8 @@ impl EventKindName {
             Self::MessagesDropped => "messages_dropped",
             Self::VideoServerRestarted => "video_server_restarted",
             Self::ArchiveProblemsFound => "archive_problems_found",
+            Self::StorageLow => "storage_low",
+            Self::StorageRecovered => "storage_recovered",
             Self::SignupRequested => "signup_requested",
         }
     }
@@ -169,6 +184,8 @@ impl EventKind {
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
             Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
             Self::ArchiveProblemsFound { .. } => EventKindName::ArchiveProblemsFound,
+            Self::StorageLow { .. } => EventKindName::StorageLow,
+            Self::StorageRecovered { .. } => EventKindName::StorageRecovered,
             Self::SignupRequested { .. } => EventKindName::SignupRequested,
         }
     }
@@ -227,6 +244,11 @@ impl EventKind {
                 "orphans": orphans,
             }),
             Self::SignupRequested { request_id } => json!({ "request_id": request_id }),
+            Self::StorageLow {
+                free_bytes,
+                threshold_bytes,
+            } => json!({ "free_bytes": free_bytes, "threshold_bytes": threshold_bytes }),
+            Self::StorageRecovered { free_bytes } => json!({ "free_bytes": free_bytes }),
         }
     }
 }

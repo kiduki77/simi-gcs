@@ -1,0 +1,1147 @@
+{
+ "questions": [
+  {
+   "key": "setup_mode",
+   "section": "profile",
+   "options": [
+    "new",
+    "review",
+    "clone",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "baseline",
+   "section": "profile",
+   "options": [
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "clone"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "mission_type",
+   "section": "profile",
+   "options": [
+    "mapping",
+    "inspection",
+    "patrol",
+    "delivery",
+    "training",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "frame_layout",
+   "section": "hardware",
+   "options": [
+    "quad_x",
+    "hexa_x",
+    "octa_x",
+    "fixed_wing",
+    "vtol",
+    "other",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "clone"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "fc_orientation",
+   "section": "hardware",
+   "options": [
+    "forward",
+    "rotated_90",
+    "rotated_180",
+    "rotated_270",
+    "custom",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "clone"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "esc_protocol",
+   "section": "hardware",
+   "options": [
+    "dshot",
+    "oneshot",
+    "pwm",
+    "can",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "clone"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "propeller_size",
+   "section": "hardware",
+   "options": [
+    "small",
+    "medium",
+    "large",
+    "custom",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "frame_layout",
+     "answers": [
+      "quad_x",
+      "hexa_x",
+      "octa_x",
+      "vtol"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "payload_class",
+   "section": "hardware",
+   "options": [
+    "none",
+    "light",
+    "medium",
+    "heavy",
+    "variable",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_count",
+   "section": "power",
+   "options": [
+    "one",
+    "two_parallel",
+    "two_independent",
+    "more",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "clone"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_cells",
+   "section": "power",
+   "options": [
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_capacity",
+   "section": "power",
+   "options": [
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_empty",
+   "section": "power",
+   "options": [
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_full",
+   "section": "power",
+   "options": [
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "battery_source",
+   "section": "power",
+   "options": [
+    "power_module",
+    "external",
+    "escs",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "px4"
+   ],
+   "managed": true
+  },
+  {
+   "key": "navigation_source",
+   "section": "navigation",
+   "options": [
+    "gnss",
+    "rtk",
+    "vision",
+    "optical_flow",
+    "mixed",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "gps_count",
+   "section": "navigation",
+   "options": [
+    "one",
+    "two",
+    "three_or_more",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "navigation_source",
+     "answers": [
+      "gnss",
+      "rtk",
+      "mixed"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "indoor_operation",
+   "section": "navigation",
+   "options": [
+    "never",
+    "sometimes",
+    "mostly",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "magnetic_environment",
+   "section": "navigation",
+   "options": [
+    "normal",
+    "interference_possible",
+    "strong_interference",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "navigation_source",
+     "answers": [
+      "gnss",
+      "rtk",
+      "mixed"
+     ]
+    },
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "review",
+      "unknown"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "rc_present",
+   "section": "control",
+   "options": [
+    "yes",
+    "no",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "rc_protocol",
+   "section": "control",
+   "options": [
+    "sbus",
+    "crsf",
+    "dsm",
+    "ppm_pwm",
+    "other",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "rc_present",
+     "answers": [
+      "yes"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "gcs_link",
+   "section": "control",
+   "options": [
+    "telemetry_radio",
+    "lte_5g",
+    "wifi",
+    "mixed",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "autonomous_without_rc",
+   "section": "control",
+   "options": [
+    "yes",
+    "no",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "max_range",
+   "section": "mission",
+   "options": [
+    "visual_line",
+    "under_2km",
+    "2_to_10km",
+    "over_10km",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "mission_type",
+     "answers": [
+      "mapping",
+      "inspection",
+      "patrol",
+      "delivery"
+     ]
+    },
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "review",
+      "unknown"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "obstacle_height",
+   "section": "mission",
+   "options": [
+    "open",
+    "low",
+    "urban",
+    "mountain",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "mission_type",
+     "answers": [
+      "mapping",
+      "inspection",
+      "patrol",
+      "delivery"
+     ]
+    },
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "review",
+      "unknown"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "speed_priority",
+   "section": "mission",
+   "options": [
+    "stability",
+    "balanced",
+    "speed",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "mission_type",
+     "answers": [
+      "mapping",
+      "inspection",
+      "patrol",
+      "delivery"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "landing_zone",
+   "section": "mission",
+   "options": [
+    "wide",
+    "limited",
+    "moving_platform",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "setup_mode",
+     "answers": [
+      "new",
+      "review",
+      "unknown"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": false
+  },
+  {
+   "key": "rc_loss_action",
+   "section": "safety",
+   "options": [
+    "return",
+    "land",
+    "hold",
+    "brake_land",
+    "unknown"
+   ],
+   "conditions": [
+    {
+     "question": "rc_present",
+     "answers": [
+      "yes"
+     ]
+    }
+   ],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": true
+  },
+  {
+   "key": "gcs_loss_action",
+   "section": "safety",
+   "options": [
+    "return",
+    "land",
+    "hold",
+    "brake_land",
+    "disabled",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": true
+  },
+  {
+   "key": "low_battery_action",
+   "section": "safety",
+   "options": [
+    "return",
+    "land",
+    "brake_land",
+    "warning_only",
+    "no_action",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": true
+  },
+  {
+   "key": "critical_battery_action",
+   "section": "safety",
+   "options": [
+    "return",
+    "land",
+    "brake_land",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot"
+   ],
+   "managed": true
+  },
+  {
+   "key": "position_loss_action",
+   "section": "safety",
+   "options": [
+    "land",
+    "altitude_manual",
+    "hold",
+    "return",
+    "warning_only",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": true
+  },
+  {
+   "key": "fence_action",
+   "section": "safety",
+   "options": [
+    "return",
+    "land",
+    "hold",
+    "brake_land",
+    "warning_only",
+    "report_only",
+    "unknown"
+   ],
+   "conditions": [],
+   "firmware": [
+    "ardupilot",
+    "px4"
+   ],
+   "managed": true
+  }
+ ],
+ "battery_inputs": [
+  {
+   "question": "battery_cells",
+   "firmware": "px4",
+   "parameter": "BAT1_N_CELLS",
+   "min": 1,
+   "max": 16,
+   "unit": "S",
+   "integer": true
+  },
+  {
+   "question": "battery_capacity",
+   "firmware": "px4",
+   "parameter": "BAT1_CAPACITY",
+   "min": 1,
+   "max": 100000,
+   "unit": "mAh",
+   "integer": true
+  },
+  {
+   "question": "battery_capacity",
+   "firmware": "ardupilot",
+   "parameter": "BATT_CAPACITY",
+   "min": 1,
+   "max": 100000,
+   "unit": "mAh",
+   "integer": true
+  },
+  {
+   "question": "battery_empty",
+   "firmware": "px4",
+   "parameter": "BAT1_V_EMPTY",
+   "min": 2.0,
+   "max": 4.5,
+   "unit": "V/cell",
+   "integer": false
+  },
+  {
+   "question": "battery_full",
+   "firmware": "px4",
+   "parameter": "BAT1_V_CHARGED",
+   "min": 2.0,
+   "max": 4.5,
+   "unit": "V/cell",
+   "integer": false
+  }
+ ],
+ "safety_rules": [
+  {
+   "question": "battery_source",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "BAT1_SOURCE",
+     "values": [
+      [
+       "power_module",
+       0
+      ],
+      [
+       "external",
+       1
+      ],
+      [
+       "escs",
+       2
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "rc_loss_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "FS_THR_ENABLE",
+     "values": [
+      [
+       "return",
+       1
+      ],
+      [
+       "land",
+       3
+      ],
+      [
+       "brake_land",
+       7
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "rc_loss_action",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "NAV_RCL_ACT",
+     "values": [
+      [
+       "return",
+       2
+      ],
+      [
+       "land",
+       3
+      ],
+      [
+       "hold",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "gcs_loss_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "FS_GCS_ENABLE",
+     "values": [
+      [
+       "return",
+       1
+      ],
+      [
+       "land",
+       5
+      ],
+      [
+       "brake_land",
+       7
+      ],
+      [
+       "disabled",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "gcs_loss_action",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "NAV_DLL_ACT",
+     "values": [
+      [
+       "return",
+       2
+      ],
+      [
+       "land",
+       3
+      ],
+      [
+       "hold",
+       1
+      ],
+      [
+       "disabled",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "low_battery_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "BATT_FS_LOW_ACT",
+     "values": [
+      [
+       "return",
+       2
+      ],
+      [
+       "land",
+       1
+      ],
+      [
+       "brake_land",
+       7
+      ],
+      [
+       "no_action",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "low_battery_action",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "COM_LOW_BAT_ACT",
+     "values": [
+      [
+       "return",
+       3
+      ],
+      [
+       "land",
+       2
+      ],
+      [
+       "warning_only",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "critical_battery_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "BATT_FS_CRT_ACT",
+     "values": [
+      [
+       "return",
+       2
+      ],
+      [
+       "land",
+       1
+      ],
+      [
+       "brake_land",
+       7
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "position_loss_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "FS_EKF_ACTION",
+     "values": [
+      [
+       "land",
+       1
+      ],
+      [
+       "altitude_manual",
+       2
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "position_loss_action",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "COM_POSCTL_NAVL",
+     "values": [
+      [
+       "land",
+       1
+      ],
+      [
+       "altitude_manual",
+       0
+      ]
+     ]
+    },
+    {
+     "parameter": "COM_POS_LOW_ACT",
+     "values": [
+      [
+       "land",
+       5
+      ],
+      [
+       "hold",
+       2
+      ],
+      [
+       "return",
+       3
+      ],
+      [
+       "warning_only",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "fence_action",
+   "firmware": "ardupilot",
+   "candidates": [
+    {
+     "parameter": "FENCE_ACTION",
+     "values": [
+      [
+       "return",
+       1
+      ],
+      [
+       "land",
+       2
+      ],
+      [
+       "brake_land",
+       4
+      ],
+      [
+       "report_only",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "question": "fence_action",
+   "firmware": "px4",
+   "candidates": [
+    {
+     "parameter": "GF_ACTION",
+     "values": [
+      [
+       "return",
+       3
+      ],
+      [
+       "land",
+       5
+      ],
+      [
+       "hold",
+       2
+      ],
+      [
+       "warning_only",
+       1
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "safety_parameters": {
+  "prefixes": [
+   "FS_",
+   "AFS_",
+   "ASPD_FS_",
+   "RC_FS_",
+   "COM_POS_FS_",
+   "FD_",
+   "CBRK_",
+   "BATT_FS_",
+   "BATT_LOW_",
+   "BATT_CRT_",
+   "BATT_ARM_",
+   "BATT2_FS_",
+   "BATT2_LOW_",
+   "BATT2_CRT_",
+   "BATT2_ARM_",
+   "BATT3_FS_",
+   "BATT3_LOW_",
+   "BATT3_CRT_",
+   "BATT3_ARM_",
+   "BATT4_FS_",
+   "BATT4_LOW_",
+   "BATT4_CRT_",
+   "BATT4_ARM_",
+   "BATT5_FS_",
+   "BATT5_LOW_",
+   "BATT5_CRT_",
+   "BATT5_ARM_",
+   "BATT6_FS_",
+   "BATT6_LOW_",
+   "BATT6_CRT_",
+   "BATT6_ARM_",
+   "BATT7_FS_",
+   "BATT7_LOW_",
+   "BATT7_CRT_",
+   "BATT7_ARM_",
+   "BATT8_FS_",
+   "BATT8_LOW_",
+   "BATT8_CRT_",
+   "BATT8_ARM_",
+   "BATT9_FS_",
+   "BATT9_LOW_",
+   "BATT9_CRT_",
+   "BATT9_ARM_",
+   "BATTA_FS_",
+   "BATTA_LOW_",
+   "BATTA_CRT_",
+   "BATTA_ARM_",
+   "BATTB_FS_",
+   "BATTB_LOW_",
+   "BATTB_CRT_",
+   "BATTB_ARM_",
+   "BATTC_FS_",
+   "BATTC_LOW_",
+   "BATTC_CRT_",
+   "BATTC_ARM_",
+   "BATTD_FS_",
+   "BATTD_LOW_",
+   "BATTD_CRT_",
+   "BATTD_ARM_",
+   "BATTE_FS_",
+   "BATTE_LOW_",
+   "BATTE_CRT_",
+   "BATTE_ARM_",
+   "BATTF_FS_",
+   "BATTF_LOW_",
+   "BATTF_CRT_",
+   "BATTF_ARM_",
+   "BATTG_FS_",
+   "BATTG_LOW_",
+   "BATTG_CRT_",
+   "BATTG_ARM_",
+   "GF_",
+   "FENCE_",
+   "RTL_",
+   "RALLY_",
+   "ARMING_",
+   "ARM_",
+   "COM_ARM_",
+   "BRD_SAFETY"
+  ],
+  "names": [
+   "BAT_CRIT_THR",
+   "BAT_EMERGEN_THR",
+   "BAT_LOW_THR",
+   "COM_ACT_FAIL_ACT",
+   "COM_ARMABLE",
+   "COM_DLL_EXCEPT",
+   "COM_DL_LOSS_T",
+   "COM_FAIL_ACT_T",
+   "COM_FLTT_LOW_ACT",
+   "COM_FLT_TIME_MAX",
+   "COM_HLDL_LOSS_T",
+   "COM_HLDL_REG_T",
+   "COM_IMB_PROP_ACT",
+   "COM_KILL_DISARM",
+   "COM_LKDOWN_TKO",
+   "COM_LOW_BAT_ACT",
+   "COM_OBL_RC_ACT",
+   "COM_POSCTL_NAVL",
+   "COM_POS_LOW_ACT",
+   "COM_POS_LOW_EPH",
+   "COM_PREARM_MODE",
+   "COM_QC_ACT",
+   "COM_RCL_EXCEPT",
+   "COM_RC_LOSS_T",
+   "COM_VEL_FS_EVH",
+   "COM_WIND_MAX",
+   "COM_WIND_MAX_ACT",
+   "EFI_SVF_ARMCHECK",
+   "NAV_DLL_ACT",
+   "NAV_RCL_ACT",
+   "RC_FAILS_THR",
+   "RC_MAP_ARM_SW",
+   "RC_MAP_FAILSAFE",
+   "RC_MAP_KILL_SW",
+   "RC_MAP_TERM_SW",
+   "SERVO_RC_FS_MSK"
+  ]
+ }
+}

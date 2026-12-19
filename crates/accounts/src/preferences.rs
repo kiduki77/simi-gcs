@@ -216,6 +216,9 @@ pub struct UserPreferences {
     #[schema(required = true)]
     pub start_location: Option<StartLocation>,
     pub notifications: NotificationPreferences,
+    /// Whether a map image this user attaches may go to an external AI provider (MIS-16). Off
+    /// until the user turns it on; the assistant can never turn it on.
+    pub external_image_consent: bool,
 }
 
 impl Default for UserPreferences {
@@ -226,6 +229,7 @@ impl Default for UserPreferences {
             basemap: PreferredBasemap::Base,
             start_location: None,
             notifications: NotificationPreferences::default(),
+            external_image_consent: false,
         }
     }
 }
@@ -246,6 +250,7 @@ pub struct UserPreferencesPatch {
     pub start_location: Option<StartLocation>,
     #[schema(nullable = false)]
     pub notifications: Option<NotificationPreferencesPatch>,
+    pub external_image_consent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -256,15 +261,17 @@ pub enum PreferenceField {
     Basemap,
     StartLocation,
     Notifications,
+    ExternalImageConsent,
 }
 
 impl PreferenceField {
-    const ALL: [PreferenceField; 5] = [
+    const ALL: [PreferenceField; 6] = [
         PreferenceField::Language,
         PreferenceField::Theme,
         PreferenceField::Basemap,
         PreferenceField::StartLocation,
         PreferenceField::Notifications,
+        PreferenceField::ExternalImageConsent,
     ];
 }
 
@@ -299,6 +306,7 @@ struct PatchBody {
     basemap: Option<Value>,
     start_location: Option<Value>,
     notifications: Option<Value>,
+    external_image_consent: Option<Value>,
 }
 
 impl TryFrom<Map<String, Value>> for PatchBody {
@@ -322,6 +330,7 @@ struct PreferencesPatch {
     basemap: Option<PreferredBasemap>,
     start_location: Option<Option<StartLocation>>,
     notifications: Vec<NotificationLeaf>,
+    external_image_consent: Option<bool>,
 }
 
 /// One notification switch a patch sets.
@@ -352,6 +361,7 @@ impl PatchBody {
             basemap: object.remove("basemap"),
             start_location: object.remove("start_location"),
             notifications: object.remove("notifications"),
+            external_image_consent: object.remove("external_image_consent"),
         }
     }
 
@@ -362,6 +372,7 @@ impl PatchBody {
             self.basemap.is_some(),
             self.start_location.is_some(),
             self.notifications.is_some(),
+            self.external_image_consent.is_some(),
         ];
         PreferenceField::ALL
             .into_iter()
@@ -382,6 +393,11 @@ impl PatchBody {
             basemap: parse_field(PreferenceField::Basemap, self.basemap, &mut errors),
             start_location: parse_start_location(self.start_location, &mut errors),
             notifications: parse_notifications(self.notifications, &mut errors),
+            external_image_consent: parse_field(
+                PreferenceField::ExternalImageConsent,
+                self.external_image_consent,
+                &mut errors,
+            ),
         };
         (patch, errors)
     }
@@ -509,6 +525,9 @@ impl PreferencesPatch {
         }
         for leaf in self.notifications {
             leaf.apply(&mut prefs.notifications);
+        }
+        if let Some(consent) = self.external_image_consent {
+            prefs.external_image_consent = consent;
         }
         prefs
     }
@@ -643,10 +662,16 @@ async fn patch_preferences(
     if !errors.is_empty() {
         return Err(AuthError::InvalidPreferences(errors));
     }
+    // A revoked consent must survive a crash, or an image could leave after a restart.
+    let durability = if named.contains(&PreferenceField::ExternalImageConsent) {
+        Durability::Critical
+    } else {
+        Durability::Normal
+    };
     let prefs = accounts
         .inner
         .store
-        .write(Durability::Normal, move |tx| {
+        .write(durability, move |tx| {
             if !user_exists(tx, id)? {
                 return Err(AuthError::SessionExpired);
             }

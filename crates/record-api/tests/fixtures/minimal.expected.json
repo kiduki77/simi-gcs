@@ -1,0 +1,124 @@
+{
+  "manifest": {
+    "created_at_ms": 1765200000000,
+    "entries": [
+      {
+        "bytes": 144,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/cameras.json",
+        "sha256": "00418bd607cbce8a59d69154ab7678c1c680b4128ee7bee6efd0978255e6f780"
+      },
+      {
+        "bytes": 59,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/files/channels/vehicle.position.jsonl",
+        "sha256": "350085217fba014bf73103f894591d7c03fdc42c0b49c0219beb83f0c65901a4"
+      },
+      {
+        "bytes": 79,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/files/events.jsonl",
+        "sha256": "4b600ace9f9a9815989359383537e847937784accd39fabb8f3eb53b53d06ac3"
+      },
+      {
+        "bytes": 16,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/files/fc/00000042.BIN",
+        "sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991"
+      },
+      {
+        "bytes": 4,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/files/photos/0001.jpg",
+        "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af"
+      },
+      {
+        "bytes": 439,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/flown_plan.json",
+        "sha256": "92e6fac23e6e551f5f288ec0de28d37a4b13987679bf6f25af361026425ab98c"
+      },
+      {
+        "bytes": 105,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/gcs_events.jsonl",
+        "sha256": "492282412ba15b4b2990508f07c353be860aed1038e7edd5ea833f91ac574814"
+      },
+      {
+        "bytes": 1023,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/sortie.json",
+        "sha256": "0b0753b52ce2b37a5f2b03bc60d212a4ec0415668b742b848b0a88d6bd91bb99"
+      }
+    ],
+    "export_id": "0123456789abcdef0123456789abcdef",
+    "exporter": {
+      "gcs_id": "gcs-AS3NN9TMCD3MR0M5",
+      "software_version": "fixture"
+    },
+    "format": "simi-sortie-archive",
+    "media": {
+      "photos": true,
+      "video": false
+    },
+    "sorties": [
+      {
+        "device_id": "dx-0123456789ABCDEF",
+        "generation": 2,
+        "sortie_id": "3-20261208T101500Z"
+      }
+    ],
+    "version": 1
+  },
+  "signer_fingerprint": "8049211737962ef6085a3840f454c5b785374adf92194ac96e7498c1e02d58cf",
+  "sorties": [
+    {
+      "armed_at_ms": 1765188900000,
+      "context": {
+        "cameras": {
+          "status": "included"
+        },
+        "flown_plan": {
+          "status": "included"
+        },
+        "gcs_events": {
+          "status": "included"
+        }
+      },
+      "device_id": "dx-0123456789ABCDEF",
+      "disarmed_at_ms": 1765189500000,
+      "end_reason": "disarm",
+      "files": [
+        {
+          "bytes": 59,
+          "path": "channels/vehicle.position.jsonl",
+          "role": "channel",
+          "sha256": "350085217fba014bf73103f894591d7c03fdc42c0b49c0219beb83f0c65901a4"
+        },
+        {
+          "bytes": 79,
+          "path": "events.jsonl",
+          "role": "events",
+          "sha256": "4b600ace9f9a9815989359383537e847937784accd39fabb8f3eb53b53d06ac3"
+        },
+        {
+          "bytes": 16,
+          "path": "fc/00000042.BIN",
+          "role": "fc_log",
+          "sha256": "be45cb2605bf36bebde684841a28f0fd43c69850a3dce5fedba69928ee3a8991"
+        },
+        {
+          "bytes": 4,
+          "path": "photos/0001.jpg",
+          "role": "capture",
+          "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af"
+        }
+      ],
+      "generation": 2,
+      "holding_at_source": "all",
+      "omitted": [
+        {
+          "bytes": 1024,
+          "path": "video/0001.mp4",
+          "role": "video",
+          "sha256": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+        }
+      ],
+      "origin": "real",
+      "sortie_id": "3-20261208T101500Z",
+      "source_sysid": 3
+    }
+  ]
+}

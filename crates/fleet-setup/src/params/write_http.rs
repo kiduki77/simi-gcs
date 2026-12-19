@@ -29,10 +29,17 @@ const WRITE: RouteSpec = RouteSpec {
     assistant: AssistantClass::Forbidden,
 };
 
+/// One parameter write may be an assistant's approval card (G7-03). The card carries no
+/// `confirm_out_of_range`, so an out-of-range value still needs the screen.
+const WRITE_ONE: RouteSpec = RouteSpec {
+    assistant: AssistantClass::Proposal,
+    ..WRITE
+};
+
 impl ParamWrites {
     pub fn routes(&self) -> Routes {
         Routes::new()
-            .route(simi_http::handler!(write_param), WRITE)
+            .route(simi_http::handler!(write_param), WRITE_ONE)
             .route(simi_http::handler!(param_batch), WRITE)
             .route(simi_http::handler!(revert_batch), WRITE)
             .route(simi_http::handler!(esc_calibration), WRITE)

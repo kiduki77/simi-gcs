@@ -55,11 +55,78 @@ pub struct MissionPlan {
     pub safety: SafetyProfile,
 }
 
-/// Per-mission safety settings. Empty in version 1; rally points and link-loss behaviour join it
-/// as fields, so a version 1 document reads as "nothing set".
+/// Per-mission safety settings (spec MIS-38). Every field may be unset, so a version 1 document
+/// written as `{}` reads as "nothing set".
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SafetyProfile {}
+pub struct SafetyProfile {
+    /// Above home, 2..=3000 m.
+    #[serde(default)]
+    pub rtl_alt_m: Option<f64>,
+    /// Empty keeps the vehicle's rally points.
+    #[serde(default)]
+    pub rally: Vec<RallyPoint>,
+    /// What the upload screen fills in first. The upload request carries the operator's choice.
+    #[serde(default)]
+    pub link_loss: Option<LinkLossPrefill>,
+    #[serde(default)]
+    pub battery: Option<BatteryReserve>,
+    #[serde(default)]
+    pub fence_action: Option<FenceAction>,
+}
+
+/// The most rally points a plan may carry.
+pub const MAX_RALLY_POINTS: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RallyPoint {
+    pub at: PlanPoint,
+    /// Above home.
+    pub alt_m: f64,
+}
+
+/// A link-loss behaviour the screen may fill in first. Never `off` or `keep_vehicle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkLossPrefill {
+    pub action: PrefillAction,
+    /// 5..=120 s.
+    pub gcs_timeout_s: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrefillAction {
+    Rtl,
+    Land,
+    Continue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatteryReserve {
+    /// 5..=50 % of the capacity left.
+    pub min_percent: u8,
+    pub action: ReserveAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveAction {
+    Rtl,
+    Land,
+}
+
+/// What the onboard fence does on a breach. The same four as G2-17.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FenceAction {
+    Report,
+    Rtl,
+    Land,
+    Brake,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

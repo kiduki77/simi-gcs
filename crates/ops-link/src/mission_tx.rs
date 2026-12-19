@@ -1,4 +1,4 @@
-//! Mission and fence transfers with one vehicle over the MAVLink mission protocol: upload,
+//! Mission, fence and rally transfers with one vehicle over the MAVLink mission protocol: upload,
 //! download and clear.
 //!
 //! Each transfer holds the vehicle's mission slot (spec A-17) and runs on the link it began on.
@@ -21,7 +21,8 @@ use simi_mavlink::mavlink::dialects::ardupilotmega::{
     MISSION_REQUEST_INT_DATA, MISSION_REQUEST_LIST_DATA, MavMessage, MavMissionResult,
 };
 use simi_mavlink::{
-    FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, WireItem, fence_codec,
+    FencePolygon, GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, RallyItem, WireItem,
+    fence_codec, rally_codec,
 };
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep_until};
@@ -80,6 +81,30 @@ impl LinkManager {
         let codec = MissionCodec::for_vehicle(tx.profile, tx.version);
         let wire = drive(tx, frames, Download::new(MissionKind::Fence)).await?;
         let decoded = codec.and_then(|_| fence_codec::decode(&wire));
+        Ok(Downloaded { wire, decoded })
+    }
+
+    /// Replaces the vehicle's rally points with `points`. The firmware gate for missions applies.
+    /// The upload sets the vehicle's rally total, so an empty list clears it.
+    pub async fn upload_rally(
+        &self,
+        sysid: Sysid,
+        points: &[RallyItem],
+    ) -> Result<(), MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        MissionCodec::for_vehicle(tx.profile, tx.version).map_err(MissionError::Codec)?;
+        let wire = rally_codec::encode(points).map_err(MissionError::Codec)?;
+        drive(tx, frames, Upload::new(MissionKind::Rally, wire)).await
+    }
+
+    pub async fn download_rally(
+        &self,
+        sysid: Sysid,
+    ) -> Result<Downloaded<Vec<RallyItem>>, MissionError> {
+        let (tx, frames) = self.begin(sysid).await?;
+        let codec = MissionCodec::for_vehicle(tx.profile, tx.version);
+        let wire = drive(tx, frames, Download::new(MissionKind::Rally)).await?;
+        let decoded = codec.and_then(|_| rally_codec::decode(&wire));
         Ok(Downloaded { wire, decoded })
     }
 

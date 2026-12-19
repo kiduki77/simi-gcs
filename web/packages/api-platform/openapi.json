@@ -47,6 +47,23 @@
         ],
         "type": "object"
       },
+      "AltitudeSettings": {
+        "additionalProperties": false,
+        "description": "Read on every altitude command's validation and by the mission altitude check (spec C-9).",
+        "properties": {
+          "default_max_agl_m": {
+            "description": "Metres above the ground no mission or command flies without an approval number. Whole\nmetres, 1 to 10000.",
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "default_max_agl_m"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "actor": {
@@ -115,6 +132,289 @@
         ],
         "type": "string"
       },
+      "BackupDeferral": {
+        "description": "Why the schedule waits, since when, and which vehicles hold it.",
+        "properties": {
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/HoldBlocker"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "since_ms",
+          "blockers"
+        ],
+        "type": "object"
+      },
+      "BackupOutcome": {
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "BackupRun": {
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRunError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_missing": {
+            "type": "boolean"
+          },
+          "file_name": {
+            "description": "Under `var/backups/`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "includes_sortie_archives": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/BackupOutcome"
+          },
+          "pruned": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortie_files_missing": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/BackupTrigger"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "started_at_ms",
+          "outcome",
+          "includes_sortie_archives",
+          "sortie_files_missing",
+          "pruned",
+          "file_missing"
+        ],
+        "type": "object"
+      },
+      "BackupRunError": {
+        "enum": [
+          "maintenance_blocked",
+          "insufficient_disk_space",
+          "identity_unreadable",
+          "var_file_unreadable",
+          "copy_failed",
+          "copy_corrupt",
+          "file_write_failed"
+        ],
+        "type": "string"
+      },
+      "BackupSchedule": {
+        "additionalProperties": false,
+        "description": "Read by every backup tick, and by a backup a person starts without saying about archives.",
+        "properties": {
+          "enabled": {
+            "description": "Back up once every 24 h. Off, a person can still back up.",
+            "type": "boolean"
+          },
+          "include_sortie_archives": {
+            "description": "Put the held sortie archive files in each backup.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "include_sortie_archives"
+        ],
+        "type": "object"
+      },
+      "BackupScheduleView": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "include_sortie_archives": {
+            "type": "boolean"
+          },
+          "interval_hours": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "keep": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "include_sortie_archives",
+          "interval_hours",
+          "keep"
+        ],
+        "type": "object"
+      },
+      "BackupSettings": {
+        "additionalProperties": false,
+        "description": "Backups, exports, restore and retention.",
+        "properties": {
+          "retention": {
+            "$ref": "#/components/schemas/RetentionSettings"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/BackupSchedule",
+            "description": "A document saved without it reads as the default: on, without sortie archives."
+          }
+        },
+        "required": [
+          "retention"
+        ],
+        "type": "object"
+      },
+      "BackupStatus": {
+        "properties": {
+          "deferred": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kept": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BackupRun"
+            },
+            "type": "array"
+          },
+          "last_failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_success": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_due_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runs": {
+            "description": "The newest 20, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BackupRun"
+            },
+            "type": "array"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/BackupScheduleView"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schedule",
+          "stale",
+          "kept",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "BackupTrigger": {
+        "enum": [
+          "schedule",
+          "person"
+        ],
+        "type": "string"
+      },
       "CheckCode": {
         "description": "What a check found. Each code has one sentence in each screen catalog.",
         "enum": [
@@ -171,6 +471,34 @@
           "failed"
         ],
         "type": "string"
+      },
+      "ClassDeletion": {
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/RetentionClass"
+          },
+          "cutoff_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rows": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "class",
+          "rows",
+          "skipped"
+        ],
+        "type": "object"
       },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
@@ -368,6 +696,37 @@
           "link_lost"
         ],
         "type": "string"
+      },
+      "InboxPage": {
+        "properties": {
+          "next_before": {
+            "description": "Pass as `before` for the next older page. `null` on the last page.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "notices": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/NoticeView"
+            },
+            "type": "array"
+          },
+          "unread": {
+            "description": "Unread notices of the listed kinds in the window, on every page.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notices",
+          "unread",
+          "next_before"
+        ],
+        "type": "object"
       },
       "InstallTokenReport": {
         "properties": {
@@ -590,6 +949,10 @@
           "airspace": {
             "$ref": "#/components/schemas/AirspaceSettings"
           },
+          "altitude": {
+            "$ref": "#/components/schemas/AltitudeSettings",
+            "description": "A document saved without it reads, and saves, as the default 150."
+          },
           "terrain": {
             "$ref": "#/components/schemas/TerrainSettings"
           }
@@ -711,6 +1074,82 @@
         "description": "The document of a section whose owner has not added fields yet: `{}`.",
         "type": "object"
       },
+      "NoticeKind": {
+        "description": "What an inbox notice is about. Keys the notification preferences.",
+        "enum": [
+          "link_lost",
+          "geofence_breached",
+          "signup_requested",
+          "archive_problems_found",
+          "video_server_restarted",
+          "records_dropped"
+        ],
+        "type": "string"
+      },
+      "NoticeSeverity": {
+        "enum": [
+          "critical",
+          "warning",
+          "info"
+        ],
+        "type": "string"
+      },
+      "NoticeView": {
+        "description": "One notice, built from one recorded event.",
+        "properties": {
+          "at_wall": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The event's id in `gcs_events`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoticeKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "params": {
+            "description": "The event's params. `records_dropped` adds `dropped`, `events` or `messages`.",
+            "type": "object"
+          },
+          "read_at": {
+            "description": "Unix milliseconds. `null` while unread.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "severity": {
+            "$ref": "#/components/schemas/NoticeSeverity"
+          },
+          "sysid": {
+            "description": "`null` for a GCS notice.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at_wall",
+          "kind",
+          "severity",
+          "sysid",
+          "origin",
+          "params",
+          "read_at"
+        ],
+        "type": "object"
+      },
       "PairingCodeView": {
         "description": "A freshly opened pairing code. It is shown to the admin and never\nstored or logged. `Debug` does not print the code.",
         "properties": {
@@ -811,6 +1250,239 @@
           "hold_vehicles"
         ],
         "type": "object"
+      },
+      "RecordOrigin": {
+        "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+        "enum": [
+          "real",
+          "sim"
+        ],
+        "type": "string"
+      },
+      "RetentionClass": {
+        "enum": [
+          "flight_events",
+          "audit_events",
+          "sorties",
+          "data_lineage"
+        ],
+        "type": "string"
+      },
+      "RetentionClassView": {
+        "properties": {
+          "adjustable": {
+            "type": "boolean"
+          },
+          "class": {
+            "$ref": "#/components/schemas/RetentionClass"
+          },
+          "default_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "keep_days": {
+            "description": "`null` keeps forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "class",
+          "adjustable"
+        ],
+        "type": "object"
+      },
+      "RetentionDeferral": {
+        "enum": [
+          "backup_missing",
+          "backup_due",
+          "backup_in_future",
+          "backup_running"
+        ],
+        "type": "string"
+      },
+      "RetentionOutcome": {
+        "enum": [
+          "running",
+          "done",
+          "deferred",
+          "failed",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "RetentionRun": {
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted": {
+            "items": {
+              "$ref": "#/components/schemas/ClassDeletion"
+            },
+            "type": "array"
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RetentionOutcome"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/RetentionTrigger"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "started_at_ms",
+          "outcome",
+          "attempts",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "RetentionSettings": {
+        "additionalProperties": false,
+        "description": "Read by every retention run at its start and by every disk-low check.",
+        "properties": {
+          "audit_events_days": {
+            "description": "Audit rows older than this many days are deleted. 365 to 3650; `null` keeps them forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "disk_low_below_gib": {
+            "description": "A notice is raised when the volume that holds `var` has less free space. 1 to 1024.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flight_events_days": {
+            "description": "GCS events and vehicle messages older than this many days are deleted, except those inside\na held sortie's flight. 90 to 3650; `null` keeps them forever. Required, so leaving it out\nnever means forever.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "flight_events_days",
+          "audit_events_days",
+          "disk_low_below_gib"
+        ],
+        "type": "object"
+      },
+      "RetentionStatus": {
+        "properties": {
+          "blocked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionDeferral"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionClassView"
+            },
+            "type": "array"
+          },
+          "last_run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_due_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageUsage"
+          }
+        },
+        "required": [
+          "classes",
+          "storage"
+        ],
+        "type": "object"
+      },
+      "RetentionTrigger": {
+        "enum": [
+          "schedule",
+          "person"
+        ],
+        "type": "string"
       },
       "SecretInfo": {
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
@@ -1001,7 +1673,7 @@
           {
             "properties": {
               "doc": {
-                "$ref": "#/components/schemas/NoSettingsYet"
+                "$ref": "#/components/schemas/BackupSettings"
               },
               "section": {
                 "enum": [
@@ -1214,6 +1886,101 @@
         "required": [
           "base_version",
           "settings"
+        ],
+        "type": "object"
+      },
+      "StartBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "include_sortie_archives": {
+            "description": "Overrides the schedule setting for this run.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "StorageArea": {
+        "properties": {
+          "area": {
+            "$ref": "#/components/schemas/StorageAreaName"
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "area",
+          "bytes",
+          "files"
+        ],
+        "type": "object"
+      },
+      "StorageAreaName": {
+        "enum": [
+          "sorties",
+          "sortie_cache",
+          "database",
+          "models",
+          "terrain",
+          "world_packages",
+          "basemap"
+        ],
+        "type": "string"
+      },
+      "StorageUsage": {
+        "properties": {
+          "areas": {
+            "items": {
+              "$ref": "#/components/schemas/StorageArea"
+            },
+            "type": "array"
+          },
+          "disk_low": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disk_low_below_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "free_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "measured_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "measured_at_ms",
+          "areas",
+          "disk_low_below_bytes"
         ],
         "type": "object"
       },
@@ -1592,6 +2359,110 @@
           }
         ],
         "summary": "Every row matching the filters, newest first, as CSV for a spreadsheet: UTF-8 with a byte\norder mark, every cell quoted, and a cell that a spreadsheet would run as a formula prefixed\nwith `'`."
+      }
+    },
+    "/api/platform/v1/backups": {
+      "get": {
+        "operationId": "get_backups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The schedule, the running and last runs, the deferral, and the kept backups."
+      },
+      "post": {
+        "operationId": "post_backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartBackup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`maintenance_blocked` with `params.blockers`; `backup_in_progress` with `params.run_id`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "507": {
+            "description": "`insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a backup now, unless a vehicle may be armed."
       }
     },
     "/api/platform/v1/first-run": {
@@ -2208,6 +3079,125 @@
         "summary": "Readiness. 503 `gcs_not_ready` carries the same fields in `params`."
       }
     },
+    "/api/platform/v1/inbox": {
+      "get": {
+        "operationId": "get_inbox",
+        "parameters": [
+          {
+            "description": "Only notices older than this id.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 to 200. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The caller's notices of the last 7 days, newest first."
+      }
+    },
+    "/api/platform/v1/inbox/{id}/read": {
+      "post": {
+        "operationId": "read_notice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`notice_not_found`: no notice by that id for the caller"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Marks one of the caller's notices read. Marking it again keeps the first time."
+      }
+    },
     "/api/platform/v1/install-token": {
       "get": {
         "operationId": "get_install_token",
@@ -2330,6 +3320,96 @@
           }
         ],
         "summary": "This PC's network adapters and their addresses."
+      }
+    },
+    "/api/platform/v1/retention": {
+      "get": {
+        "operationId": "get_retention",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The policy per class, the last run, why runs are blocked, and the storage usage."
+      }
+    },
+    "/api/platform/v1/retention/run": {
+      "post": {
+        "operationId": "run_retention",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionRun"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`retention_running`; `retention_deferred` with `params.reason`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a run now."
       }
     },
     "/api/platform/v1/service-tokens": {

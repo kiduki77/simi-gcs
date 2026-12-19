@@ -293,11 +293,15 @@ impl Deletions {
         if request.keys.len() > MAX_KEYS {
             return Err(RecordsError::TooManySorties { max: MAX_KEYS });
         }
-        let mut seen = HashSet::new();
+        // A key that parses is the same sortie under every spelling of its device id.
+        let (mut parsed, mut unparsed) = (HashSet::new(), HashSet::new());
         let keys: Vec<SortieDeleteKey> = request
             .keys
             .into_iter()
-            .filter(|key| seen.insert((key.device_id.clone(), key.sortie_id.clone())))
+            .filter(|key| match parse_key(&key.device_id, &key.sortie_id) {
+                Some(sortie) => parsed.insert(sortie),
+                None => unparsed.insert((key.device_id.clone(), key.sortie_id.clone())),
+            })
             .collect();
         let (answer, answered) = oneshot::channel();
         let (inner, actor, confirm_last_copy) = (
@@ -954,7 +958,7 @@ fn parse_cursor(cursor: &str) -> Option<(i64, String, String)> {
         (status = 200, body = SortieDeletion),
         (status = 400, description = "invalid_reason"),
         (status = 404, description = "sortie_not_held"),
-        (status = 409, description = "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, last_copy_unconfirmed or sortie_changed"),
+        (status = 409, description = "retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, last_copy_unconfirmed or sortie_changed"),
         (status = 500, description = "internal_error"),
     ))]
 pub(crate) async fn delete_sortie(

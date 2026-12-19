@@ -21,6 +21,8 @@ numpy==2.5.4
 packaging==26.2
 pillow==13.0.0
 pluggy==1.6.0
+# psutil: the old survey_block_allocation imports it to size its worker pool.
+psutil==7.2.2
 pycparser==3.0
 pydantic==2.14.1
 pydantic-core==2.50.1

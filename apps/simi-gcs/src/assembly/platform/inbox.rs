@@ -42,16 +42,19 @@ use crate::assembly::stream::{CLOSE_RESYNC, FRAME_EVERY, GcsStreamMessage, Platf
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod own_tests;
+
 /// The `inbox` read-mark table.
 pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("platform_inbox", ["0003_inbox"]);
+    simi_store::migrations!("platform_inbox", ["0005_inbox"]);
 
 /// Notices older than this are neither listed nor counted.
 const WINDOW: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEFAULT_PAGE: u32 = 50;
 const MAX_PAGE: u32 = 200;
 /// Rows one poll query reads; a poll repeats the query until it reads fewer.
-const POLL_ROWS: usize = 512;
+const POLL_ROWS: u32 = 512;
 /// Published notices the book keeps. A fleet-wide link loss is tens.
 const BOOK: usize = 256;
 
@@ -110,6 +113,8 @@ pub struct NoticeView {
     pub at_wall: i64,
     pub kind: NoticeKind,
     pub severity: NoticeSeverity,
+    /// `null` for a GCS notice.
+    #[schema(required = true)]
     pub sysid: Option<u8>,
     pub origin: RecordOrigin,
     /// The event's params. `records_dropped` adds `dropped`, `events` or `messages`.
@@ -225,7 +230,8 @@ struct Inner {
     /// The newest event id the poll has read past.
     cursor: Mutex<i64>,
     book: watch::Sender<NoticeBook>,
-    forwarded: watch::Receiver<Option<i64>>,
+    #[cfg(test)]
+    forwarded: watch::Sender<Option<i64>>,
 }
 
 impl Inbox {
@@ -245,14 +251,19 @@ impl Inbox {
                 )?)
             })
             .await?;
-        let (forwarded_tx, forwarded) = watch::channel(None);
-        tokio::spawn(forward_signups(accounts.signups(), recorder, forwarded_tx));
+        let forwarded = watch::Sender::new(None);
+        tokio::spawn(forward_signups(
+            accounts.signups(),
+            recorder,
+            forwarded.clone(),
+        ));
         Ok(Inbox {
             inner: Arc::new(Inner {
                 store,
                 accounts,
                 cursor: Mutex::new(cursor),
                 book: watch::Sender::new(NoticeBook::default()),
+                #[cfg(test)]
                 forwarded,
             }),
         })
@@ -292,7 +303,7 @@ impl Inbox {
                 }
             };
             *cursor = through;
-            let more = notices.len() == POLL_ROWS;
+            let more = notices.len() == POLL_ROWS as usize;
             if !notices.is_empty() {
                 self.inner.book.send_modify(|book| book.publish(notices));
             }
@@ -308,8 +319,9 @@ impl Inbox {
     }
 
     /// The id of the last signup request handed to the recorder. `None` before the first.
+    #[cfg(test)]
     pub fn signups_forwarded(&self) -> watch::Receiver<Option<i64>> {
-        self.inner.forwarded.clone()
+        self.inner.forwarded.subscribe()
     }
 
     /// `GET /inbox` and `POST /inbox/{id}/read`, to nest under `/api/platform/v1`.
@@ -455,7 +467,7 @@ fn recorded_since(conn: &Connection, after: i64) -> Result<(Vec<NoticeView>, i64
         .query_map(params![after, newest, POLL_ROWS], notice_of)?
         .collect::<Result<_, _>>()?;
     let through = match notices.last() {
-        Some(last) if notices.len() == POLL_ROWS => last.id,
+        Some(last) if notices.len() == POLL_ROWS as usize => last.id,
         _ => newest,
     };
     Ok((notices, through))

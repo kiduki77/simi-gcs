@@ -25,10 +25,15 @@ pub struct DeployableModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateError {
     UnknownModel,
-    ModelRevoked { revoked_at_ms: i64 },
+    ModelRevoked {
+        revoked_at_ms: i64,
+    },
     ModelArchived,
     ApprovalRequired,
     SignerTrustUnavailable,
+    /// The model store is unavailable (missing, foreign, unreadable, unreachable, unwritable
+    /// or linked).
+    StoreUnavailable,
     Storage,
 }
 

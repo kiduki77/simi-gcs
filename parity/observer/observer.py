@@ -175,6 +175,9 @@ class Observer:
     def fence_items(self, sysid: int) -> list[MissionItem]:
         return self._download(sysid, mavlink.MAV_MISSION_TYPE_FENCE)
 
+    def rally_items(self, sysid: int) -> list[MissionItem]:
+        return self._download(sysid, mavlink.MAV_MISSION_TYPE_RALLY)
+
     def param(self, sysid: int, name: str) -> float | int:
         vehicle = self._vehicle(sysid)
         with self._subscription() as inbox:
@@ -199,7 +202,8 @@ class Observer:
 
     def _download(self, sysid: int, mission_type: int) -> list[MissionItem]:
         vehicle = self._vehicle(sysid)
-        kind = "fence" if mission_type == mavlink.MAV_MISSION_TYPE_FENCE else "mission"
+        kind = {mavlink.MAV_MISSION_TYPE_FENCE: "fence", mavlink.MAV_MISSION_TYPE_RALLY: "rally"}.get(
+            mission_type, "mission")
 
         def addressed(name: str) -> Callable[[Any], bool]:
             return lambda m: (m.get_type() == name and m.get_srcSystem() == sysid

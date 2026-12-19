@@ -154,6 +154,34 @@ pub fn record_local_audit(
     insert_accepted(tx, LOCAL_ACTOR, kind, target, params)
 }
 
+/// [`record_audit`] for a change the server makes on its own, such as the retention job, with
+/// `system:<name>` as the actor.
+pub fn record_system_audit(
+    tx: &Transaction<'_>,
+    name: &str,
+    kind: EventKind,
+    target: &str,
+    params: &serde_json::Value,
+) -> rusqlite::Result<()> {
+    insert_accepted(tx, &format!("system:{name}"), kind, target, params)
+}
+
+/// Deletes up to `limit` audit rows stamped before `cutoff` (the `at` column's ISO text) whose
+/// id is at most `max_id`, oldest id first. Returns how many went. Only the retention job calls
+/// it, and it audits the deletion in the same transaction.
+pub fn prune_audit_before(
+    tx: &Transaction<'_>,
+    cutoff: &str,
+    max_id: i64,
+    limit: usize,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        "DELETE FROM audit_events WHERE id IN (
+             SELECT id FROM audit_events WHERE at < ?1 AND id <= ?2 ORDER BY id LIMIT ?3)",
+        (cutoff, max_id, i64::try_from(limit).unwrap_or(i64::MAX)),
+    )
+}
+
 fn insert_accepted(
     tx: &Transaction<'_>,
     actor: &str,

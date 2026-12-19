@@ -59,7 +59,7 @@ pub enum Actor {
 
 impl Actor {
     /// The `actor` column of an audit row.
-    pub(crate) fn audit_name(actor: Option<&Actor>) -> String {
+    pub fn audit_name(actor: Option<&Actor>) -> String {
         match actor {
             Some(Actor::User { username, .. }) => format!("user:{username}"),
             Some(Actor::Service { name, .. }) => format!("service:{name}"),

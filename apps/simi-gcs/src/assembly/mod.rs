@@ -12,6 +12,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 pub mod roi_preview;
+mod safety;
 pub mod sim_host;
 mod spatial;
 mod stream;
@@ -87,6 +88,10 @@ pub struct Domains<'a> {
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
     pub health: &'a platform::health::Health,
+    /// Retention runs, storage usage and the disk-low notice.
+    pub retention: &'a platform::retention::Retention,
+    /// Scheduled and immediate backups.
+    pub backups: &'a platform::backup::Backups,
     pub host: &'a platform::Host,
     pub first_run: &'a platform::first_run::FirstRun,
     pub terrain: &'a ops_mission::terrain::Terrain,
@@ -101,10 +106,14 @@ pub struct Domains<'a> {
     pub archive_checks: &'a ops_records::check::ArchiveChecks,
     /// The derived sortie cache's filler.
     pub sortie_cache: &'a ops_records::cache::FillerHandle,
+    /// Sortie export and import.
+    pub sortie_archives: &'a ops_records::archive_io::SortieArchives,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
     /// Every user's notices and the stream's notice book.
     pub inbox: &'a platform::inbox::Inbox,
+    /// Derived sortie data: the map tracks the sortie queries read.
+    pub derived_cache: &'a ops_records::cache::SortieCache,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -133,6 +142,8 @@ pub fn assemble(
         ops,
         studio_link,
         health,
+        retention,
+        backups,
         host,
         first_run,
         terrain,
@@ -142,15 +153,19 @@ pub fn assemble(
         deletions,
         archive_checks,
         sortie_cache,
+        sortie_archives,
         video,
         basemap,
         inbox,
+        derived_cache,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
     let reader = Reader::new(Arc::new(SystemClock));
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
+    let sortie_queries = ops_records::query_routes(store.clone(), derived_cache.clone());
+    let lineage = ops_records::lineage_routes(store.clone(), sortie_archives.context());
     let sorties = ops_records::Sorties::new(
         store.clone(),
         Arc::new(records::AgentSorties {
@@ -166,6 +181,13 @@ pub fn assemble(
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
+    let survey_runs =
+        ops_mission::survey::fleet_run::SurveyRuns::new(Arc::new(terrain.clone()), None);
+    let roads: Arc<dyn ops_mission::road_zones::RoadData> =
+        Arc::new(ops_mission::road_zones::KeptRoads {
+            packages: world_packages.clone(),
+            spatial: spatial.clone(),
+        });
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
@@ -177,6 +199,24 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
+    let safety = safety::routes(
+        ops,
+        store.clone(),
+        library.clone(),
+        params.clone(),
+        param_writes.clone(),
+    );
+    let calibrations = fleet_setup::calibration::Calibrations::new(
+        param_writes.clone(),
+        ops.guard.clone(),
+        Arc::new(SystemClock),
+        ops.manager.subscribe_frames(),
+    );
+    let setup = fleet_setup::Setup::new(
+        param_writes.clone(),
+        Arc::new(fleet::RegistryDesigns(registry.clone())),
+        Arc::new(SystemClock),
+    );
     let api = Api::new(ApiContext::new(store, Arc::new(accounts.clone())))
         .nest(ASSISTANT_API, assistant.routes())
         .nest(AUTH_API, accounts.routes())
@@ -199,7 +239,9 @@ pub fn assemble(
                     spatial: spatial.subscribe(),
                     video: video.subscribe(),
                     basemap: basemap.subscribe(),
+                    survey_runs: survey_runs.subscribe(),
                     param_fetches: params.subscribe(),
+                    calibrations: calibrations.subscribe(),
                     retrievals: retrievals.subscribe(),
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
@@ -257,6 +299,8 @@ pub fn assemble(
         .nest(FLEET_API, agent.provisioning_routes(ops.guard.clone()))
         .nest(FLEET_API, params.routes())
         .nest(FLEET_API, param_writes.routes())
+        .nest(FLEET_API, calibrations.routes())
+        .nest(FLEET_API, setup.routes())
         .nest(OPS_API, links::routes(ops))
         .nest(
             OPS_API,
@@ -276,10 +320,13 @@ pub fn assemble(
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(OPS_API, basemap::routes(basemap))
+        .nest(OPS_API, ops_mission::survey::fleet_run::routes(survey_runs))
+        .nest(OPS_API, ops_mission::road_zones::routes(roads))
         .nest(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(OPS_API, safety)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
@@ -302,6 +349,7 @@ pub fn assemble(
         .nest(OPS_API, video.routes())
         .nest(OPS_API, video.hook_routes())
         .nest(OPS_API, ops_records::sortie_routes(sorties))
+        .nest(OPS_API, sortie_queries)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))
@@ -310,8 +358,15 @@ pub fn assemble(
             ops_records::archive_check_routes(archive_checks.clone()),
         )
         .nest(OPS_API, ops_records::cache_routes(sortie_cache.clone()))
+        .nest(
+            OPS_API,
+            ops_records::archive_routes(sortie_archives.clone()),
+        )
+        .nest(OPS_API, lineage)
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
+        .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
+        .nest(PLATFORM_API, platform::backup::routes(backups.clone()))
         .nest(PLATFORM_API, platform::host_routes(host.clone()))
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())

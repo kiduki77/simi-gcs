@@ -4,6 +4,70 @@
  */
 
 export interface paths {
+    "/api/fleet/v1/ai-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ai_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/model-store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["move_store"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/model-store/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adopt_store"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/ai-settings/thresholds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_thresholds"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/candidates/{device_id}/hidden": {
         parameters: {
             query?: never;
@@ -84,6 +148,38 @@ export interface paths {
          */
         post: operations["enroll"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/model-record-signers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_record_signers"];
+        put?: never;
+        post: operations["add_record_signer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/model-record-signers/{fingerprint}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_record_signer"];
         options?: never;
         head?: never;
         patch?: never;
@@ -242,6 +338,23 @@ export interface paths {
             cookie?: never;
         };
         get: operations["evidence_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/models/{sha256}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads the model file. `HEAD` answers the headers only. */
+        get: operations["download"];
         put?: never;
         post?: never;
         delete?: never;
@@ -671,6 +784,67 @@ export interface paths {
         patch: operations["patch_vehicle"];
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/baseline/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes the previewed baseline rows as one parameter batch. Refused when the vehicle does not
+         *     match the baseline, lacks one of its parameters, or a safety parameter differs, before the
+         *     digest is compared.
+         */
+        post: operations["baseline_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/calibrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a calibration of a disarmed vehicle. An ArduCopter gyro, level or accelerometer start
+         *     comes back already `succeeded` or `failed`, because the vehicle answers after the work.
+         */
+        post: operations["start_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/calibrations/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ends a running session. The answer claims no more than the vehicle said: a PX4 session stays
+         *     `running` until the vehicle reports the cancel.
+         */
+        post: operations["cancel_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/config": {
         parameters: {
             query?: never;
@@ -880,6 +1054,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/param-compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The linked design's values for the vehicle's firmware beside the vehicle's current values. */
+        get: operations["param_compare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/param-proposal/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes the picked rows that differ as one parameter batch, after checking the vehicle is
+         *     linked to the proposal's design and runs its firmware, and that every picked row may be
+         *     written.
+         */
+        post: operations["proposal_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/param-proposal/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The proposal's rows beside the vehicle's values, which of them can be picked, and the plan for
+         *     the picked rows.
+         */
+        post: operations["proposal_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/params": {
         parameters: {
             query?: never;
@@ -977,6 +1209,87 @@ export interface paths {
          *     409 `capability_missing` names a profile or service the agent does not offer.
          */
         post: operations["provisioning_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/rc-calibration/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes the RC ranges a running RC session measured, with the newest sample as trim, and ends
+         *     the session.
+         */
+        post: operations["apply_rc_calibration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/reboot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reboots a disarmed vehicle's autopilot. A running calibration session ends first. Afterwards
+         *     the parameter list is gone until it is fetched again from the restarted vehicle.
+         */
+        post: operations["reboot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/setup-wizard/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes the previewed change list as one parameter batch, refused while the vehicle is armed or
+         *     its armed state is unknown. The answers are evaluated again on what the vehicle shows now; the
+         *     rows must have the preview's `plan_digest`.
+         */
+        post: operations["setup_wizard_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/setup-wizard/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The wizard's questions for this vehicle, its prefills and matching baselines, and the change
+         *     list the answers make.
+         */
+        post: operations["setup_wizard_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1119,6 +1432,8 @@ export interface components {
         };
         /** @enum {string} */
         AirframeKind: "quad" | "hexa" | "octo";
+        /** @enum {string} */
+        AnswerOrigin: "operator" | "vehicle" | "baseline";
         /** @description The approval the caller sees beside a preview. */
         ApprovalView: {
             /** @description An admin approved the document this preview shows. */
@@ -1189,6 +1504,45 @@ export interface components {
          * @example 2026-12-08T09:00:00.000Z
          */
         AuditTime: string;
+        BaselineApplyBody: {
+            baseline_id: string;
+            /** @description The `plan_digest` of the baseline as the wizard preview listed it. */
+            plan_digest: string;
+        };
+        /**
+         * @description Why `baseline/apply` will not write a baseline the vehicle matches.
+         * @enum {string}
+         */
+        BaselineBlock: "not_editable" | "missing_parameters" | "safety_rows";
+        BaselineSummary: {
+            id: string;
+            notes?: string | null;
+            provenance: components["schemas"]["Provenance"];
+            title: string;
+        };
+        /** @description A matching baseline with the rows that make the vehicle match it. */
+        BaselineView: components["schemas"]["BaselineSummary"] & {
+            blocked?: components["schemas"]["BaselineBlock"] | null;
+            /** @description Send it to `baseline/apply` to write exactly these rows. */
+            plan_digest: string;
+            rows: components["schemas"]["SetupPlanRow"][];
+        };
+        /** @enum {string} */
+        BatteryStatus: "receiving" | "unavailable";
+        BatteryView: {
+            /** Format: double */
+            current_a?: number | null;
+            /**
+             * @description Battery inputs or parameters still missing: unanswered numbers, a parameter the vehicle
+             *     lacks, the battery count or source.
+             */
+            issues: string[];
+            /** Format: double */
+            remaining_pct?: number | null;
+            status: components["schemas"]["BatteryStatus"];
+            /** Format: double */
+            voltage_v?: number | null;
+        };
         BodyPosition: {
             /** Format: double */
             down_m: number;
@@ -1196,6 +1550,43 @@ export interface components {
             forward_m: number;
             /** Format: double */
             right_m: number;
+        };
+        /** @enum {string} */
+        CalibrationKind: "gyro" | "level" | "accel" | "compass" | "rc";
+        /** @enum {string} */
+        CalibrationNote: "may_still_calibrate" | "result_may_be_applied";
+        CalibrationStartBody: {
+            kind: components["schemas"]["CalibrationKind"];
+        };
+        /** @enum {string} */
+        CalibrationState: "running" | "succeeded" | "failed" | "cancelled" | "unanswered" | "rejected" | "link_lost" | "interrupted" | "ended_by_reboot";
+        CalibrationView: {
+            compasses: components["schemas"]["CompassView"][];
+            /** Format: int64 */
+            deadline_at: number;
+            /** Format: int64 */
+            ended_at?: number | null;
+            firmware: components["schemas"]["ParamFirmware"];
+            /** Format: int64 */
+            id: number;
+            /** @description The guard's reason when `state` is `interrupted`. */
+            interrupted_reason?: string | null;
+            kind: components["schemas"]["CalibrationKind"];
+            /** @description The vehicle's STATUSTEXT lines since the start, newest last, at most 60. */
+            messages: string[];
+            note?: components["schemas"]["CalibrationNote"] | null;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            rc_channels: components["schemas"]["RcChannelView"][];
+            /** @description `None` when the vehicle cannot confirm it. */
+            rc_input_restored?: boolean | null;
+            reboot: components["schemas"]["RebootAdvice"];
+            /** Format: int64 */
+            started_at: number;
+            state: components["schemas"]["CalibrationState"];
+            /** Format: int32 */
+            sysid: number;
+            vehicle_said?: string | null;
         };
         CandidateVisibility: {
             hidden: boolean;
@@ -1214,6 +1605,33 @@ export interface components {
                 [key: string]: string[];
             };
             services?: string[];
+        };
+        CompareRow: {
+            /**
+             * Format: double
+             * @description `None` when the vehicle has no such parameter.
+             */
+            current?: number | null;
+            /** Format: double */
+            design_value: number;
+            name: string;
+            /** @description A failsafe, geofence, return or arming parameter. */
+            safety: boolean;
+            /** @description Whether the row may be picked for a write: on the vehicle, and not a safety parameter. */
+            selectable: boolean;
+            state: components["schemas"]["CompareState"];
+        };
+        /** @enum {string} */
+        CompareState: "same" | "differs" | "missing_on_vehicle";
+        CompassView: {
+            /** Format: float */
+            fitness?: number | null;
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            progress_pct?: number | null;
+            /** @description The vehicle's MAG_CAL_STATUS without its prefix, such as `success` or `failed_radius`. */
+            status?: string | null;
         };
         /** @enum {string} */
         CompatibilityAsked: "reached" | "unreachable" | "timed_out" | "not_asked";
@@ -1439,6 +1857,8 @@ export interface components {
             /** @description By design id and revision. */
             designs: components["schemas"]["DesignInfo"][];
         };
+        /** @enum {string} */
+        DesignMatch: "linked" | "other" | "none";
         /** @description A companion device this GCS paired. */
         Device: {
             /** @description Where its agent listens, `ip:port`. */
@@ -1525,6 +1945,15 @@ export interface components {
              */
             value?: number | null;
         };
+        /** @description What a prefill was read from. */
+        Evidence: {
+            name: string;
+            source: components["schemas"]["EvidenceSource"];
+            value: components["schemas"]["EvidenceValue"];
+        };
+        /** @enum {string} */
+        EvidenceSource: "parameter" | "sys_status" | "telemetry" | "baseline";
+        EvidenceValue: number | string;
         /**
          * @description Why a preview leaves a vehicle out.
          * @enum {string}
@@ -1671,6 +2100,27 @@ export interface components {
             uploaded_by: string;
             version?: string | null;
         };
+        ModelAiSettings: {
+            model_store: components["schemas"]["ModelStoreView"];
+            thresholds: components["schemas"]["ModelAiThresholds"];
+        };
+        ModelAiThresholds: {
+            /**
+             * Format: double
+             * @description 0 to 100.
+             */
+            drop_pct: number;
+            /**
+             * Format: double
+             * @description Above 0, at most 1.
+             */
+            fps_ratio: number;
+            /**
+             * Format: int32
+             * @description 1 to 10 000.
+             */
+            latency_ms: number;
+        };
         ModelApproval: {
             /** @enum {string} */
             state: "pending";
@@ -1804,6 +2254,8 @@ export interface components {
         ModelEvidenceSigner: {
             /** @description Lowercase hex sha256 of the certificate DER. */
             fingerprint: string;
+            /** @description The record-trust list entry's name while the list holds this fingerprint. */
+            listed_name?: string | null;
             /** @description The pairing token's name while the pairing is live. */
             paired_name?: string | null;
             trusted: boolean;
@@ -1858,6 +2310,25 @@ export interface components {
             /** Format: int32 */
             pass: number;
         };
+        ModelRecordSigner: {
+            /** Format: int64 */
+            added_at_ms: number;
+            added_by: string;
+            fingerprint: string;
+            name: string;
+        };
+        ModelRecordSignerAdded: {
+            created: boolean;
+            signer: components["schemas"]["ModelRecordSigner"];
+        };
+        ModelRecordSignerList: {
+            /** @description Newest first. */
+            signers: components["schemas"]["ModelRecordSigner"][];
+        };
+        ModelRecordSignerRequest: {
+            fingerprint: string;
+            name: string;
+        };
         ModelRevocation: {
             /** Format: int64 */
             at_ms: number;
@@ -1870,6 +2341,87 @@ export interface components {
         ModelRevokeResult: {
             approval: components["schemas"]["ModelApprovalView"];
             changed: boolean;
+        };
+        ModelStoreMove: components["schemas"]["ModelStoreMoveState"] & {
+            /** Format: int64 */
+            started_at_ms: number;
+            started_by: string;
+            target: string;
+        };
+        ModelStoreMoveFailure: {
+            /** @enum {string} */
+            reason: "source_corrupt";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "source_missing";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "source_unreadable";
+            sha256: string;
+        } | {
+            /** @enum {string} */
+            reason: "insufficient_storage";
+        } | {
+            /** @enum {string} */
+            reason: "io";
+        } | {
+            /** @enum {string} */
+            reason: "stopped";
+        };
+        ModelStoreMoveRequest: {
+            discard_missing?: boolean;
+            path: string;
+        };
+        ModelStoreMoveState: {
+            /** Format: int64 */
+            copied_bytes: number;
+            /** @enum {string} */
+            state: "copying";
+            /** Format: int64 */
+            total_bytes: number;
+        } | {
+            /** Format: int64 */
+            at_ms: number;
+            discarded: string[];
+            /** @enum {string} */
+            state: "done";
+        } | (components["schemas"]["ModelStoreMoveFailure"] & {
+            /** Format: int64 */
+            at_ms: number;
+        } & {
+            /** @enum {string} */
+            state: "failed";
+        });
+        ModelStoreState: {
+            /** @enum {string} */
+            state: "available";
+        } | {
+            reason: components["schemas"]["ModelStoreUnavailableReason"];
+            /** @enum {string} */
+            state: "unavailable";
+        };
+        /** @enum {string} */
+        ModelStoreUnavailableReason: "missing" | "not_this_store" | "unreadable" | "unreachable" | "unwritable" | "linked";
+        ModelStoreView: {
+            default: boolean;
+            /**
+             * Format: int64
+             * @description `None` when unreadable, slower than 2 s, or the store is unavailable.
+             */
+            free_bytes?: number | null;
+            move?: components["schemas"]["ModelStoreMove"] | null;
+            /** @description Absolute, as configured. */
+            path: string;
+            /** @description The folder the last move left with its files. */
+            previous_path?: string | null;
+            state: components["schemas"]["ModelStoreState"];
+            /**
+             * Format: int64
+             * @description Sum of model sizes from gcs.db.
+             */
+            used_bytes: number;
         };
         ModelStudioRun: {
             instance_id: string;
@@ -2020,6 +2572,15 @@ export interface components {
             status_line?: string | null;
             tested_from: components["schemas"]["TestedFrom"];
         };
+        /** @description A battery input answered with a number. */
+        NumberInput: {
+            integer: boolean;
+            /** Format: double */
+            max: number;
+            /** Format: double */
+            min: number;
+            unit: string;
+        };
         /** @description A station a vehicle offers now. */
         OfferedStation: {
             id: components["schemas"]["StationId"];
@@ -2089,6 +2650,22 @@ export interface components {
             name: string;
             /** Format: double */
             value: number;
+        };
+        ParamCompareView: {
+            /** @enum {string} */
+            state: "no_design";
+        } | {
+            design: components["schemas"]["VehicleDesignRef"];
+            /** @enum {string} */
+            state: "no_values";
+        } | {
+            design: components["schemas"]["VehicleDesignRef"];
+            firmware: components["schemas"]["ParamFirmware"];
+            /** Format: int64 */
+            list_revision: number;
+            rows: components["schemas"]["CompareRow"][];
+            /** @enum {string} */
+            state: "compared";
         };
         /** @description Why a fetch ended without a list. */
         ParamFetchFailure: {
@@ -2384,6 +2961,18 @@ export interface components {
             /** @description Units in use, oldest first. */
             units: components["schemas"]["PayloadUnit"][];
         };
+        /**
+         * @description An answer the vehicle or a baseline gives before the operator does. With
+         *     `needs_confirmation` it only pre-selects and never counts as an answer.
+         */
+        Prefill: {
+            answer: string;
+            evidence: components["schemas"]["Evidence"][];
+            needs_confirmation: boolean;
+            source: components["schemas"]["PrefillSource"];
+        };
+        /** @enum {string} */
+        PrefillSource: "vehicle" | "baseline";
         /** @description What to draw the regions over. */
         PreviewSource: {
             /** @enum {string} */
@@ -2460,6 +3049,41 @@ export interface components {
             /** @description The step: `applying`, `applied`, or `not_applied`. */
             word?: string | null;
         };
+        ProposalApplyBody: {
+            confirm_out_of_range?: boolean;
+            plan_digest: string;
+            proposal: Record<string, unknown>;
+            /** @description 1 to 256 parameter names of the proposal. */
+            selected: string[];
+        };
+        ProposalPreviewBody: {
+            /** @description A `ParamProposal` as its file holds it. */
+            proposal: Record<string, unknown>;
+            /** @description The rows to plan. Without it, nothing is planned. */
+            selected?: string[] | null;
+        };
+        ProposalRow: {
+            blocked_by?: components["schemas"]["RowBlock"] | null;
+            /** Format: double */
+            current?: number | null;
+            name: string;
+            /** Format: double */
+            proposed: number;
+            range?: components["schemas"]["ParamRange"] | null;
+            reason: string;
+            safety: boolean;
+            selectable: boolean;
+            source: string;
+            state: components["schemas"]["CompareState"];
+        };
+        ProposalView: {
+            design_match: components["schemas"]["DesignMatch"];
+            firmware_match: boolean;
+            plan?: components["schemas"]["SetupPlanView"] | null;
+            rows: components["schemas"]["ProposalRow"][];
+        };
+        /** @enum {string} */
+        Provenance: "sitl_example" | "vetted";
         /** @description One change the agent plans. */
         ProvisioningChange: {
             capability: string;
@@ -2512,6 +3136,76 @@ export interface components {
             /** @description The token of the preview being confirmed. */
             token: string;
         };
+        QuestionView: {
+            answer?: string | null;
+            answer_origin?: components["schemas"]["AnswerOrigin"] | null;
+            /** @description The option, or the number, the vehicle holds now. */
+            current_answer?: string | null;
+            key: string;
+            /** @description The answer writes `parameter`. */
+            managed: boolean;
+            number?: components["schemas"]["NumberInput"] | null;
+            /** @description The choices this vehicle's firmware can take. A number input takes `unknown` or a number. */
+            options: string[];
+            parameter?: string | null;
+            prefill?: components["schemas"]["Prefill"] | null;
+            section: components["schemas"]["Section"];
+        };
+        /** @description What an RC apply wrote. Every row carries the value it replaced. */
+        RcApplied: {
+            outcome: components["schemas"]["RcApplyOutcome"];
+            /** @description In write order: by channel, then MIN, MAX, TRIM. */
+            rows: components["schemas"]["RcRow"][];
+            skipped: components["schemas"]["RcSkipped"][];
+        };
+        RcApplyBody: {
+            /** Format: int64 */
+            session_id: number;
+        };
+        /** @enum {string} */
+        RcApplyOutcome: "applied" | "stopped";
+        RcChannelView: {
+            /** Format: int32 */
+            channel: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            max: number;
+            /** Format: int32 */
+            min: number;
+        };
+        RcRow: {
+            /** Format: int32 */
+            channel: number;
+            name: string;
+            outcome: components["schemas"]["RcRowOutcome"];
+            /** Format: double */
+            previous: number;
+            /** Format: double */
+            read_back?: number | null;
+            /** Format: double */
+            value: number;
+        };
+        /** @enum {string} */
+        RcRowOutcome: "written" | "rejected" | "unknown" | "not_attempted";
+        /** @enum {string} */
+        RcSkipReason: "no_travel" | "out_of_range" | "parameter_missing";
+        RcSkipped: {
+            /** Format: int32 */
+            channel: number;
+            reason: components["schemas"]["RcSkipReason"];
+        };
+        RebootAccepted: {
+            outcome: components["schemas"]["RebootOutcome"];
+        };
+        /** @enum {string} */
+        RebootAdvice: "none" | "advised" | "required";
+        RebootBody: {
+            /** @description The operator states that the vehicle's links drop while it restarts. */
+            link_drop_acknowledged: boolean;
+        };
+        /** @enum {string} */
+        RebootOutcome: "accepted";
         /** @enum {string} */
         RegionMode: "include" | "exclude";
         RegistryList: {
@@ -2595,6 +3289,11 @@ export interface components {
             /** @description 3 to 32 `[x, y]` points. */
             points: number[][];
         };
+        /**
+         * @description Why a proposal row cannot be picked.
+         * @enum {string}
+         */
+        RowBlock: "design_mismatch" | "firmware_mismatch" | "safety" | "missing_on_vehicle";
         RtkDeleted: {
             /** @description The sites that used the profile and now have none. */
             released_sites: components["schemas"]["SiteProfileId"][];
@@ -2759,6 +3458,28 @@ export interface components {
             installed_version?: number | null;
             reference: string;
         };
+        /** @enum {string} */
+        Section: "profile" | "hardware" | "power" | "navigation" | "control" | "mission" | "safety";
+        SectionView: {
+            answered: number;
+            key: components["schemas"]["Section"];
+            total: number;
+        };
+        SensorView: {
+            name: string;
+            /** @description `ok`, `fail` or `disabled`. */
+            state: string;
+        };
+        /** @description The batch an apply wrote. */
+        SetupApplied: {
+            /**
+             * @description `applied`, or `stopped` at the first row that did not land as asked. Revert with
+             *     `POST .../params/batch/{id}/revert`.
+             */
+            batch: components["schemas"]["ParamBatchView"];
+            /** @description A row written takes effect only after the autopilot restarts. */
+            reboot_required: boolean;
+        };
         SetupGroup: {
             items: components["schemas"]["SetupItem"][];
             key: string;
@@ -2768,9 +3489,61 @@ export interface components {
             /** @description The vehicle's parameter for this item. */
             param: string;
         };
+        /** @description A planned row of the parameter batch, and why the wizard plans it. */
+        SetupPlanRow: components["schemas"]["ParamPlanRow"] & {
+            answer?: string | null;
+            baseline_id?: string | null;
+            question?: string | null;
+            /** @description A failsafe, geofence, return or arming parameter. */
+            safety: boolean;
+        };
+        SetupPlanView: {
+            /** @description Send it back with the same answers to apply exactly these rows. */
+            plan_digest: string;
+            /** @description By name. Empty when the answers change nothing. */
+            rows: components["schemas"]["SetupPlanRow"][];
+            /** @description Parameters asked for that already hold the value. */
+            unchanged: string[];
+        };
         SetupSection: {
             groups: components["schemas"]["SetupGroup"][];
             key: string;
+        };
+        SetupWizardApplyBody: {
+            answers: {
+                [key: string]: string;
+            };
+            confirm_out_of_range?: boolean;
+            /** @description The `plan.plan_digest` of the preview being confirmed. */
+            plan_digest: string;
+        };
+        SetupWizardBody: {
+            /** @description Answers by question key, at most 64, each key and answer at most 32 characters. */
+            answers: {
+                [key: string]: string;
+            };
+        };
+        /** @description The wizard as answered so far on this vehicle. */
+        SetupWizardView: {
+            baseline?: components["schemas"]["BaselineSummary"] | null;
+            /**
+             * @description Shipped baselines this vehicle matches, each with the rows that would make the vehicle
+             *     match it.
+             */
+            baselines: components["schemas"]["BaselineView"][];
+            battery: components["schemas"]["BatteryView"];
+            /** @description Every visible question answered and no answer invalid. */
+            complete: boolean;
+            /** @description Apply needs the vehicle's own firmware series in the descriptions. */
+            editable: boolean;
+            firmware: components["schemas"]["ParamFirmware"];
+            invalid_answers: string[];
+            metadata_support: components["schemas"]["MetadataSupport"];
+            plan: components["schemas"]["SetupPlanView"];
+            questions: components["schemas"]["QuestionView"][];
+            sections: components["schemas"]["SectionView"][];
+            unanswered: string[];
+            vehicle_facts: components["schemas"]["VehicleFacts"];
         };
         /**
          * @description What a signing run does to each vehicle.
@@ -3088,6 +3861,27 @@ export interface components {
             /** Format: int32 */
             revision: number;
         };
+        VehicleFacts: {
+            /**
+             * Format: int32
+             * @description The one cell count the pack voltage fits, on PX4.
+             */
+            battery_cells_suggestion?: number | null;
+            /** Format: double */
+            battery_voltage_v?: number | null;
+            /** @description Gyro, accelerometer, compass or RC sensors that report a failure. */
+            calibration_flags: string[];
+            firmware: components["schemas"]["ParamFirmware"];
+            sensors: components["schemas"]["SensorView"][];
+            support: components["schemas"]["MetadataSupport"];
+            /**
+             * Format: int32
+             * @description Always `None`: the GCS keeps no MAV_TYPE for a vehicle whose profile resolved.
+             */
+            vehicle_type?: number | null;
+            /** @description Such as `4.5.7`. `None` until the vehicle says its version. */
+            version?: string | null;
+        };
         /** @description What was on a vehicle at one time, with the stations it offers now. */
         VehicleMounts: {
             at: components["schemas"]["AuditTime"];
@@ -3321,6 +4115,221 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    ai_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAiSettings"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    move_store: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelStoreMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The path is the current store */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description The move started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description `model_store_busy` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_model_store_path` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_storage` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    adopt_store: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelStoreView"];
+                };
+            };
+            /** @description `model_store_not_adoptable` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_thresholds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelAiThresholds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAiThresholds"];
+                };
+            };
+            /** @description `invalid_ai_thresholds` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     hide_candidate: {
         parameters: {
             query?: never;
@@ -3541,6 +4550,152 @@ export interface operations {
             };
         };
     };
+    list_record_signers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_record_signer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelRecordSignerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerAdded"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSignerAdded"];
+                };
+            };
+            /** @description `record_signer_exists` or `too_many_record_signers` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_record_signer` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_record_signer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fingerprint: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecordSigner"];
+                };
+            };
+            /** @description `unknown_record_signer` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list: {
         parameters: {
             query?: never;
@@ -3606,6 +4761,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Model"];
                 };
+            };
+            /** @description `model_revoked` or `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -4107,6 +5276,81 @@ export interface operations {
                 content?: never;
             };
             /** @description `signer_trust_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model file as uploaded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description `unauthenticated` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unknown_model` or `model_file_missing` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_revoked` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_file_corrupt` or `model_file_unreadable` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_downloads_busy` or `model_store_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5622,6 +6866,132 @@ export interface operations {
             };
         };
     };
+    baseline_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BaselineApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalibrationStartBody"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalibrationView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     config_status: {
         parameters: {
             query?: never;
@@ -6137,6 +7507,131 @@ export interface operations {
             };
         };
     };
+    param_compare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParamCompareView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    proposal_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    proposal_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalPreviewBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_params: {
         parameters: {
             query?: never;
@@ -6362,6 +7857,178 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProvisioningPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_rc_calibration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RcApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RcApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reboot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootAccepted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    setup_wizard_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupWizardApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupApplied"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    setup_wizard_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupWizardBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupWizardView"];
                 };
             };
             /** @description ErrorEnvelope */

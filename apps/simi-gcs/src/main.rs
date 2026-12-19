@@ -22,12 +22,14 @@ use tokio::sync::watch;
 use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
 use crate::assembly::ops::{ManagerSigning, Ops, SigningStart};
 use crate::assembly::platform::Host;
+use crate::assembly::platform::backup::{BackupParts, Backups};
 use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
 };
 use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::inbox::Inbox;
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
+use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
 use crate::assembly::studio_link::{self, StudioLink};
@@ -49,6 +51,22 @@ reset-password  Gives <username> a temporary password, printed once, to be
 openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
+
+/// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still
+/// run. Only abandoned I/O is left by then, such as a read stuck on a hung share.
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `future` on the binary's runtime, built by hand and shut down with
+/// [`RUNTIME_SHUTDOWN_TIMEOUT`], so a stuck blocking thread never holds the exit.
+fn run<F: Future>(future: F) -> F::Output {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the tokio runtime starts");
+    let output = runtime.block_on(future);
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    output
+}
 
 enum Command {
     Serve { root: PathBuf },
@@ -79,8 +97,11 @@ fn parse(args: &[String]) -> Option<Command> {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    run(run_command())
+}
+
+async fn run_command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
         Some(Command::Serve { root }) => serve(&root).await,
@@ -131,9 +152,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops_link::MIGRATIONS,
             ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
+            simi_store::lineage::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::settings::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
+            assembly::platform::retention::MIGRATIONS,
+            assembly::platform::backup::MIGRATIONS,
             assembly::platform::inbox::MIGRATIONS,
         ])
         .await?;
@@ -165,7 +189,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     .await?;
     let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, &var, &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
         &var.join("gcs-identity.key"),
         Arc::new(RegistryAgents(registry.clone())),
@@ -264,6 +288,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let retrievals =
         assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
             .await?;
+    let sortie_archives =
+        assembly::records::sortie_archives(&retrievals, &var, &registry, &catalog).await?;
     let records_tasks =
         assembly::records::RecordsTasks::start(retrievals.clone(), &registry, &agent, &ops);
     let landing = records_tasks.auto.landing();
@@ -284,6 +310,15 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     .await?;
     let inbox = Inbox::open(store.clone(), accounts.clone(), ops.recorder.clone()).await?;
     inbox.spawn_poller();
+    let backups =
+        Backups::open(BackupParts::product(store.clone(), &var, ops.guard.clone())).await?;
+    backups.spawn_monitor();
+    let retention = Retention::open(RetentionParts {
+        backup: backups.facts_port(),
+        ..RetentionParts::product(store.clone(), &var, ops.recorder.clone())
+    })
+    .await?;
+    retention.spawn_monitor();
     let web_dir = root.join(&config.web_dir);
     if !web_dir.join("index.html").is_file() {
         tracing::warn!(web_dir = %web_dir.display(), "no index.html, /gcs/ answers 404");
@@ -308,6 +343,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             ops: &ops,
             studio_link: &link,
             health: &health,
+            retention: &retention,
+            backups: &backups,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -317,9 +354,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             deletions: &records_tasks.deletions,
             archive_checks: &records_tasks.checks,
             sortie_cache: &filler.handle(),
+            sortie_archives: &sortie_archives,
             video: &video,
             basemap: &basemap,
             inbox: &inbox,
+            derived_cache: &sortie_cache,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -337,6 +376,14 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     tracing::info!(addr = %listener.local_addr()?, "serving");
     let (listener, listener_lost) = WatchedListener::new(listener, listener::MAX_CONNECTIONS);
     let (stop, stopped) = watch::channel(false);
+    tokio::spawn({
+        let models = models.clone();
+        let stopped = until_stopped(stopped.clone());
+        async move {
+            stopped.await;
+            models.shutdown();
+        }
+    });
     let closing = store.clone();
     let sim_host = SimHost::new(SimHostParts {
         registry: registry.clone(),
@@ -382,6 +429,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let _ = task.await;
     }
     transfer_task.abort();
+    backups.stop().await;
+    retention.stop().await;
     ops.recorder.flush().await;
     records_tasks.stop().await;
     filler.stop().await;
@@ -599,8 +648,11 @@ async fn print_openapi() -> Result<(), Error> {
             ops_link::MIGRATIONS,
             ops_mission::MIGRATIONS,
             ops_records::MIGRATIONS,
+            simi_store::lineage::MIGRATIONS,
             ops_vehicle::fence::MIGRATIONS,
             assembly::platform::first_run::MIGRATIONS,
+            assembly::platform::retention::MIGRATIONS,
+            assembly::platform::backup::MIGRATIONS,
             assembly::platform::inbox::MIGRATIONS,
         ])
         .await?;
@@ -704,8 +756,19 @@ async fn print_openapi() -> Result<(), Error> {
         assembly::records::retrievals(&store, dir.path(), &registry, &agent, &ops, Arc::new(|| {}))
             .await?;
     let (sortie_cache, filler) =
-        assembly::records::sortie_cache(&store, dir.path(), &registry, &ops).await?;
+        assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
     let inbox = Inbox::open(store.clone(), accounts.clone(), ops.recorder.clone()).await?;
+    let backups = Backups::open(BackupParts::product(
+        store.clone(),
+        dir.path(),
+        ops.guard.clone(),
+    ))
+    .await?;
+    let retention = Retention::open(RetentionParts {
+        backup: backups.facts_port(),
+        ..RetentionParts::product(store.clone(), dir.path(), ops.recorder.clone())
+    })
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -732,6 +795,8 @@ async fn print_openapi() -> Result<(), Error> {
                 Arc::new(accounts.clone()),
                 None,
             ),
+            retention: &retention,
+            backups: &backups,
             host: &host,
             first_run: &first_run,
             terrain: &terrain,
@@ -741,14 +806,24 @@ async fn print_openapi() -> Result<(), Error> {
             deletions: &assembly::records::deletions(&retrievals),
             archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
             sortie_cache: &filler.handle(),
+            sortie_archives: &assembly::records::sortie_archives(
+                &retrievals,
+                dir.path(),
+                &registry,
+                &catalog,
+            )
+            .await?,
             video: &video,
             basemap: &basemap,
             inbox: &inbox,
+            derived_cache: &sortie_cache,
         },
         dir.path(),
         AllowedHosts::new(&[]),
     );
     drop(router);
+    backups.stop().await;
+    retention.stop().await;
     filler.stop().await;
     sortie_cache.close().await?;
     basemap.close().await?;

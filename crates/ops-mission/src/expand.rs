@@ -119,6 +119,23 @@ pub(crate) fn expand_order(
     items
 }
 
+/// Where each `Land` of `items` lands, by index: the point and altitude of the positioned item
+/// before it, as the expanded mission carries them. A landing with nothing before it is left out.
+pub(crate) fn landings(
+    items: &[MissionItem],
+    launch: Option<PlanPoint>,
+) -> Vec<(usize, PlanPoint, PlanAltitude)> {
+    let mut last = None;
+    let mut landings = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if let (MissionItem::Land, Some((at, alt))) = (item, last) {
+            landings.push((index, at, alt));
+        }
+        step_items(item, launch, &mut last);
+    }
+    landings
+}
+
 #[expect(
     deprecated,
     reason = "DO_SET_ROI and DO_MOUNT_CONTROL are what the old GCS verified on SITL"

@@ -996,7 +996,7 @@ pub(crate) fn requested_by(actor: &Actor) -> String {
     responses(
         (status = 200, body = SortieRelease),
         (status = 404, description = "sortie_not_held, device_not_paired or sortie_not_on_vehicle"),
-        (status = 409, description = "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"),
+        (status = 409, description = "vehicle_armed, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress, sortie_import_in_progress, release_generation_stale, sortie_partially_downloaded, sortie_not_verified, release_refused_newer_generation, sortie_log_pending, sortie_changed or sortie_released_elsewhere"),
         (status = 500, description = "internal_error"),
         (status = 502, description = "release_unknown, release_not_applied or companion_listing_failed"),
         (status = 503, description = "companion_unreachable"),
