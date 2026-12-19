@@ -4936,6 +4936,29 @@
         ],
         "type": "string"
       },
+      "LastVerify": {
+        "description": "The last finished verify of one upload row. It speaks only for that row.",
+        "properties": {
+          "actor": {
+            "description": "The user name of who verified.",
+            "type": "string"
+          },
+          "at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "result": {
+            "$ref": "#/components/schemas/MissionVerdict"
+          }
+        },
+        "required": [
+          "result",
+          "at_ms",
+          "actor"
+        ],
+        "type": "object"
+      },
       "LayerKind": {
         "enum": [
           "airspace_blocking",
@@ -6703,6 +6726,17 @@
               "null"
             ]
           },
+          "last_verify": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LastVerify",
+                "description": "The last finished verify of this row. It speaks only for this row: whether the vehicle's\nmission is confirmed is the `last_verify` of its newest row a verify compares with."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "library_key": {
             "type": "string"
           },
@@ -6759,6 +6793,76 @@
           "altitude",
           "safety",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "MissionVerdict": {
+        "description": "A verdict as an upload row keeps it.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "match"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "first_seq": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "differs"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "first_seq",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MissionVerification": {
+        "properties": {
+          "read": {
+            "$ref": "#/components/schemas/ReadMission"
+          },
+          "recorded": {
+            "description": "Whether this verify wrote the row's `last_verify`.",
+            "type": "boolean"
+          },
+          "result": {
+            "$ref": "#/components/schemas/VerifyResult"
+          },
+          "upload": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MissionUploadRecord",
+                "description": "The upload row compared with, with its `last_verify` after this verify. `null` when the\nvehicle has no row to compare with."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "result",
+          "read",
+          "recorded"
         ],
         "type": "object"
       },
@@ -9242,6 +9346,39 @@
             "type": "object"
           }
         ]
+      },
+      "ReadMission": {
+        "description": "The mission as the vehicle answered it.",
+        "properties": {
+          "decode_error": {
+            "description": "The codec's error code when `items` is `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "The logical items, `null` when the firmware's codec could not decode the wire.",
+            "items": {
+              "$ref": "#/components/schemas/UploadedItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "wire": {
+            "description": "Every MISSION_ITEM_INT with the vehicle's own seq.",
+            "items": {
+              "$ref": "#/components/schemas/UploadedItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "wire"
+        ],
+        "type": "object"
       },
       "ReadbackView": {
         "description": "The fence and its parameters as read from the vehicle.",
@@ -13787,6 +13924,59 @@
           "motor_stop"
         ],
         "type": "string"
+      },
+      "VerifyResult": {
+        "description": "What one verify found. `first_seq` is a wire seq: on ArduPilot the plan item's index plus one.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "match"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "first_seq": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "differs"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "first_seq",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "no_record"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "WaitReason": {
         "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",
@@ -19289,6 +19479,60 @@
           }
         ],
         "summary": "The vehicle's uploads, newest first, with the wire items each sent."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/verify": {
+      "post": {
+        "operationId": "verify_vehicle_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionVerification"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Reads the vehicle's mission and compares it with the newest upload it may hold. Holds the\nvehicle's upload slot, so an upload and a verify of one vehicle never overlap. The verify runs\nto its end even when the caller goes away."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/onboard-fence": {

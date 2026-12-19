@@ -9,9 +9,9 @@ use ops_api::{Downloaded, LinkUnavailable, MissionError, Sysid};
 use serde::Serialize;
 use serde_json::{Value, json};
 use simi_http::{Actor, DomainError, EventKind, Params, record_audit};
-use simi_mavlink::mavlink::dialects::ardupilotmega::{MISSION_ITEM_INT_DATA, MavCmd, MavFrame};
+use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
 use simi_mavlink::{Firmware, Profile, WireItem};
-use simi_store::rusqlite::params;
+use simi_store::rusqlite::{self, params};
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
 
@@ -34,7 +34,7 @@ pub enum VerifyResult {
 /// A verdict as an upload row keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum Verdict {
+pub enum MissionVerdict {
     Match,
     Differs { first_seq: u32 },
 }
@@ -42,7 +42,7 @@ pub enum Verdict {
 /// The last finished verify of one upload row. It speaks only for that row.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct LastVerify {
-    pub result: Verdict,
+    pub result: MissionVerdict,
     /// Unix milliseconds.
     pub at_ms: i64,
     /// The user name of who verified.
@@ -107,7 +107,7 @@ const fn ardupilot_global(command: MavCmd) -> Rewrite {
     }
 }
 
-#[expect(deprecated, reason = "the planner sends DO_MOUNT_CONTROL")]
+#[expect(deprecated, reason = "the old GCS's rule names DO_MOUNT_CONTROL")]
 const STORAGE_REWRITES: &[Rewrite] = &[
     ardupilot_global(MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH),
     ardupilot_global(MavCmd::MAV_CMD_NAV_DELAY),
@@ -131,15 +131,15 @@ pub(crate) fn compare(
     firmware: Firmware,
     recorded: &[UploadedItem],
     read: &[UploadedItem],
-) -> Verdict {
+) -> MissionVerdict {
     let first =
         (0..recorded.len().max(read.len())).find(|&seq| match (recorded.get(seq), read.get(seq)) {
             (Some(sent), Some(held)) => !same_item(firmware, seq, sent, held),
             _ => true,
         });
     match first {
-        None => Verdict::Match,
-        Some(seq) => Verdict::Differs {
+        None => MissionVerdict::Match,
+        Some(seq) => MissionVerdict::Differs {
             first_seq: seq as u32,
         },
     }
@@ -325,7 +325,7 @@ pub(crate) async fn verify(
     let verdict = if firmware == baseline.firmware {
         compare(firmware, &baseline.wire, &read.wire)
     } else {
-        Verdict::Differs { first_seq: 0 }
+        MissionVerdict::Differs { first_seq: 0 }
     };
     let last = LastVerify {
         result: verdict,
@@ -343,8 +343,8 @@ pub(crate) async fn verify(
     }
     Ok(MissionVerification {
         result: match verdict {
-            Verdict::Match => VerifyResult::Match,
-            Verdict::Differs { first_seq } => VerifyResult::Differs { first_seq },
+            MissionVerdict::Match => VerifyResult::Match,
+            MissionVerdict::Differs { first_seq } => VerifyResult::Differs { first_seq },
         },
         upload: Some(baseline.record),
         read,
@@ -356,9 +356,7 @@ fn read_mission(downloaded: Downloaded<Vec<WireItem>>) -> ReadMission {
     let wire = downloaded
         .wire
         .iter()
-        .map(|item: &MISSION_ITEM_INT_DATA| {
-            uploaded_item(u32::from(item.seq), &WireItem::from_wire(item))
-        })
+        .map(|item| uploaded_item(u32::from(item.seq), &WireItem::from_wire(item)))
         .collect();
     let (items, decode_error) = match downloaded.decoded {
         Ok(items) => (Some(uploaded_items(&items)), None),
@@ -421,8 +419,8 @@ async fn keep(
 ) -> Result<(), StoreError> {
     let text = json!(last).to_string();
     let (result, first_seq) = match last.result {
-        Verdict::Match => ("match", None),
-        Verdict::Differs { first_seq } => ("differs", Some(first_seq)),
+        MissionVerdict::Match => ("match", None),
+        MissionVerdict::Differs { first_seq } => ("differs", Some(first_seq)),
     };
     let audit = json!({
         "sysid": sysid.get(),
@@ -439,9 +437,7 @@ async fn keep(
                 params![id, text],
             )?;
             if changed != 1 {
-                return Err(StoreError::Sqlite(
-                    simi_store::rusqlite::Error::QueryReturnedNoRows,
-                ));
+                return Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
             }
             record_audit(tx, &actor, VERIFY, &target, &audit)?;
             Ok(())
@@ -496,15 +492,18 @@ mod tests {
     #[test]
     fn the_same_mission_matches_and_empty_matches_empty() {
         for firmware in [Firmware::ArduPilot, Firmware::Px4] {
-            assert_eq!(compare(firmware, &mission(), &mission()), Verdict::Match);
-            assert_eq!(compare(firmware, &[], &[]), Verdict::Match);
+            assert_eq!(
+                compare(firmware, &mission(), &mission()),
+                MissionVerdict::Match
+            );
+            assert_eq!(compare(firmware, &[], &[]), MissionVerdict::Match);
         }
     }
 
     #[test]
     fn a_missing_or_extra_item_differs_at_its_seq() {
         let sent = mission();
-        let differs = |first_seq| Verdict::Differs { first_seq };
+        let differs = |first_seq| MissionVerdict::Differs { first_seq };
         assert_eq!(compare(Firmware::Px4, &sent, &sent[..2]), differs(2));
         assert_eq!(compare(Firmware::Px4, &sent[..3], &sent), differs(3));
         assert_eq!(compare(Firmware::Px4, &sent, &[]), differs(0));
@@ -518,16 +517,16 @@ mod tests {
         });
         assert_eq!(
             compare(Firmware::ArduPilot, &mission(), &home),
-            Verdict::Match
+            MissionVerdict::Match
         );
         assert_eq!(
             compare(Firmware::Px4, &mission(), &home),
-            Verdict::Differs { first_seq: 0 }
+            MissionVerdict::Differs { first_seq: 0 }
         );
         let other = with(|items| items[0].command = MavCmd::MAV_CMD_NAV_TAKEOFF as u32);
         assert_eq!(
             compare(Firmware::ArduPilot, &mission(), &other),
-            Verdict::Differs { first_seq: 0 }
+            MissionVerdict::Differs { first_seq: 0 }
         );
     }
 
@@ -537,19 +536,19 @@ mod tests {
             |seq: usize| with(|items| items[seq].frame = MavFrame::MAV_FRAME_GLOBAL as u32);
         assert_eq!(
             compare(Firmware::ArduPilot, &mission(), &global(2)),
-            Verdict::Match
+            MissionVerdict::Match
         );
         assert_eq!(
             compare(Firmware::ArduPilot, &mission(), &global(3)),
-            Verdict::Match
+            MissionVerdict::Match
         );
         assert_eq!(
             compare(Firmware::Px4, &mission(), &global(2)),
-            Verdict::Differs { first_seq: 2 }
+            MissionVerdict::Differs { first_seq: 2 }
         );
         assert_eq!(
             compare(Firmware::ArduPilot, &global(2), &mission()),
-            Verdict::Differs { first_seq: 2 },
+            MissionVerdict::Differs { first_seq: 2 },
             "frame 0 sent and 2 read is not listed"
         );
     }
@@ -564,16 +563,16 @@ mod tests {
         };
         assert_eq!(
             compare(Firmware::Px4, &loiter(Some(0.0)), &loiter(Some(25.0))),
-            Verdict::Match
+            MissionVerdict::Match
         );
         assert_eq!(
             compare(Firmware::Px4, &loiter(Some(0.0)), &loiter(None)),
-            Verdict::Match
+            MissionVerdict::Match
         );
         let waypoint = with(|items| items[1].param3 = Some(25.0));
         assert_eq!(
             compare(Firmware::Px4, &mission(), &waypoint),
-            Verdict::Differs { first_seq: 1 }
+            MissionVerdict::Differs { first_seq: 1 }
         );
     }
 
@@ -598,7 +597,11 @@ mod tests {
         for (name, edit, matches) in cases {
             let held = with(|items| edit(&mut items[1]));
             let verdict = compare(Firmware::ArduPilot, &mission(), &held);
-            assert_eq!(verdict == Verdict::Match, matches, "{name}: {verdict:?}");
+            assert_eq!(
+                verdict == MissionVerdict::Match,
+                matches,
+                "{name}: {verdict:?}"
+            );
         }
     }
 
