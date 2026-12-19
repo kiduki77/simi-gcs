@@ -5,7 +5,8 @@
 //! The vehicle port answers its state from the fake board (firmware, version, epoch) unless a test
 //! overrides it, gives a home where told, and receives a mission the way the link does: encoded by
 //! the firmware's codec, so `received` is what MISSION_ITEM_INT carried. Its send can be held, so a
-//! test acts between the safety push and the mission transaction without sleeping.
+//! test acts between the safety push and the mission transaction without sleeping. Its mission
+//! clear (G4-11) is counted, can fail, and can be held the same way.
 //!
 //! Shared with `apps/simi-gcs/tests` through `#[path]`, so it uses no crate `simi-gcs` lacks.
 
@@ -255,6 +256,10 @@ pub struct FakeUploads {
     /// Sends that reached the port, counted before they are held.
     reached: watch::Sender<usize>,
     open: watch::Sender<bool>,
+    clear_faults: Mutex<VecDeque<MissionError>>,
+    /// Clears that reached the port, counted before they are held.
+    clears: watch::Sender<usize>,
+    clear_open: watch::Sender<bool>,
 }
 
 impl FakeUploads {
@@ -272,6 +277,9 @@ impl FakeUploads {
             faults: Mutex::new(VecDeque::new()),
             reached: watch::Sender::new(0),
             open: watch::Sender::new(true),
+            clear_faults: Mutex::new(VecDeque::new()),
+            clears: watch::Sender::new(0),
+            clear_open: watch::Sender::new(true),
         }
     }
 
@@ -309,6 +317,30 @@ impl FakeUploads {
     pub async fn reached(&self, count: usize) {
         let mut reached = self.reached.subscribe();
         let _ = reached.wait_for(|reached| *reached >= count).await;
+    }
+
+    /// The next clears fail with these, in order.
+    pub fn fail_clears(&self, faults: impl IntoIterator<Item = MissionError>) {
+        self.clear_faults.lock().unwrap().extend(faults);
+    }
+
+    pub fn hold_clears(&self) {
+        self.clear_open.send_replace(false);
+    }
+
+    pub fn release_clears(&self) {
+        self.clear_open.send_replace(true);
+    }
+
+    /// Waits until `count` clears reached the port.
+    pub async fn clears_reached(&self, count: usize) {
+        let mut clears = self.clears.subscribe();
+        let _ = clears.wait_for(|clears| *clears >= count).await;
+    }
+
+    /// Clears that reached the port, whatever their result.
+    pub fn clears(&self) -> usize {
+        *self.clears.borrow()
     }
 
     pub fn logical(&self) -> Vec<Vec<WireItem>> {
@@ -396,6 +428,20 @@ impl UploadVehicle for FakeUploads {
                 .map_err(MissionError::Codec)?;
             self.received.lock().unwrap().push(wire);
             Ok(())
+        })
+    }
+
+    fn clear_mission(&self, id: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
+        assert_eq!(id.get(), S1);
+        Box::pin(async move {
+            self.clears.send_modify(|clears| *clears += 1);
+            let mut open = self.clear_open.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            self.clear_faults
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map_or(Ok(()), Err)
         })
     }
 }
@@ -633,6 +679,11 @@ impl UploadRig {
     /// `POST /vehicles/1/mission`.
     pub async fn upload(&self, body: &Value) -> (u16, Value) {
         self.call("POST", UPLOAD, Some(body)).await
+    }
+
+    /// `DELETE /vehicles/1/mission`.
+    pub async fn clear(&self) -> (u16, Value) {
+        self.call("DELETE", UPLOAD, None).await
     }
 
     /// Saves [`hop`] and uploads it with [`request`].

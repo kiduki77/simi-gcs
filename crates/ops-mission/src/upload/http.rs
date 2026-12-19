@@ -1,5 +1,5 @@
-//! `POST /vehicles/{sysid}/mission` and `GET /vehicles/{sysid}/mission/uploads` under
-//! `/api/ops/v1`.
+//! `POST /vehicles/{sysid}/mission`, `DELETE /vehicles/{sysid}/mission` and
+//! `GET /vehicles/{sysid}/mission/uploads` under `/api/ops/v1`.
 
 use std::sync::Arc;
 
@@ -59,6 +59,11 @@ pub fn routes(api: UploadApi) -> Routes {
         audit: Audit::NotAudited("the upload writes its own rows with the sysid"),
         assistant: AssistantClass::Forbidden,
     };
+    let clear = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("the clear writes its own row with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
     let list = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
@@ -66,6 +71,7 @@ pub fn routes(api: UploadApi) -> Routes {
     };
     Routes::new()
         .route(simi_http::handler!(upload_vehicle_mission), upload)
+        .route(simi_http::handler!(clear_vehicle_mission), clear)
         .route(simi_http::handler!(list_vehicle_uploads), list)
         .with_state(Uploads {
             api,
@@ -171,6 +177,19 @@ async fn upload_vehicle_mission(
         Ok(record) => Ok(Json(record?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
+}
+
+/// Clears the mission on a vehicle on the ground. Onboard fences and rally points stay. The
+/// clear runs to its end even when the caller goes away.
+#[utoipa::path(delete, path = "/vehicles/{sysid}/mission",
+    params(("sysid" = u8, Path)),
+    responses((status = 204)))]
+async fn clear_vehicle_mission(
+    _actor: Actor,
+    State(_uploads): State<Uploads>,
+    Path(_sysid): Path<u8>,
+) -> Result<StatusCode, ApiError> {
+    todo!("G4-11")
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

@@ -147,6 +147,10 @@ impl UploadVehicle for VehicleUpload {
     ) -> BoxFuture<'a, Result<(), MissionError>> {
         Box::pin(self.manager.upload_mission(sysid, items))
     }
+
+    fn clear_mission(&self, _sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
+        todo!("G4-11")
+    }
 }
 
 /// Spec appendix C-1 to C-4 arrive with G5-30. Until then every mission passes.

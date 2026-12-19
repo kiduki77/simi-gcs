@@ -96,6 +96,10 @@ pub trait UploadVehicle: Send + Sync {
         items: &'a [WireItem],
         pushed: &'a HeldPush,
     ) -> BoxFuture<'a, Result<(), MissionError>>;
+
+    /// MISSION_CLEAR_ALL for the mission only; onboard fences and rally points stay. `Ok` only on
+    /// an ACCEPTED ACK.
+    fn clear_mission(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>>;
 }
 
 /// The pre-upload checks of spec appendix C-1 to C-4 (G5-30). A refusal is 409 with its code and
