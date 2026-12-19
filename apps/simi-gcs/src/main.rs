@@ -28,6 +28,7 @@ use crate::assembly::platform::first_run::{
     FirstRun, NetworkBinding, RESTART_EXIT_CODE, RestartRequest,
 };
 use crate::assembly::platform::health::{Health, ScrapeToken};
+use crate::assembly::platform::inbox::Inbox;
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
@@ -158,6 +159,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             assembly::platform::first_run::MIGRATIONS,
             assembly::platform::retention::MIGRATIONS,
             assembly::platform::backup::MIGRATIONS,
+            assembly::platform::inbox::MIGRATIONS,
         ])
         .await?;
     ops_mission::upload::mark_interrupted(&store).await?;
@@ -318,6 +320,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         assembly::platform::settings::Settings::new(store.clone()),
     )
     .await?;
+    let inbox = Inbox::open(store.clone(), accounts.clone(), ops.recorder.clone()).await?;
+    inbox.spawn_poller();
     let backups =
         Backups::open(BackupParts::product(store.clone(), &var, ops.guard.clone())).await?;
     backups.spawn_monitor();
@@ -365,6 +369,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             sortie_archives: &sortie_archives,
             video: &video,
             basemap: &basemap,
+            inbox: &inbox,
             derived_cache: &sortie_cache,
         },
         &web_dir,
@@ -660,6 +665,7 @@ async fn print_openapi() -> Result<(), Error> {
             assembly::platform::first_run::MIGRATIONS,
             assembly::platform::retention::MIGRATIONS,
             assembly::platform::backup::MIGRATIONS,
+            assembly::platform::inbox::MIGRATIONS,
         ])
         .await?;
     // The sweep at open reads the models table, so it opens after the migrations.
@@ -763,6 +769,7 @@ async fn print_openapi() -> Result<(), Error> {
             .await?;
     let (sortie_cache, filler) =
         assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
+    let inbox = Inbox::open(store.clone(), accounts.clone(), ops.recorder.clone()).await?;
     let backups = Backups::open(BackupParts::product(
         store.clone(),
         dir.path(),
@@ -821,6 +828,7 @@ async fn print_openapi() -> Result<(), Error> {
             .await?,
             video: &video,
             basemap: &basemap,
+            inbox: &inbox,
             derived_cache: &sortie_cache,
         },
         dir.path(),

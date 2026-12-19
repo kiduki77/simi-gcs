@@ -1864,6 +1864,24 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/PlatformMessage"
+              },
+              "type": {
+                "enum": [
+                  "platform"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2501,6 +2519,104 @@
             "type": "object"
           }
         ]
+      },
+      "NoticeFrame": {
+        "description": "A new notice on the app stream, decided for the connection's user.",
+        "properties": {
+          "notice": {
+            "$ref": "#/components/schemas/NoticeView"
+          },
+          "sound": {
+            "description": "Play the sound. Never without a toast, never for `info`.",
+            "type": "boolean"
+          },
+          "toast": {
+            "description": "Show it as a toast.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "notice",
+          "toast",
+          "sound"
+        ],
+        "type": "object"
+      },
+      "NoticeKind": {
+        "description": "What an inbox notice is about. Keys the notification preferences.",
+        "enum": [
+          "link_lost",
+          "geofence_breached",
+          "signup_requested",
+          "archive_problems_found",
+          "video_server_restarted",
+          "records_dropped"
+        ],
+        "type": "string"
+      },
+      "NoticeSeverity": {
+        "enum": [
+          "critical",
+          "warning",
+          "info"
+        ],
+        "type": "string"
+      },
+      "NoticeView": {
+        "description": "One notice, built from one recorded event.",
+        "properties": {
+          "at_wall": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The event's id in `gcs_events`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NoticeKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/RecordOrigin"
+          },
+          "params": {
+            "description": "The event's params. `records_dropped` adds `dropped`, `events` or `messages`.",
+            "type": "object"
+          },
+          "read_at": {
+            "description": "Unix milliseconds. `null` while unread.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "severity": {
+            "$ref": "#/components/schemas/NoticeSeverity"
+          },
+          "sysid": {
+            "description": "`null` for a GCS notice.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at_wall",
+          "kind",
+          "severity",
+          "sysid",
+          "origin",
+          "params",
+          "read_at"
+        ],
+        "type": "object"
       },
       "Observed_Altitude": {
         "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
@@ -4013,6 +4129,31 @@
         ],
         "type": "object"
       },
+      "PlatformMessage": {
+        "description": "Messages for one user: each goes only to that user's connections.",
+        "oneOf": [
+          {
+            "description": "A new inbox notice, with whether this user toasts and sounds it.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/NoticeFrame",
+                "description": "A new inbox notice, with whether this user toasts and sounds it."
+              },
+              "type": {
+                "enum": [
+                  "notice"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Position": {
         "description": "WGS84 degrees.",
         "properties": {
@@ -4169,6 +4310,14 @@
           "none",
           "advised",
           "required"
+        ],
+        "type": "string"
+      },
+      "RecordOrigin": {
+        "description": "Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.",
+        "enum": [
+          "real",
+          "sim"
         ],
         "type": "string"
       },

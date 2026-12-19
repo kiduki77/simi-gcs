@@ -267,7 +267,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recorded GCS events, newest first. */
+        /** Recorded GCS events, newest first. `signup_requested` rows are listed to admins only. */
         get: operations["list_events"];
         put?: never;
         post?: never;
@@ -2787,7 +2787,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered" | "signup_requested";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -7168,7 +7168,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered" | "signup_requested";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;

@@ -281,6 +281,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's notices of the last 7 days, newest first. */
+        get: operations["get_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/inbox/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Marks one of the caller's notices read. Marking it again keeps the first time. */
+        post: operations["read_notice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/install-token": {
         parameters: {
             query?: never;
@@ -736,6 +770,20 @@ export interface components {
         };
         /** @enum {string} */
         HoldReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        InboxPage: {
+            /**
+             * Format: int64
+             * @description Pass as `before` for the next older page. `null` on the last page.
+             */
+            next_before: number | null;
+            /** @description Newest first. */
+            notices: components["schemas"]["NoticeView"][];
+            /**
+             * Format: int32
+             * @description Unread notices of the listed kinds in the window, on every page.
+             */
+            unread: number;
+        };
         InstallTokenReport: {
             /**
              * @description Who else can read it: SDDL trustees on Windows (`BU`, `AU`, `WD`, ...), `group` and
@@ -844,6 +892,41 @@ export interface components {
         /** @description The document of a section whose owner has not added fields yet: `{}`. */
         NoSettingsYet: Record<string, unknown>;
         /**
+         * @description What an inbox notice is about. Keys the notification preferences.
+         * @enum {string}
+         */
+        NoticeKind: "link_lost" | "geofence_breached" | "signup_requested" | "archive_problems_found" | "video_server_restarted" | "records_dropped";
+        /** @enum {string} */
+        NoticeSeverity: "critical" | "warning" | "info";
+        /** @description One notice, built from one recorded event. */
+        NoticeView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_wall: number;
+            /**
+             * Format: int64
+             * @description The event's id in `gcs_events`.
+             */
+            id: number;
+            kind: components["schemas"]["NoticeKind"];
+            origin: components["schemas"]["RecordOrigin"];
+            /** @description The event's params. `records_dropped` adds `dropped`, `events` or `messages`. */
+            params: Record<string, unknown>;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while unread.
+             */
+            read_at: number | null;
+            severity: components["schemas"]["NoticeSeverity"];
+            /**
+             * Format: int32
+             * @description `null` for a GCS notice.
+             */
+            sysid: number | null;
+        };
+        /**
          * @description A freshly opened pairing code. It is shown to the admin and never
          *     stored or logged. `Debug` does not print the code.
          */
@@ -890,6 +973,11 @@ export interface components {
              */
             vehicle_actors: number;
         };
+        /**
+         * @description Whether an event is about a real vehicle or a sim one. Events about the GCS itself are real.
+         * @enum {string}
+         */
+        RecordOrigin: "real" | "sim";
         /** @enum {string} */
         RetentionClass: "flight_events" | "audit_events" | "sorties" | "data_lineage";
         RetentionClassView: {
@@ -1964,6 +2052,106 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReadyState"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_inbox: {
+        parameters: {
+            query?: {
+                /** @description Only notices older than this id. */
+                before?: number;
+                /** @description 1 to 200. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxPage"];
+                };
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    read_notice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `notice_not_found`: no notice by that id for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
