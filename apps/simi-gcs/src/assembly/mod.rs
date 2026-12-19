@@ -162,6 +162,7 @@ pub fn assemble(
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
     let sortie_queries = ops_records::query_routes(store.clone(), derived_cache.clone());
+    let lineage = ops_records::lineage_routes(store.clone(), sortie_archives.context());
     let sorties = ops_records::Sorties::new(
         store.clone(),
         Arc::new(records::AgentSorties {
@@ -356,10 +357,7 @@ pub fn assemble(
             OPS_API,
             ops_records::archive_routes(sortie_archives.clone()),
         )
-        .nest(
-            OPS_API,
-            ops_records::lineage_routes(store.clone(), sortie_archives.context()),
-        )
+        .nest(OPS_API, lineage)
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
