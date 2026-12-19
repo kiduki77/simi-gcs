@@ -27,6 +27,7 @@ use utoipa::openapi::OpenApi;
 use crate::cards::{CARD_RULE, Draft, MAX_BASIS_PER_CARD, is_confirmation};
 use crate::evidence::EvidenceRow;
 use crate::provider::{CITE_RULE, VEHICLE_RULE};
+use crate::survey::TurnSurvey;
 
 /// Tool calls one turn may make.
 pub const MAX_CALLS_PER_TURN: usize = 8;
@@ -424,6 +425,16 @@ pub(crate) enum CallError {
     /// A card call setting a `confirm` or `confirm_*` field: a card never stands in for a
     /// human's confirmation.
     ConfirmationRefused,
+    /// A survey change to a field the model may not set.
+    SurveyFieldNotSettable,
+    /// A survey number the operator did not write this turn, or a cleared battery limit.
+    SurveyValueNotSaid,
+    /// A survey change after this turn's plan call took its snapshot.
+    SurveyDraftFrozen,
+    /// Another run holds the planner. Its id is never passed on.
+    SurveyRunBusy,
+    /// The turn ended while the call ran.
+    TurnEnded,
 }
 
 impl CallError {
@@ -440,6 +451,11 @@ impl CallError {
             CallError::UnknownCard => "unknown_card",
             CallError::InvalidBasis => "invalid_basis",
             CallError::ConfirmationRefused => "card_confirmation_refused",
+            CallError::SurveyFieldNotSettable => "survey_field_not_settable",
+            CallError::SurveyValueNotSaid => "survey_value_not_said",
+            CallError::SurveyDraftFrozen => "survey_draft_frozen",
+            CallError::SurveyRunBusy => "survey_run_busy",
+            CallError::TurnEnded => "assistant_turn_ended",
         }
     }
 }
@@ -504,6 +520,22 @@ impl Toolbox {
         body: Option<&Map<String, Value>>,
         session: &Secret,
     ) -> Sent {
+        self.exchange(method, uri, body, session, MAX_RESULT_BYTES)
+            .await
+    }
+
+    /// One request to a constant path as the operator whose session cookie is `session`,
+    /// reading at most `cap` bytes of the answer: the consent read, and the survey planner's
+    /// start, read and cancel. The answer's body is `None` when it is empty, not JSON, or past
+    /// `cap`.
+    pub(crate) async fn exchange(
+        &self,
+        method: &Method,
+        uri: &str,
+        body: Option<&Map<String, Value>>,
+        session: &Secret,
+        cap: usize,
+    ) -> Sent {
         let built = match body {
             Some(body) => request(method, uri, session)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -523,7 +555,7 @@ impl Toolbox {
             .await
             .unwrap_or_else(|never| match never {});
         let status = response.status().as_u16();
-        let body = axum::body::to_bytes(response.into_body(), MAX_RESULT_BYTES)
+        let body = axum::body::to_bytes(response.into_body(), cap)
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -709,6 +741,8 @@ pub(crate) struct Grant {
     session: Secret,
     pub(crate) role: Role,
     calls: Mutex<GrantCalls>,
+    /// The survey draft of a turn that carries one.
+    pub(crate) survey: Option<TurnSurvey>,
 }
 
 #[derive(Default)]
@@ -723,11 +757,12 @@ struct GrantCalls {
 }
 
 impl Grant {
-    pub(crate) fn new(session: Secret, role: Role) -> Grant {
+    pub(crate) fn new(session: Secret, role: Role, survey: Option<TurnSurvey>) -> Grant {
         Grant {
             session,
             role,
             calls: Mutex::new(GrantCalls::default()),
+            survey,
         }
     }
 

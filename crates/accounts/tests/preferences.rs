@@ -234,6 +234,7 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "external_image_consent": true,
     });
     assert_eq!(saved(&server, &pilot, full.clone()).await, full);
 
@@ -242,6 +243,7 @@ async fn preferences_partial_patch() {
         "theme": "light",
         "basemap": "satellite",
         "start_location": { "lat": 37.5, "lon": 127.0 },
+        "external_image_consent": true,
     });
     assert_eq!(
         saved(&server, &pilot, json!({ "language": "ko" })).await,
@@ -905,7 +907,10 @@ fn preferences_openapi_is_typed() {
     assert_eq!(patch["additionalProperties"], Value::Bool(false));
     assert!(required(patch).is_empty(), "every patch key is optional");
     let properties = patch["properties"].as_object().expect("patch properties");
-    assert_eq!(properties.len(), fields.len(), "{properties:?}");
+    assert_eq!(properties.len(), fields.len() + 1, "{properties:?}");
+    let consent = &properties["external_image_consent"];
+    assert_eq!(consent["type"], "boolean", "{consent}");
+    assert!(!nullable(consent), "consent is never null: {consent}");
     for (field, type_name) in fields {
         let property = &properties[field];
         assert!(
@@ -926,6 +931,11 @@ fn preferences_openapi_is_typed() {
 
     let whole = schema(&doc, "UserPreferences");
     let whole_required = required(whole);
+    assert!(whole_required.contains(&"external_image_consent"));
+    assert_eq!(
+        whole["properties"]["external_image_consent"]["type"],
+        "boolean"
+    );
     for (field, type_name) in fields {
         assert!(whole_required.contains(&field), "{field} is always present");
         assert!(
