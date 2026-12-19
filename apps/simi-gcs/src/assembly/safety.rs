@@ -19,13 +19,14 @@ use ops_api::{
 use ops_link::{LinkManager, RallyItem};
 use ops_mission::Library;
 use ops_mission::plan::{FenceAction, PlanPoint, RallyPoint};
+use ops_mission::safety::fence_rtl::read_shapes;
 use ops_mission::safety::http::SafetyApi;
 use ops_mission::safety::{
-    FenceFault, FenceHash, FenceSet, IndexRefusal, ParamIndex, ParamWrite, PassCache, PortError,
-    RallyFault, Reuse, RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity, VehicleTurns,
-    Wanted, verify_safety,
+    FenceFault, FenceHash, FenceSet, FenceShape, IndexRefusal, ParamIndex, ParamWrite, PassCache,
+    PortError, RallyFault, Reuse, RowOutcome, SafetyReader, SafetyVehicle, VehicleIdentity,
+    VehicleTurns, Wanted, verify_safety,
 };
-use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences};
+use ops_vehicle::fence::{BreachAction, OnboardError, OnboardFences, SetHash};
 use ops_vehicle::fresh::fresh_value;
 use simi_http::{Actor, Routes};
 use simi_store::Store;
@@ -178,8 +179,14 @@ impl SafetyReader for VehicleSafety {
         })
     }
 
-    fn download_fence(&self, _sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>> {
-        todo!("G4-37: download the fence, read its shapes and hash the wire")
+    fn download_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>> {
+        Box::pin(async move {
+            let downloaded = self.manager.download_fence(sysid).await?;
+            Ok(FenceSet {
+                shapes: read_shapes(&downloaded.wire),
+                hash: fence_hash(SetHash::stored(&downloaded.wire)),
+            })
+        })
     }
 }
 
@@ -286,17 +293,31 @@ impl SafetyVehicle for VehicleSafety {
         })
     }
 
-    fn planned_fence(&self, _sysid: Sysid, _names: Vec<FenceName>) -> Result<FenceSet, FenceFault> {
-        todo!("G4-37: the registry's planned fence item set and its hash")
+    fn planned_fence(&self, sysid: Sysid, names: Vec<FenceName>) -> Result<FenceSet, FenceFault> {
+        let (polygons, hash) = self
+            .onboard
+            .planned(sysid, names)
+            .map_err(|error| fence_fault(sysid, error))?;
+        Ok(FenceSet {
+            shapes: Ok(polygons.into_iter().map(FenceShape::Polygon).collect()),
+            hash: fence_hash(hash),
+        })
     }
 
     fn fence_holds(
         &self,
-        _sysid: Sysid,
-        _expected: FenceHash,
-        _action: FenceAction,
+        sysid: Sysid,
+        expected: FenceHash,
+        action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>> {
-        todo!("G4-37: compare the read-back with the judged hash")
+        Box::pin(async move {
+            let expected =
+                SetHash::parse(expected.as_str()).expect("a fence hash is 64 hex digits");
+            self.onboard
+                .holds(sysid, expected, breach_action(action))
+                .await
+                .map_err(|error| fence_fault(sysid, error))
+        })
     }
 
     fn upload_fence(
@@ -364,6 +385,10 @@ fn port_error(sysid: Sysid, error: WriteError) -> PortError {
         | WriteError::PlanDigestMismatch
         | WriteError::BatchNotFound => PortError::EpochChanged,
     }
+}
+
+fn fence_hash(hash: SetHash) -> FenceHash {
+    FenceHash::parse(&hash.hex()).expect("a SetHash is 64 lowercase hex digits")
 }
 
 fn breach_action(action: FenceAction) -> BreachAction {

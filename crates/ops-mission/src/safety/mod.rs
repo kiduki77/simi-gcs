@@ -265,6 +265,11 @@ pub(crate) fn version_text(version: FirmwareVersion) -> String {
 pub struct SafetyPlan {
     pub effective: EffectiveSafety,
     pub warnings: Vec<SafetyWarning>,
+    /// What can cut a return of the mission, for [`fence_rtl::judge_return_fences`].
+    pub(crate) fences: fence_rtl::ReturnFences,
+    /// The judgment found every return inside every acting fence and dropped
+    /// `rtl_fence_not_judged`, so an acknowledgement of it is not unexpected (I6).
+    pub(crate) fences_settled: bool,
     pub(crate) staged: Staged,
     pub(crate) choice: OperatorChoice,
     pub(crate) turn: Turn,
@@ -288,6 +293,9 @@ pub(crate) struct Staged {
     pub vehicle_link_loss: CurrentLinkLoss,
     pub rally_previous: Vec<RallyPoint>,
     pub fence: Option<FenceStage>,
+    /// Without a stage, the hash of the vehicle's fence items as prepare downloaded and judged
+    /// them. The read-back requires the vehicle to still hold them.
+    pub fence_judged: Option<FenceHash>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -296,6 +304,9 @@ pub(crate) struct FenceStage {
     pub action: FenceAction,
     /// The vehicle already held them when prepare asked.
     pub held: bool,
+    /// The hash of the planned fence items prepare judged. The read-back requires the vehicle to
+    /// hold these, never the registry's fences as they are by then.
+    pub judged: FenceHash,
 }
 
 impl Staged {
@@ -889,6 +900,8 @@ struct Survey {
     warnings: Vec<SafetyWarning>,
     rally_previous: Vec<RallyPoint>,
     fence: Option<FenceStage>,
+    fences: fence_rtl::ReturnFences,
+    fence_judged: Option<FenceHash>,
     effective: EffectiveSafety,
 }
 
@@ -937,47 +950,50 @@ async fn survey(
         .download_rally(sysid)
         .await
         .map_err(SafetyError::RallyUnreadable)?;
-    let fence = match profile.fence_action {
+    let (fence, planned) = match profile.fence_action {
         Some(action) => {
             let planned = vehicle
                 .planned_fence(sysid, fences.to_vec())
                 .map_err(SafetyError::FenceFailed)?;
             let held = vehicle
-                .fence_holds(sysid, planned.hash, action)
+                .fence_holds(sysid, planned.hash.clone(), action)
                 .await
                 .map_err(SafetyError::FenceFailed)?;
-            Some(FenceStage {
+            let stage = FenceStage {
                 names: fences.to_vec(),
                 action,
                 held,
-            })
+                judged: planned.hash.clone(),
+            };
+            (Some(stage), Some(planned))
         }
-        None => None,
+        None => (None, None),
     };
-    match mission {
+    let (return_fences, fence_judged) = match mission {
         Some(items) => {
             if let Some(warning) = judge::mission_end_warning(&layout, &read, link_loss, items) {
                 warnings.insert(0, warning);
             }
-            let cut = match judge::fence_cut(identity.firmware, &read, profile) {
-                judge::FenceCut::Never => false,
-                judge::FenceCut::May => true,
-                // A fence that cannot be read may be there (H4).
-                judge::FenceCut::IfOnboardFence => vehicle.download_fence(sysid).await.map_or(
-                    true,
-                    |set| !matches!(set.shapes, Ok(shapes) if shapes.is_empty()),
-                ),
+            let inputs = fence_rtl::FenceInputs {
+                firmware: identity.firmware,
+                version,
+                layout: &layout,
+                read: &read,
+                profile,
             };
-            if cut {
+            let judged = fence_rtl::return_fences(vehicle, sysid, &inputs, planned.as_ref()).await;
+            if judged.0 != fence_rtl::ReturnFences::Never {
                 warnings.push(SafetyWarning::RtlFenceNotJudged);
             }
+            judged
         }
         None => {
             if vehicle.mission_on_vehicle(sysid).await.unwrap_or(true) {
                 warnings.push(SafetyWarning::MissionOnVehicle);
             }
+            (fence_rtl::ReturnFences::Never, None)
         }
-    }
+    };
     let rally = if profile.rally.is_empty() {
         rally_previous.clone()
     } else {
@@ -997,6 +1013,8 @@ async fn survey(
         warnings,
         rally_previous,
         fence,
+        fences: return_fences,
+        fence_judged,
         effective: EffectiveSafety {
             returns,
             rally,
@@ -1038,6 +1056,8 @@ pub async fn prepare_safety(
     Ok(SafetyPlan {
         effective: survey.effective,
         warnings: survey.warnings,
+        fences: survey.fences,
+        fences_settled: false,
         staged: Staged {
             sysid,
             firmware: survey.identity.firmware,
@@ -1053,6 +1073,7 @@ pub async fn prepare_safety(
             sealed: comparisons.sealed,
             rally_previous: survey.rally_previous,
             fence: survey.fence,
+            fence_judged: survey.fence_judged,
         },
         choice,
         turn,

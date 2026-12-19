@@ -68,9 +68,8 @@ impl UnverifiedCause {
             Self::Timeout => UnverifiedKind::Timeout,
             Self::Busy => UnverifiedKind::Busy,
             Self::BatteryMonitorUnsuitable => UnverifiedKind::BatteryMonitorUnsuitable,
-            Self::OnboardDiffers { .. } | Self::OnboardUnreadable { .. } => {
-                todo!("G4-37: onboard causes map to Differs and Unreadable")
-            }
+            Self::OnboardDiffers { .. } => UnverifiedKind::Differs,
+            Self::OnboardUnreadable { .. } => UnverifiedKind::Unreadable,
         }
     }
 }

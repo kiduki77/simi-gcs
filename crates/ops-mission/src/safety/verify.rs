@@ -1,11 +1,13 @@
 //! The last verified push of each vehicle, and the check every GCS mission entry runs against it
-//! (spec C-8): the recorded names read again, by name, and compared within what each records.
+//! (spec C-8): the recorded names read again, by name, and compared within what each records, and
+//! the onboard fence and rally points downloaded and compared with the record (G4-37). The
+//! downloads share one mission transfer slot and run beside the reads, inside the same deadline.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ops_api::{LinkEpoch, ParamName, Sysid, UnverifiedCause};
+use ops_api::{LinkEpoch, MissionError, OnboardItem, ParamName, Sysid, UnverifiedCause};
 use simi_mavlink::ParamValue;
 use simi_store::rusqlite::OptionalExtension;
 use simi_store::{Store, StoreError};
@@ -13,7 +15,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{
     AppliedBuild, Compared, FirmwareName, Holder, ReadCause, SafetyApplied, SafetyField,
-    SafetyReader, VehicleTurns, read_names, version_text,
+    SafetyReader, VehicleTurns, push, read_names, version_text,
 };
 
 /// The whole check, turn and reads included.
@@ -115,14 +117,21 @@ pub async fn verify_safety(
     }
     let expected = expected(&applied).ok_or(UnverifiedCause::NeverPushed)?;
     let names: Vec<ParamName> = expected.iter().map(|(name, ..)| name.clone()).collect();
-    let read = read_names(reader, sysid, &names, Some(deadline))
-        .await
-        .map_err(|failure| match failure.cause {
-            ReadCause::Deadline => UnverifiedCause::Timeout,
-            ReadCause::NoResponse | ReadCause::Link(_) => UnverifiedCause::Unreadable {
-                name: Some(failure.name),
-            },
-        })?;
+    let downloads = async {
+        let fence = reader.download_fence(sysid).await?;
+        Ok::<_, MissionError>((fence, reader.download_rally(sysid).await))
+    };
+    let (read, onboard) = timeout_at(deadline, async {
+        tokio::join!(read_names(reader, sysid, &names, Some(deadline)), downloads)
+    })
+    .await
+    .map_err(|_| UnverifiedCause::Timeout)?;
+    let read = read.map_err(|failure| match failure.cause {
+        ReadCause::Deadline => UnverifiedCause::Timeout,
+        ReadCause::NoResponse | ReadCause::Link(_) => UnverifiedCause::Unreadable {
+            name: Some(failure.name),
+        },
+    })?;
     for (name, wanted, compared) in &expected {
         let matches = read
             .0
@@ -131,6 +140,16 @@ pub async fn verify_safety(
         if !matches {
             return Err(UnverifiedCause::Differs { name: name.clone() });
         }
+    }
+    let unreadable = |item| UnverifiedCause::OnboardUnreadable { item };
+    let differs = |item| UnverifiedCause::OnboardDiffers { item };
+    let (fence, rally) = onboard.map_err(|_| unreadable(OnboardItem::Fence))?;
+    if fence.hash.as_str() != applied.fence_sha256 {
+        return Err(differs(OnboardItem::Fence));
+    }
+    let rally = rally.map_err(|_| unreadable(OnboardItem::Rally))?;
+    if !push::same_rally(&rally, &applied.rally.value) {
+        return Err(differs(OnboardItem::Rally));
     }
     let reserve = applied
         .params
