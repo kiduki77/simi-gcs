@@ -1067,6 +1067,19 @@
         ],
         "type": "string"
       },
+      "SynthesizeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Plain text, at most 500 characters. Newlines are kept; other control characters are\nrefused.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
       "TaskKind": {
         "enum": [
           "lookup",
@@ -1125,6 +1138,25 @@
           "explain",
           "summary",
           "image"
+        ],
+        "type": "object"
+      },
+      "Transcript": {
+        "description": "What a recording said.",
+        "properties": {
+          "audio_seconds": {
+            "description": "The length of the recording, to the millisecond.",
+            "format": "double",
+            "type": "number"
+          },
+          "text": {
+            "description": "Empty when no speech was heard.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "audio_seconds"
         ],
         "type": "object"
       },
@@ -1703,6 +1735,137 @@
           }
         ],
         "summary": "Replace the whole of the settings."
+      }
+    },
+    "/api/assistant/v1/speech/synthesize": {
+      "post": {
+        "operationId": "synthesize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynthesizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "description": "A 16 kHz mono PCM16 WAV's bytes.",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The spoken text"
+          },
+          "422": {
+            "description": "`speech_text_invalid` with `reason`: `empty`, `too_long` or `control_char`"
+          },
+          "429": {
+            "description": "`speech_busy`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`speech_voice_missing` with `reason`: `no_korean_voice`, `unsupported_platform` or `not_connected`; or `speech_synthesis_failed`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Answer text read aloud by a Korean voice installed on this PC, as WAV bytes."
+      }
+    },
+    "/api/assistant/v1/speech/transcribe": {
+      "post": {
+        "operationId": "transcribe",
+        "requestBody": {
+          "content": {
+            "audio/wav": {
+              "schema": {
+                "description": "A 16 kHz mono PCM16 WAV's bytes.",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "At most 30 s of 16 kHz mono PCM16",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transcript"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`speech_audio_too_large`"
+          },
+          "422": {
+            "description": "`speech_audio_invalid` with `reason`: `not_wav`, `not_pcm16`, `not_mono`, `not_16khz` or `empty`"
+          },
+          "429": {
+            "description": "`speech_busy`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`speech_model_missing` or `speech_model_failed`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The Korean text a short recording says, decoded on this PC. Transcribing changes nothing and\nstarts nothing; the client puts the text into a turn."
       }
     },
     "/api/assistant/v1/turns": {

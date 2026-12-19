@@ -1,6 +1,6 @@
 # CI 작업 규칙
 
-- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
+- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업도 모든 PR, `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`)에서 돈다. 저장소가 공개라 Actions 시간 제한이 없다.
@@ -25,6 +25,7 @@
   - 동반 이미지와 PX4 이미지는 buildx와 GitHub Actions 캐시(scope `dx-sky-drone`, `dx-sky-px4`)로 먼저 빌드한다. 하네스와 compose가 같은 builder에서 다시 빌드하므로 층을 그대로 쓴다. 층 캐시는 내용으로 찾으므로 고정 커밋을 옮기면 바뀐 층만 다시 빌드한다. PX4를 처음 빌드하면 30분쯤 걸려서 작업 제한 시간을 90분으로 둔다.
   - `g1_handshake`는 `simi-identity`의 `handshake` 예제를 cargo로 돌린다. 그래서 `rust-toolchain.toml`의 toolchain과 `Swatinem/rust-cache` 캐시를 두고, 시나리오 전에 예제를 빌드한다.
   - `parity/pins.toml`의 고정 이미지는 digest 참조가 save/load를 거치면 사라져서 캐시하지 않고 매번 받는다.
+- `speech.yml`은 Ubuntu에서 실제 음성 모델로 `transcribe_fixture_korean`을 돈다. `crates/assistant/src/voice/`나 녹음 fixture를 바꾼 PR과 매일 밤(03:30 KST)에 돈다. 모델은 `Systran/faster-whisper-medium`의 고정 revision에서 받고 파일마다 크기와 sha256을 맞춰 본다. 받은 모델은 Actions 캐시에 둔다. CTranslate2를 제품과 같이 최적화해 빌드하려고 `--release`로 돈다.
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
 - 로컬에서는 같은 명령을 그대로 돌린다. `cargo xtask <gen|graph>`는 `.cargo/config.toml`의 별칭이다.
