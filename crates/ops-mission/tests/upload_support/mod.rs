@@ -1,0 +1,750 @@
+//! The mission upload routes (G4-09) over `safety_support`'s fake vehicle: a fake of the upload's
+//! vehicle port that hears the same board, a fake pre-upload gate and altitude limit, a terrain
+//! world, kept airspace, and the saved plans, behind a logged-in operator.
+//!
+//! The vehicle port answers its state from the fake board (firmware, version, epoch) unless a test
+//! overrides it, gives a home where told, and receives a mission the way the link does: encoded by
+//! the firmware's codec, so `received` is what MISSION_ITEM_INT carried. Its send can be held, so a
+//! test acts between the safety push and the mission transaction without sleeping.
+//!
+//! Shared with `apps/simi-gcs/tests` through `#[path]`, so it uses no crate `simi-gcs` lacks.
+
+#![allow(dead_code)]
+
+use std::collections::VecDeque;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, header};
+use ops_api::link::BoxFuture;
+use ops_api::{
+    AglLimit, Airborne, AltitudeLimit, LimitUnreadable, LinkEpoch, MissionError, Stamp, Sysid,
+};
+use ops_mission::http::FenceSource;
+use ops_mission::plan::PlanPoint;
+use ops_mission::safety::{HeldPush, SafetyVehicle};
+use ops_mission::terrain::{
+    Download, Glo30Remote, RETRY_AFTER, Terrain, TerrainConfig, glo30_tile_name,
+};
+use ops_mission::upload::http::{UploadApi, routes};
+use ops_mission::upload::{
+    GateRefusal, HomeFault, HomeReading, StateRefusal, UploadGate, UploadState, UploadVehicle,
+};
+use ops_mission::vworld::client::{ApiKey, Feature};
+use ops_mission::vworld::layers::{LayerKind, layers_of};
+use ops_mission::vworld::store::{FetchStatus, LayerFetch, SpatialStore};
+use ops_mission::vworld::{Bbox, SpatialHost};
+use ops_mission::{Library, OrderedMission, PlanFences};
+use serde_json::{Value, json};
+use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator};
+use simi_mavlink::{MissionCodec, Profile, WireItem};
+use simi_store::{Durability, StoreError};
+use tempfile::TempDir;
+use tiff::encoder::{TiffEncoder, colortype};
+use tiff::tags::Tag;
+use tokio::sync::watch;
+use tower::ServiceExt;
+
+use crate::safety_support::{FakeVehicle, Rig, S1, Vehicle, operator};
+
+pub const PREFIX: &str = "/api/ops/v1";
+pub const UPLOAD: &str = "/api/ops/v1/vehicles/1/mission";
+pub const UPLOADS: &str = "/api/ops/v1/vehicles/1/mission/uploads";
+
+/// Where the vehicle stands: on [`GROUND_M`] in the tile N37 E127.
+pub const HOME: PlanPoint = PlanPoint {
+    lat_deg: 37.5,
+    lon_deg: 127.44,
+};
+pub const GROUND_M: f32 = 100.0;
+pub const VOID: f32 = -32768.0;
+/// Posts a degree of the terrain world: one post about 930 m north-south.
+pub const PPD: u32 = 120;
+pub const POST_DEG: f64 = 1.0 / PPD as f64;
+pub const LIMIT_M: u32 = 120;
+
+// ---------------------------------------------------------------------------------------------
+// Terrain.
+
+/// A GLO-30-laid-out tile at [`PPD`] posts a degree, heights from `height(lat, lon)`.
+fn tile_bytes(lat: i16, lon: i16, height: &dyn Fn(f64, f64) -> f32) -> Vec<u8> {
+    let step = 1.0 / f64::from(PPD);
+    let mut values = Vec::with_capacity((PPD * PPD) as usize);
+    for row in 0..PPD {
+        for col in 0..PPD {
+            values.push(height(
+                f64::from(lat) + 1.0 - f64::from(row) * step,
+                f64::from(lon) + f64::from(col) * step,
+            ));
+        }
+    }
+    let mut bytes = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::Gray32Float>(PPD, PPD)
+        .unwrap();
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.0][..])
+        .unwrap();
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, f64::from(lon), f64::from(lat) + 1.0, 0.0][..],
+    )
+    .unwrap();
+    let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 2, 2048, 0, 1, 4326];
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap();
+    tags.write_tag(Tag::GdalNodata, "-32768").unwrap();
+    image.rows_per_strip(3).unwrap();
+    image.write_data(&values).unwrap();
+    bytes.into_inner()
+}
+
+struct Offline;
+
+impl Glo30Remote for Offline {
+    fn enabled(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+
+    fn download<'a>(&'a self, _: &'a str, _: &'a Path) -> BoxFuture<'a, Result<Download, String>> {
+        Box::pin(async { Err("offline".to_owned()) })
+    }
+}
+
+pub struct Ground {
+    pub terrain: Terrain,
+    _dir: TempDir,
+}
+
+/// The tile N37 E127 with heights from `height(lat, lon)`, and no online fallback.
+pub fn ground(height: impl Fn(f64, f64) -> f32) -> Ground {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("{}.tif", glo30_tile_name(37, 127)));
+    std::fs::write(path, tile_bytes(37, 127, &height)).unwrap();
+    let terrain = Terrain::new(
+        TerrainConfig {
+            dir: dir.path().to_owned(),
+            posts_per_degree: PPD,
+            memory_budget_bytes: 64 << 20,
+            online_wait: Duration::from_millis(300),
+            retry_after: RETRY_AFTER,
+        },
+        Arc::new(Offline),
+    );
+    Ground { terrain, _dir: dir }
+}
+
+pub fn flat(_: f64, _: f64) -> f32 {
+    GROUND_M
+}
+
+/// [`GROUND_M`] with a round hill `top_m` above it at `(lat, lon)`, `sigma_deg` wide.
+pub fn hill(lat: f64, lon: f64, top_m: f64, sigma_deg: f64) -> impl Fn(f64, f64) -> f32 {
+    move |p_lat, p_lon| {
+        let d = ((p_lat - lat) / sigma_deg).powi(2) + ((p_lon - lon) / sigma_deg).powi(2);
+        (f64::from(GROUND_M) + top_m * (-d).exp()) as f32
+    }
+}
+
+/// [`GROUND_M`] with no data in the 3 by 3 posts around `(lat, lon)`.
+pub fn void_at(lat: f64, lon: f64) -> impl Fn(f64, f64) -> f32 {
+    move |p_lat, p_lon| {
+        let near = |a: f64, b: f64| (a - b).abs() < POST_DEG + 1e-6;
+        if near(p_lat, lat) && near(p_lon, lon) {
+            VOID
+        } else {
+            GROUND_M
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plans and requests.
+
+pub fn step(id: &str, item: Value) -> Value {
+    let mut step = json!({ "id": id });
+    step["item"] = item;
+    step
+}
+
+pub fn takeoff(m: f64) -> Value {
+    step(
+        "takeoff",
+        json!({ "kind": "takeoff", "alt": { "m": m, "frame": "relative" } }),
+    )
+}
+
+/// A waypoint `m` above home (`relative`), sea level (`amsl`) or the ground (`terrain`).
+pub fn waypoint(id: &str, lat: f64, lon: f64, m: f64, frame: &str) -> Value {
+    step(
+        id,
+        json!({ "kind": "waypoint", "at": { "lat_deg": lat, "lon_deg": lon },
+                "alt": { "m": m, "frame": frame }, "hold_s": 0, "accept_radius_m": 0 }),
+    )
+}
+
+/// A v1 plan without lanes: `head`, then `end` (`rtl` or `land`), with the safety profile
+/// `safety`.
+pub fn plan(head: &[Value], end: &str, safety: &Value) -> Value {
+    json!({
+        "version": 1, "name": "upload", "fences": [], "safety": safety,
+        "head": head, "lanes": [], "tail": [step("end", json!({ "kind": end }))],
+    })
+}
+
+/// A short hop north-east of [`HOME`] over flat ground and back, with a return altitude the
+/// vehicle does not hold yet, so the push writes `RTL_ALT`.
+pub fn hop() -> Value {
+    plan(
+        &[
+            takeoff(30.0),
+            waypoint("w0", 37.505, 127.445, 50.0, "relative"),
+            waypoint("w1", 37.505, 127.45, 50.0, "relative"),
+        ],
+        "rtl",
+        &json!({ "rtl_alt_m": 40.0 }),
+    )
+}
+
+pub fn rtl_choice() -> Value {
+    json!({ "action": "rtl", "gcs_timeout_s": 10 })
+}
+
+/// The upload of `key` at `revision` with an RTL link-loss choice, the airspace left unchecked
+/// and acknowledged, and nothing else.
+pub fn request(key: &str, revision: u32) -> Value {
+    json!({
+        "library_key": key,
+        "revision": revision,
+        "link_loss": rtl_choice(),
+        "airspace_unverified_ack": true,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The vehicle port.
+
+/// What `next_home` does.
+#[derive(Debug, Clone, Copy)]
+pub enum HomeAnswer {
+    /// A HOME_POSITION at this place, reporting this altitude above sea level.
+    At(PlanPoint, f64),
+    /// No HOME_POSITION ever comes.
+    Never,
+    Fault(HomeFault),
+}
+
+pub struct FakeUploads {
+    board: Arc<FakeVehicle>,
+    airborne: Mutex<Airborne>,
+    refusal: Mutex<Option<StateRefusal>>,
+    /// The epoch the port reports instead of the board's, once set.
+    epoch: Mutex<Option<LinkEpoch>>,
+    home: Mutex<HomeAnswer>,
+    states: Mutex<usize>,
+    homes: Mutex<usize>,
+    /// Each mission transaction's logical items, as the upload handed them over.
+    logical: Mutex<Vec<Vec<WireItem>>>,
+    /// Each mission the vehicle stored, as MISSION_ITEM_INT carried it.
+    received: Mutex<Vec<Vec<WireItem>>>,
+    faults: Mutex<VecDeque<MissionError>>,
+    /// Sends that reached the port, counted before they are held.
+    reached: watch::Sender<usize>,
+    open: watch::Sender<bool>,
+}
+
+impl FakeUploads {
+    fn new(board: Arc<FakeVehicle>) -> FakeUploads {
+        FakeUploads {
+            board,
+            airborne: Mutex::new(Airborne::No),
+            refusal: Mutex::new(None),
+            epoch: Mutex::new(None),
+            home: Mutex::new(HomeAnswer::At(HOME, f64::from(GROUND_M))),
+            states: Mutex::new(0),
+            homes: Mutex::new(0),
+            logical: Mutex::new(Vec::new()),
+            received: Mutex::new(Vec::new()),
+            faults: Mutex::new(VecDeque::new()),
+            reached: watch::Sender::new(0),
+            open: watch::Sender::new(true),
+        }
+    }
+
+    pub fn set_airborne(&self, airborne: Airborne) {
+        *self.airborne.lock().unwrap() = airborne;
+    }
+
+    pub fn refuse(&self, refusal: StateRefusal) {
+        *self.refusal.lock().unwrap() = Some(refusal);
+    }
+
+    /// From now on the port reports a new link epoch; the board keeps its own.
+    pub fn change_epoch(&self) {
+        *self.epoch.lock().unwrap() = Some(LinkEpoch::fresh());
+    }
+
+    pub fn answer_home(&self, answer: HomeAnswer) {
+        *self.home.lock().unwrap() = answer;
+    }
+
+    /// The next transactions fail with these, in order.
+    pub fn fail_sends(&self, faults: impl IntoIterator<Item = MissionError>) {
+        self.faults.lock().unwrap().extend(faults);
+    }
+
+    pub fn hold_sends(&self) {
+        self.open.send_replace(false);
+    }
+
+    pub fn release_sends(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// Waits until `count` sends reached the port.
+    pub async fn reached(&self, count: usize) {
+        let mut reached = self.reached.subscribe();
+        let _ = reached.wait_for(|reached| *reached >= count).await;
+    }
+
+    pub fn logical(&self) -> Vec<Vec<WireItem>> {
+        self.logical.lock().unwrap().clone()
+    }
+
+    pub fn received(&self) -> Vec<Vec<WireItem>> {
+        self.received.lock().unwrap().clone()
+    }
+
+    pub fn homes_asked(&self) -> usize {
+        *self.homes.lock().unwrap()
+    }
+
+    pub fn states_read(&self) -> usize {
+        *self.states.lock().unwrap()
+    }
+
+    fn current(&self) -> (Profile, Option<simi_mavlink::FirmwareVersion>, LinkEpoch) {
+        let board = self.board.lock();
+        let epoch = self.epoch.lock().unwrap().unwrap_or(board.epoch);
+        (
+            Profile::Resolved {
+                firmware: board.firmware,
+            },
+            board.version,
+            epoch,
+        )
+    }
+}
+
+impl UploadVehicle for FakeUploads {
+    fn state(&self, id: Sysid, _now: Instant) -> Result<UploadState, StateRefusal> {
+        assert_eq!(id.get(), S1);
+        *self.states.lock().unwrap() += 1;
+        if let Some(refusal) = *self.refusal.lock().unwrap() {
+            return Err(refusal);
+        }
+        let (profile, firmware_version, epoch) = self.current();
+        Ok(UploadState {
+            profile,
+            firmware_version,
+            epoch,
+            airborne: *self.airborne.lock().unwrap(),
+        })
+    }
+
+    fn next_home(&self, id: Sysid) -> BoxFuture<'_, Result<HomeReading, HomeFault>> {
+        assert_eq!(id.get(), S1);
+        *self.homes.lock().unwrap() += 1;
+        let answer = *self.home.lock().unwrap();
+        let (_, _, epoch) = self.current();
+        Box::pin(async move {
+            match answer {
+                HomeAnswer::At(position, reported_amsl_m) => Ok(HomeReading {
+                    position,
+                    reported_amsl_m,
+                    at: Stamp::now(),
+                    epoch,
+                }),
+                HomeAnswer::Never => std::future::pending().await,
+                HomeAnswer::Fault(fault) => Err(fault),
+            }
+        })
+    }
+
+    fn send_mission<'a>(
+        &'a self,
+        id: Sysid,
+        items: &'a [WireItem],
+        _pushed: &'a HeldPush,
+    ) -> BoxFuture<'a, Result<(), MissionError>> {
+        assert_eq!(id.get(), S1);
+        Box::pin(async move {
+            self.logical.lock().unwrap().push(items.to_vec());
+            self.reached.send_modify(|reached| *reached += 1);
+            let mut open = self.open.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            if let Some(fault) = self.faults.lock().unwrap().pop_front() {
+                return Err(fault);
+            }
+            let (profile, version, _) = self.current();
+            let wire = MissionCodec::for_vehicle(profile, version)
+                .and_then(|codec| codec.encode(items))
+                .map_err(MissionError::Codec)?;
+            self.received.lock().unwrap().push(wire);
+            Ok(())
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The gate, the limit, the fences, the airspace setting, the operator.
+
+#[derive(Default)]
+pub struct FakeGate {
+    refusal: Mutex<Option<GateRefusal>>,
+    /// The lane of each mission checked.
+    pub seen: Mutex<Vec<Option<String>>>,
+}
+
+impl FakeGate {
+    pub fn refuse(&self, refusal: GateRefusal) {
+        *self.refusal.lock().unwrap() = Some(refusal);
+    }
+}
+
+impl UploadGate for FakeGate {
+    fn check<'a>(
+        &'a self,
+        id: Sysid,
+        mission: &'a OrderedMission,
+    ) -> BoxFuture<'a, Result<(), GateRefusal>> {
+        assert_eq!(id.get(), S1);
+        self.seen.lock().unwrap().push(mission.lane.clone());
+        let refusal = self.refusal.lock().unwrap().clone();
+        Box::pin(async move { refusal.map_or(Ok(()), Err) })
+    }
+}
+
+pub struct FakeLimit(Mutex<Result<AglLimit, LimitUnreadable>>);
+
+impl FakeLimit {
+    pub fn set(&self, limit: Result<AglLimit, LimitUnreadable>) {
+        *self.0.lock().unwrap() = limit;
+    }
+}
+
+impl AltitudeLimit for FakeLimit {
+    fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
+        let limit = *self.0.lock().unwrap();
+        Box::pin(async move { limit })
+    }
+}
+
+struct NoFences;
+
+impl FenceSource for NoFences {
+    fn plan_fences(&self) -> PlanFences {
+        PlanFences::Loaded(Vec::new())
+    }
+}
+
+pub const MAX_AGE_DAYS: u32 = 28;
+
+struct AirspaceSetting;
+
+impl SpatialHost for AirspaceSetting {
+    fn key(&self) -> BoxFuture<'_, Option<ApiKey>> {
+        Box::pin(async { None })
+    }
+
+    fn max_age_days(&self) -> BoxFuture<'_, u32> {
+        Box::pin(async { MAX_AGE_DAYS })
+    }
+}
+
+/// Every request is the operator of `safety_support::operator`, who is not an admin.
+struct Operator;
+
+impl Authenticator for Operator {
+    fn identify<'a>(&'a self, _: &'a HeaderMap) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+        Box::pin(async { Ok(Some(operator())) })
+    }
+
+    fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Airspace kept in the store.
+
+const DAY_MS: i64 = 86_400_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// A square zone from (`west`, `south`) with sides `side` degrees long.
+pub fn zone(id: &str, west: f64, south: f64, side: f64, properties: &Value) -> Feature {
+    let (east, north) = (west + side, south + side);
+    Feature {
+        feature_id: id.into(),
+        geometry: json!({
+            "type": "MultiPolygon",
+            "coordinates": [[[[west, south], [east, south], [east, north], [west, north], [west, south]]]],
+        })
+        .to_string(),
+        properties: properties.to_string(),
+        bbox: Bbox {
+            west,
+            south,
+            east,
+            north,
+        },
+    }
+}
+
+/// A prohibited zone, from the ground up, over the whole of [`hop`].
+pub fn prohibited_over_hop() -> (&'static str, Feature) {
+    (
+        "LT_C_AISPRHC",
+        zone(
+            "p73a",
+            127.442,
+            37.502,
+            0.006,
+            &json!({ "prh_lbl_1": "RK P73A", "prh_lbl_2": "UNL", "prh_lbl_3": "GND" }),
+        ),
+    )
+}
+
+/// An alert zone, which only advises, over the whole of [`hop`].
+pub fn advisory_over_hop() -> (&'static str, Feature) {
+    (
+        "LT_C_AISALTC",
+        zone("alert-1", 127.442, 37.502, 0.006, &json!({})),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rig.
+
+pub struct UploadRig {
+    pub rig: Rig,
+    pub uploads: Arc<FakeUploads>,
+    pub gate: Arc<FakeGate>,
+    pub limit: Arc<FakeLimit>,
+    pub library: Library,
+    pub spatial: SpatialStore,
+    pub ground: Ground,
+    router: Router,
+}
+
+impl UploadRig {
+    /// ArduCopter 4.6.3, disarmed on the ground at [`HOME`] over flat ground.
+    pub async fn ardupilot() -> UploadRig {
+        UploadRig::new(Vehicle::ardupilot(), ground(flat)).await
+    }
+
+    pub async fn new(vehicle: Vehicle, ground: Ground) -> UploadRig {
+        let rig = Rig::new(vehicle).await;
+        let uploads = Arc::new(FakeUploads::new(Arc::clone(&rig.vehicle)));
+        let gate = Arc::new(FakeGate::default());
+        let limit = Arc::new(FakeLimit(Mutex::new(Ok(AglLimit::new(LIMIT_M).unwrap()))));
+        let library = Library::new(rig.store.clone());
+        let spatial = SpatialStore::new(rig.store.clone());
+        let api = UploadApi {
+            vehicle: Arc::clone(&uploads) as Arc<dyn UploadVehicle>,
+            gate: Arc::clone(&gate) as Arc<dyn UploadGate>,
+            safety: Arc::clone(&rig.vehicle) as Arc<dyn SafetyVehicle>,
+            turns: rig.turns.clone(),
+            guard: rig.guard.clone(),
+            store: rig.store.clone(),
+            cache: rig.cache.clone(),
+            library: library.clone(),
+            fences: Arc::new(NoFences),
+            terrain: ground.terrain.clone(),
+            spatial: spatial.clone(),
+            spatial_host: Arc::new(AirspaceSetting),
+            limit: Arc::clone(&limit) as Arc<dyn AltitudeLimit>,
+        };
+        let (router, _) = Api::new(ApiContext::new(rig.store.clone(), Arc::new(Operator)))
+            .nest(PREFIX, routes(api))
+            .into_parts();
+        UploadRig {
+            rig,
+            uploads,
+            gate,
+            limit,
+            library,
+            spatial,
+            ground,
+            router,
+        }
+    }
+
+    /// Saves `plan` as a new mission and returns its key, at revision 1.
+    pub async fn save(&self, plan: Value) -> String {
+        let plan = serde_json::from_value(plan).expect("a v1 plan");
+        let mission = self
+            .library
+            .create(None, plan, operator())
+            .await
+            .expect("the plan saves");
+        assert_eq!(mission.summary.revision, 1);
+        mission.summary.key.as_str().to_owned()
+    }
+
+    pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "localhost");
+        let body = match body {
+            Some(body) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// `POST /vehicles/1/mission`.
+    pub async fn upload(&self, body: &Value) -> (u16, Value) {
+        self.call("POST", UPLOAD, Some(body)).await
+    }
+
+    /// Saves [`hop`] and uploads it with [`request`].
+    pub async fn upload_hop(&self) -> (u16, Value) {
+        let key = self.save(hop()).await;
+        self.upload(&request(&key, 1)).await
+    }
+
+    /// `GET /vehicles/1/mission/uploads`, newest first.
+    pub async fn records(&self) -> Vec<Value> {
+        let (status, body) = self.call("GET", UPLOADS, None).await;
+        assert_eq!(status, 200, "{body}");
+        body.as_array().expect("a list of uploads").clone()
+    }
+
+    /// Names of every PARAM_SET the board received.
+    pub fn param_sets(&self) -> Vec<String> {
+        self.rig.sent()
+    }
+
+    pub async fn audits(&self, kind: &'static str) -> Vec<Value> {
+        self.rig.audits(kind).await
+    }
+
+    /// Runs `sql` on the store, as a test sets a trap for the upload's own writes.
+    pub async fn execute(&self, sql: &'static str) {
+        self.rig
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute_batch(sql).map_err(StoreError::from)
+            })
+            .await
+            .unwrap();
+    }
+
+    /// One region around [`HOME`] with every airspace layer fetched a day ago and complete,
+    /// holding `features` by layer.
+    pub async fn keep_airspace(&self, features: &[(&'static str, Feature)]) {
+        let region = self
+            .spatial
+            .create_region(
+                "현장".into(),
+                Bbox {
+                    west: 127.40,
+                    south: 37.47,
+                    east: 127.50,
+                    north: 37.53,
+                },
+                "admin".into(),
+                now_ms() - 2 * DAY_MS,
+            )
+            .await
+            .unwrap()
+            .id;
+        for layer in
+            layers_of(LayerKind::AirspaceBlocking).chain(layers_of(LayerKind::AirspaceAdvisory))
+        {
+            let mine: Vec<Feature> = features
+                .iter()
+                .filter(|(id, _)| *id == layer.id)
+                .map(|(_, feature)| feature.clone())
+                .collect();
+            let fetch = LayerFetch {
+                fetched_at: now_ms() - DAY_MS,
+                source_updated_at: None,
+                feature_count: mine.len() as u64,
+                status: FetchStatus::Complete,
+            };
+            assert!(
+                self.spatial
+                    .replace_layer(region, layer.id, fetch, mine)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+}
+
+/// The refusal's `code` and `params`.
+pub fn refusal(body: &Value) -> (&str, &Value) {
+    (body["code"].as_str().unwrap_or_default(), &body["params"])
+}
+
+/// A MISSION_ITEM_INT as the upload record keeps it, field by field. Floats compare as the f32
+/// the vehicle stores.
+pub fn same_item(kept: &Value, item: &WireItem, seq: usize) -> bool {
+    // A parameter that is not a number (NaN, "leave as is") is kept as JSON null.
+    let float = |name: &str, value: f32| match kept[name].as_f64() {
+        Some(v) => v as f32 == value,
+        None => kept[name].is_null() && value.is_nan(),
+    };
+    kept["seq"].as_u64() == Some(seq as u64)
+        && kept["frame"].as_u64() == Some(item.frame as u64)
+        && kept["command"].as_u64() == Some(item.command as u64)
+        && kept["current"].as_u64() == Some(u64::from(item.current))
+        && kept["autocontinue"].as_u64() == Some(u64::from(item.autocontinue))
+        && float("param1", item.params[0])
+        && float("param2", item.params[1])
+        && float("param3", item.params[2])
+        && float("param4", item.params[3])
+        && kept["x"].as_i64() == Some(i64::from(item.x))
+        && kept["y"].as_i64() == Some(i64::from(item.y))
+        && float("z", item.z)
+}
+
+/// Every item of `kept` is the item of `items` at its position, `seq` included.
+pub fn same_items(kept: &Value, items: &[WireItem]) -> bool {
+    let kept = kept.as_array().expect("a list of items");
+    kept.len() == items.len()
+        && kept
+            .iter()
+            .zip(items)
+            .enumerate()
+            .all(|(seq, (kept, item))| same_item(kept, item, seq))
+}

@@ -21,6 +21,8 @@
 //! - [`terrain`]: ground elevation for points, paths and grids, under `/api/ops/v1/terrain`.
 //! - [`terrain_follow`]: altitudes above sea level or the ground made relative to home, with
 //!   points added where the ground rises.
+//! - [`upload`]: one lane of a saved plan uploaded to one vehicle, and the uploads recorded, under
+//!   `/api/ops/v1/vehicles/{sysid}/mission`.
 //! - [`basemap`]: background map tiles kept for offline use and place search, under
 //!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
@@ -47,6 +49,7 @@ pub mod support;
 pub mod survey;
 pub mod terrain;
 pub mod terrain_follow;
+pub mod upload;
 pub mod validate;
 pub mod vworld;
 pub mod world_import;

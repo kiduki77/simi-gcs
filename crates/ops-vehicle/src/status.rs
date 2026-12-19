@@ -1,12 +1,32 @@
 use std::time::Instant;
 
-use ops_api::{Altitude, Armed, ArmedBasis, Fresh, Stamp, VehicleStatus};
+use ops_api::{Airborne, Altitude, Armed, ArmedBasis, Fresh, Stamp, VehicleStatus};
 use simi_mavlink::{Mode, ModeCategory};
 
 use crate::fresh::{fresh_value, offline};
 
 /// Armed and higher than this above home is flying. Same threshold as the old GCS.
 pub const AIRBORNE_ALT_M: f64 = 1.0;
+
+/// The one verdict of whether the vehicle flies, for every operation that must not run in the
+/// air (MIS-22, spec appendix A-1, A-2). `Yes`: the last armed is armed and the last altitude above
+/// home is over [`AIRBORNE_ALT_M`], at any age. `No`: a fresh disarmed, or a fresh armed with a
+/// fresh altitude at or below it. `Unknown` otherwise. Freshness is read at the caller's `now`.
+pub fn airborne(
+    armed: &Fresh<(Armed, ArmedBasis)>,
+    altitude: &Fresh<Altitude>,
+    now: Instant,
+) -> Airborne {
+    let high = |altitude: &Altitude| altitude.above_home_m > AIRBORNE_ALT_M;
+    if matches!(armed.value(), Some((Armed::Armed, _))) && altitude.value().is_some_and(high) {
+        return Airborne::Yes;
+    }
+    match (fresh_value(armed, now), fresh_value(altitude, now)) {
+        (Some((Armed::Disarmed, _)), _) => Airborne::No,
+        (Some((Armed::Armed, _)), Some(altitude)) if !high(altitude) => Airborne::No,
+        _ => Airborne::Unknown,
+    }
+}
 
 /// The old GCS rule (`backend/telemetry/vehicle_status.py`) applied to fresh observations only.
 /// A stale armed, mode or altitude is unknown here, as it is to commands (spec A-2).

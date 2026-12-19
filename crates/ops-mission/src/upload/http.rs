@@ -1,0 +1,200 @@
+//! `POST /vehicles/{sysid}/mission` and `GET /vehicles/{sysid}/mission/uploads` under
+//! `/api/ops/v1`.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use ops_api::{AltitudeLimit, ArmedGuard, Permit, Sysid};
+use serde::Deserialize;
+use serde_json::Value;
+use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, RouteSpec, Routes};
+use simi_store::Store;
+use utoipa::{IntoParams, ToSchema};
+
+use super::{
+    MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, list,
+    upload,
+};
+use crate::http::FenceSource;
+use crate::library::{Library, LibraryError, MissionKey};
+use crate::safety::{
+    AckWarning, ConfirmLinkLoss, LinkLossChoice, PassCache, SafetyVehicle, VehicleTurns,
+    require_link_loss,
+};
+use crate::terrain::Terrain;
+use crate::vworld::SpatialHost;
+use crate::vworld::store::SpatialStore;
+
+/// What both routes need. Cheap to clone.
+#[derive(Clone)]
+pub struct UploadApi {
+    pub vehicle: Arc<dyn UploadVehicle>,
+    pub gate: Arc<dyn UploadGate>,
+    pub safety: Arc<dyn SafetyVehicle>,
+    pub turns: VehicleTurns,
+    pub guard: ArmedGuard,
+    pub store: Store,
+    pub cache: PassCache,
+    pub library: Library,
+    pub fences: Arc<dyn FenceSource>,
+    pub terrain: Terrain,
+    pub spatial: SpatialStore,
+    /// `map.airspace.max_age_days`.
+    pub spatial_host: Arc<dyn SpatialHost>,
+    pub limit: Arc<dyn AltitudeLimit>,
+}
+
+#[derive(Clone)]
+struct Uploads {
+    api: UploadApi,
+    slots: UploadSlots,
+}
+
+pub fn routes(api: UploadApi) -> Routes {
+    let upload = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("the upload writes its own rows with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
+    let list = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(upload_vehicle_mission), upload)
+        .route(simi_http::handler!(list_vehicle_uploads), list)
+        .with_state(Uploads {
+            api,
+            slots: UploadSlots::default(),
+        })
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UploadRequest {
+    pub library_key: String,
+    pub revision: u32,
+    /// The lane to upload. Required when the plan has lanes, absent when it has none.
+    #[serde(default)]
+    pub lane_id: Option<String>,
+    /// The approval number that lets the path cross a blocking airspace zone.
+    #[serde(default)]
+    pub airspace_permit: Option<UploadPermit>,
+    /// The operator acknowledges that the airspace could not be checked.
+    #[serde(default)]
+    pub airspace_unverified_ack: bool,
+    /// The approval number that lets the mission fly above the altitude limit.
+    #[serde(default)]
+    pub altitude_permit: Option<UploadPermit>,
+    /// Missing or `null` is 422 `link_loss_required`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub link_loss: Option<LinkLossChoice>,
+    #[serde(default)]
+    pub confirm_link_loss: Option<ConfirmLinkLoss>,
+    /// The safety warnings the operator acknowledged.
+    #[serde(default)]
+    pub ack_warnings: Vec<AckWarning>,
+}
+
+/// An approval number, as a command's `altitude_permit` takes it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UploadPermit {
+    /// 1 to 64 characters after trimming, no control or format characters.
+    pub number: String,
+    /// At most 500 characters after trimming. Blank is none.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `field` names the request's permit: `airspace_permit` or `altitude_permit`.
+fn permit(field: &'static str, given: Option<UploadPermit>) -> Result<Option<Permit>, UploadError> {
+    let Some(given) = given else {
+        return Ok(None);
+    };
+    Permit::new(&given.number, given.note.as_deref())
+        .map(Some)
+        .map_err(|error| UploadError::InvalidPermit {
+            field: match (field, error.field) {
+                ("airspace_permit", "number") => "airspace_permit.number",
+                ("airspace_permit", _) => "airspace_permit.note",
+                (_, "number") => "altitude_permit.number",
+                _ => "altitude_permit.note",
+            },
+            reason: error.reason,
+        })
+}
+
+/// Uploads one lane of a saved plan revision to the vehicle once every check of spec appendix C
+/// passed and the safety values were pushed and read back. The upload runs to its end even when
+/// the caller goes away.
+#[utoipa::path(post, path = "/vehicles/{sysid}/mission",
+    params(("sysid" = u8, Path)), request_body = UploadRequest,
+    responses((status = 200, body = MissionUploadRecord)))]
+async fn upload_vehicle_mission(
+    actor: Actor,
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body: UploadRequest = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::from(HttpError::Status(StatusCode::BAD_REQUEST)))?;
+    let choice = require_link_loss(body.link_loss, body.confirm_link_loss)?;
+    let airspace_permit = permit("airspace_permit", body.airspace_permit)?;
+    let altitude_permit = permit("altitude_permit", body.altitude_permit)?;
+    let sysid = Sysid::new(sysid).ok_or(UploadError::UnknownVehicle)?;
+    let key = MissionKey::parse(&body.library_key).ok_or(LibraryError::UnknownMission)?;
+    let slot = uploads.slots.take(sysid).ok_or(UploadError::Busy)?;
+    let order = UploadOrder {
+        sysid,
+        actor,
+        key,
+        revision: body.revision,
+        lane_id: body.lane_id,
+        airspace_permit,
+        airspace_unverified_ack: body.airspace_unverified_ack,
+        altitude_permit,
+        choice,
+        acks: body.ack_warnings,
+    };
+    let work = async move {
+        let record = upload(&uploads.api, order).await;
+        drop(slot);
+        record
+    };
+    match tokio::spawn(work).await {
+        Ok(record) => Ok(Json(record?)),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct UploadsQuery {
+    /// 1 to 20. Default 5.
+    limit: Option<u32>,
+}
+
+/// The vehicle's uploads, newest first, with the wire items each sent.
+#[utoipa::path(get, path = "/vehicles/{sysid}/mission/uploads",
+    params(("sysid" = u8, Path), UploadsQuery),
+    responses((status = 200, body = Vec<MissionUploadRecord>)))]
+async fn list_vehicle_uploads(
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+    Query(query): Query<UploadsQuery>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let Some(sysid) = Sysid::new(sysid) else {
+        return Ok(Json(Vec::new()));
+    };
+    let limit = query.limit.unwrap_or(5).clamp(1, 20);
+    let records = list(&uploads.api.store, sysid, limit)
+        .await
+        .map_err(|_| UploadError::Storage)?;
+    Ok(Json(records))
+}

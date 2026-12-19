@@ -160,6 +160,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             assembly::platform::backup::MIGRATIONS,
         ])
         .await?;
+    ops_mission::upload::mark_interrupted(&store).await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
