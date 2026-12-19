@@ -12,6 +12,7 @@ pub mod check;
 pub mod delete;
 mod events;
 pub mod index;
+mod lineage;
 pub mod listing;
 mod message_log;
 pub mod query;
@@ -228,6 +229,24 @@ pub fn cache_routes(filler: cache::FillerHandle) -> Routes {
         .with_state(filler)
 }
 
+/// `GET /lineage/{kind}/{id}`, to nest under `/api/ops/v1`. `store` must have
+/// `simi_store::lineage::MIGRATIONS` applied; `context` answers an own sortie's flown plan.
+pub fn lineage_routes(
+    store: Store,
+    context: std::sync::Arc<dyn archive_io::ContextPort>,
+) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(lineage::get_lineage),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(lineage::Lineage { store, context })
+}
+
 /// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
 pub fn yield_routes(port: std::sync::Arc<dyn yield_port::FlightLogYieldPort>) -> Routes {
     Routes::new()
@@ -418,6 +437,11 @@ pub enum RecordsError {
         claimed_gcs_id: String,
     },
     ArchiveImportRunning,
+    /// The lineage kind is not in the vocabulary, or the id does not name a node of that kind.
+    InvalidLineageNode {
+        kind: String,
+        id: String,
+    },
 }
 
 impl RecordsError {
@@ -492,6 +516,7 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveCorrupt { .. } => "archive_corrupt",
             RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
             RecordsError::ArchiveImportRunning => "archive_import_running",
+            RecordsError::InvalidLineageNode { .. } => "invalid_lineage_node",
         }
     }
 
@@ -549,7 +574,8 @@ impl DomainError for RecordsError {
             | RecordsError::CompanionYieldFailed { .. } => StatusCode::BAD_GATEWAY,
             RecordsError::SortieKeysEmpty
             | RecordsError::SortieKeysTooMany { .. }
-            | RecordsError::InvalidSortieKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | RecordsError::InvalidSortieKey { .. }
+            | RecordsError::InvalidLineageNode { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -594,6 +620,9 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "limit": limit, "count": count })
             }
             RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
+            RecordsError::InvalidLineageNode { kind, id } => {
+                serde_json::json!({ "kind": kind, "id": id })
+            }
             RecordsError::InvalidReason => {
                 serde_json::json!({ "min_chars": delete::REASON_MIN_CHARS, "max_chars": delete::REASON_MAX_CHARS })
             }

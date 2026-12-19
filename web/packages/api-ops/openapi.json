@@ -216,6 +216,23 @@
         ],
         "type": "string"
       },
+      "Ancestor": {
+        "properties": {
+          "depth": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          }
+        },
+        "required": [
+          "node",
+          "depth"
+        ],
+        "type": "object"
+      },
       "AppliedBuild": {
         "description": "`flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.",
         "properties": {
@@ -1438,6 +1455,26 @@
             "type": "object"
           }
         ]
+      },
+      "Child": {
+        "properties": {
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "recorded_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/TraceRelation"
+          }
+        },
+        "required": [
+          "node",
+          "relation",
+          "recorded_at_ms"
+        ],
+        "type": "object"
       },
       "ClampPreview": {
         "description": "What a goto to the point would do now.",
@@ -2886,6 +2923,15 @@
           "partial",
           "newer_generation_available",
           "released"
+        ],
+        "type": "string"
+      },
+      "EdgeBasis": {
+        "description": "`recorded`: the producer stored the edge. `upload_record`: the plan uploaded to this GCS's\nown vehicle. `archive`: the plan an archive this GCS signed carried.",
+        "enum": [
+          "recorded",
+          "upload_record",
+          "archive"
         ],
         "type": "string"
       },
@@ -5145,6 +5191,67 @@
         "required": [
           "line",
           "points"
+        ],
+        "type": "object"
+      },
+      "LineageTrace": {
+        "description": "One record's lineage.",
+        "properties": {
+          "ancestors": {
+            "description": "Held ancestors, nearest first, each once at its least depth.",
+            "items": {
+              "$ref": "#/components/schemas/Ancestor"
+            },
+            "type": "array"
+          },
+          "children": {
+            "description": "Recorded direct children, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Child"
+            },
+            "type": "array"
+          },
+          "children_truncated": {
+            "description": "More than 200 children were recorded.",
+            "type": "boolean"
+          },
+          "edges": {
+            "description": "The edges among the node and its ancestors.",
+            "items": {
+              "$ref": "#/components/schemas/TraceEdge"
+            },
+            "type": "array"
+          },
+          "held": {
+            "description": "Whether the archive holds a sortie node. `null` for a mission revision.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "truncated": {
+            "description": "The depth cap (16) or the node cap (256) cut the walk.",
+            "type": "boolean"
+          },
+          "unresolved": {
+            "description": "Nodes whose parent this GCS cannot name, with the reason.",
+            "items": {
+              "$ref": "#/components/schemas/Unresolved"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node",
+          "ancestors",
+          "truncated",
+          "edges",
+          "children",
+          "children_truncated",
+          "unresolved"
         ],
         "type": "object"
       },
@@ -12117,6 +12224,95 @@
         ],
         "type": "string"
       },
+      "TraceEdge": {
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/EdgeBasis"
+          },
+          "child": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "recorded_at_ms": {
+            "description": "When the producer recorded it. `null` for a derived edge.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "relation": {
+            "$ref": "#/components/schemas/TraceRelation"
+          }
+        },
+        "required": [
+          "child",
+          "parent",
+          "relation",
+          "basis"
+        ],
+        "type": "object"
+      },
+      "TraceNode": {
+        "oneOf": [
+          {
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "sortie"
+                ],
+                "type": "string"
+              },
+              "sortie_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "sortie_id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "mission_revision"
+                ],
+                "type": "string"
+              },
+              "mission_key": {
+                "type": "string"
+              },
+              "revision": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mission_key",
+              "revision",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TraceRelation": {
+        "description": "`reinspects`: a mission revision planned from a sortie, recorded. `flew`: the revision a\nsortie flew, derived.",
+        "enum": [
+          "reinspects",
+          "flew"
+        ],
+        "type": "string"
+      },
       "TrackBounds": {
         "description": "The box around every located sample, including those the thinning dropped.",
         "properties": {
@@ -12262,6 +12458,31 @@
           "offline",
           "fallback_off",
           "unreadable"
+        ],
+        "type": "string"
+      },
+      "Unresolved": {
+        "properties": {
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnresolvedReason"
+          }
+        },
+        "required": [
+          "node",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "UnresolvedReason": {
+        "description": "`flown_plan_unavailable`: no one could say which plan the sortie flew. `plan_source_unknown`:\nthe flown plan names no library revision. `plan_not_held`: the plan is another GCS's.\n`sortie_not_held`: the archive does not hold the sortie.",
+        "enum": [
+          "flown_plan_unavailable",
+          "plan_source_unknown",
+          "plan_not_held",
+          "sortie_not_held"
         ],
         "type": "string"
       },
@@ -14800,6 +15021,73 @@
           }
         },
         "summary": "Decides one MediaMTX publish or read. 204 lets it through."
+      }
+    },
+    "/api/ops/v1/lineage/{kind}/{id}": {
+      "get": {
+        "operationId": "get_lineage",
+        "parameters": [
+          {
+            "description": "`mission_revision` or `sortie`",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`<mission_key>.<revision>` or `<device_id>.<sortie_id>`",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageTrace"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_lineage_node"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/links": {
