@@ -331,7 +331,8 @@ pub(crate) async fn list(
 pub enum MissionAtArm {
     /// The newest upload that started before the arm and changed the vehicle's mission.
     Uploaded(HeldUpload),
-    /// No upload of this GCS changed the vehicle's mission before the arm.
+    /// No upload of this GCS changed the vehicle's mission before the arm, or a mission clear
+    /// before the arm removed it.
     NoUpload,
     /// The newest such upload may have changed the mission, but nobody knows to what: it is still
     /// `sending`, `interrupted`, failed leaving the mission unknown, or finished after the arm.
@@ -352,7 +353,8 @@ pub struct HeldUpload {
 }
 
 /// What [`list`]'s records say `sysid` held when it armed at `armed_at_ms` (Unix milliseconds).
-/// A failed upload that left the mission untouched is passed over for the one before it.
+/// A failed upload that left the mission untouched is passed over for the one before it. A mission
+/// clear marks every earlier row, so a row cleared by the arm means none of them was on board.
 pub async fn mission_at_arm(
     store: &Store,
     sysid: Sysid,
@@ -364,11 +366,15 @@ pub async fn mission_at_arm(
             let mut statement = conn.prepare_cached(
                 "SELECT id, library_key, revision, outcome, \
                  json_extract(failure_json, '$.onboard'), finished_at_ms, \
-                 json_extract(record_json, '$.firmware'), wire_json \
+                 json_extract(record_json, '$.firmware'), wire_json, cleared_at_ms \
                  FROM mission_uploads WHERE sysid = ?1 AND started_at_ms <= ?2 ORDER BY id DESC",
             )?;
             let mut rows = statement.query(params![sysid, armed_at_ms])?;
             while let Some(row) = rows.next()? {
+                let cleared: Option<i64> = row.get(8)?;
+                if cleared.is_some_and(|cleared| cleared <= armed_at_ms) {
+                    return Ok(MissionAtArm::NoUpload);
+                }
                 let outcome: String = row.get(3)?;
                 let onboard: Option<String> = row.get(4)?;
                 let finished: Option<i64> = row.get(5)?;
