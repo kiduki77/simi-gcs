@@ -88,6 +88,20 @@ pub enum FlownPlanAnswer {
     Unavailable,
 }
 
+/// The plan a sortie of this GCS's own vehicles flew, as the port knows it. A sortie without its
+/// sysid or either end of its armed window cannot be asked about.
+pub(crate) async fn own_flown_plan(
+    context: &dyn ContextPort,
+    row: &index::SortieIndexRow,
+) -> FlownPlanAnswer {
+    match (row.sysid, row.armed_at_ms, row.disarmed_at_ms) {
+        (Some(sysid), Some(armed), Some(disarmed)) => {
+            context.flown_plan(sysid, armed, disarmed).await
+        }
+        _ => FlownPlanAnswer::Unavailable,
+    }
+}
+
 /// Free bytes on the volume holding a path, `None` when it cannot be read.
 pub type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
@@ -174,6 +188,11 @@ impl SortieArchives {
 
     pub(crate) fn parts(&self) -> &ArchiveParts {
         &self.inner.parts
+    }
+
+    /// The port an export asks for a sortie's context, which lineage asks for its flown plan.
+    pub fn context(&self) -> Arc<dyn ContextPort> {
+        Arc::clone(&self.inner.parts.context)
     }
 
     fn free_space(&self, path: &Path) -> Option<u64> {
@@ -1054,13 +1073,7 @@ impl SortieArchives {
                 }),
             ),
         };
-        let plan = match (row.sysid, row.armed_at_ms, row.disarmed_at_ms) {
-            (Some(sysid), Some(armed), Some(disarmed)) => {
-                context.flown_plan(sysid, armed, disarmed).await
-            }
-            _ => FlownPlanAnswer::Unavailable,
-        };
-        let (plan_status, flown_plan) = match plan {
+        let (plan_status, flown_plan) = match own_flown_plan(context, row).await {
             FlownPlanAnswer::Flown(plan) => (ContextStatus::Included, Some(plan)),
             FlownPlanAnswer::NoPlan => (ContextStatus::Absent, None),
             FlownPlanAnswer::Unavailable => (ContextStatus::Unavailable, None),

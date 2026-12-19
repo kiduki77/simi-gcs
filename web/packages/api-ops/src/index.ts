@@ -333,6 +333,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/lineage/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_lineage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/links": {
         parameters: {
             query?: never;
@@ -1698,6 +1714,11 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        Ancestor: {
+            /** Format: int32 */
+            depth: number;
+            node: components["schemas"]["TraceNode"];
+        };
         /** @description `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent. */
         AppliedBuild: {
             custom_version: string;
@@ -2123,6 +2144,12 @@ export interface components {
             hint_code?: string | null;
             id: string;
         };
+        Child: {
+            node: components["schemas"]["TraceNode"];
+            /** Format: int64 */
+            recorded_at_ms: number;
+            relation: components["schemas"]["TraceRelation"];
+        };
         /** @description What a goto to the point would do now. */
         ClampPreview: {
             /** @enum {string} */
@@ -2518,6 +2545,12 @@ export interface components {
          * @enum {string}
          */
         DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available" | "released";
+        /**
+         * @description `recorded`: the producer stored the edge. `upload_record`: the plan uploaded to this GCS's
+         *     own vehicle. `archive`: the plan an archive this GCS signed carried.
+         * @enum {string}
+         */
+        EdgeBasis: "recorded" | "upload_record" | "archive";
         /** @description A ground height, or why there is none. */
         Elevation: {
             /**
@@ -3274,6 +3307,24 @@ export interface components {
              */
             line: number;
             points: components["schemas"]["PlanPoint"][];
+        };
+        /** @description One record's lineage. */
+        LineageTrace: {
+            /** @description Held ancestors, nearest first, each once at its least depth. */
+            ancestors: components["schemas"]["Ancestor"][];
+            /** @description Recorded direct children, newest first. */
+            children: components["schemas"]["Child"][];
+            /** @description More than 200 children were recorded. */
+            children_truncated: boolean;
+            /** @description The edges among the node and its ancestors. */
+            edges: components["schemas"]["TraceEdge"][];
+            /** @description Whether the archive holds a sortie node. `null` for a mission revision. */
+            held?: boolean | null;
+            node: components["schemas"]["TraceNode"];
+            /** @description The depth cap (16) or the node cap (256) cut the walk. */
+            truncated: boolean;
+            /** @description Nodes whose parent this GCS cannot name, with the reason. */
+            unresolved: components["schemas"]["Unresolved"][];
         };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
@@ -5300,6 +5351,35 @@ export interface components {
         TerrainSurface: "dsm" | "dtm";
         /** @enum {string} */
         TileLayer: "base" | "satellite";
+        TraceEdge: {
+            basis: components["schemas"]["EdgeBasis"];
+            child: components["schemas"]["TraceNode"];
+            parent: components["schemas"]["TraceNode"];
+            /**
+             * Format: int64
+             * @description When the producer recorded it. `null` for a derived edge.
+             */
+            recorded_at_ms?: number | null;
+            relation: components["schemas"]["TraceRelation"];
+        };
+        TraceNode: {
+            device_id: string;
+            /** @enum {string} */
+            kind: "sortie";
+            sortie_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "mission_revision";
+            mission_key: string;
+            /** Format: int32 */
+            revision: number;
+        };
+        /**
+         * @description `reinspects`: a mission revision planned from a sortie, recorded. `flew`: the revision a
+         *     sortie flew, derived.
+         * @enum {string}
+         */
+        TraceRelation: "reinspects" | "flew";
         /** @description The box around every located sample, including those the thinning dropped. */
         TrackBounds: {
             /** Format: double */
@@ -5347,6 +5427,17 @@ export interface components {
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
+        Unresolved: {
+            node: components["schemas"]["TraceNode"];
+            reason: components["schemas"]["UnresolvedReason"];
+        };
+        /**
+         * @description `flown_plan_unavailable`: no one could say which plan the sortie flew. `plan_source_unknown`:
+         *     the flown plan names no library revision. `plan_not_held`: the plan is another GCS's.
+         *     `sortie_not_held`: the archive does not hold the sortie.
+         * @enum {string}
+         */
+        UnresolvedReason: "flown_plan_unavailable" | "plan_source_unknown" | "plan_not_held" | "sortie_not_held";
         /**
          * @description Why the safety check refused a mission entry (spec C-8).
          * @enum {string}
@@ -6548,6 +6639,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_lineage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `mission_revision` or `sortie` */
+                kind: string;
+                /** @description `<mission_key>.<revision>` or `<device_id>.<sortie_id>` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LineageTrace"];
+                };
+            };
+            /** @description invalid_lineage_node */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

@@ -180,6 +180,7 @@ mod tests {
         ("fleet_roi_preview", "work_profile_not_found"),
         ("fleet_run_get", "unknown_run"),
         ("fleet_work_profile_revisions", "work_profile_not_found"),
+        ("ops_get_lineage", "invalid_lineage_node"),
         ("ops_get_survey_run", "survey_run_not_found"),
         ("ops_identity_alert", "device_not_paired"),
         ("ops_list_captures", "device_not_paired"),
