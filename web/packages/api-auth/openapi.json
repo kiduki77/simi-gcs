@@ -127,6 +127,152 @@
         ],
         "type": "object"
       },
+      "NoticeKindPreferences": {
+        "description": "One switch pair per notice kind. Every kind is always present.",
+        "properties": {
+          "archive_problems_found": {
+            "$ref": "#/components/schemas/NoticePreference"
+          },
+          "geofence_breached": {
+            "$ref": "#/components/schemas/NoticePreference"
+          },
+          "link_lost": {
+            "$ref": "#/components/schemas/NoticePreference"
+          },
+          "records_dropped": {
+            "$ref": "#/components/schemas/NoticePreference"
+          },
+          "signup_requested": {
+            "$ref": "#/components/schemas/NoticePreference"
+          },
+          "video_server_restarted": {
+            "$ref": "#/components/schemas/NoticePreference"
+          }
+        },
+        "required": [
+          "link_lost",
+          "geofence_breached",
+          "signup_requested",
+          "archive_problems_found",
+          "video_server_restarted",
+          "records_dropped"
+        ],
+        "type": "object"
+      },
+      "NoticeKindPreferencesPatch": {
+        "additionalProperties": false,
+        "description": "A PATCH of the notice kinds' switches. Only the named kinds change.",
+        "properties": {
+          "archive_problems_found": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          },
+          "geofence_breached": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          },
+          "link_lost": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          },
+          "records_dropped": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          },
+          "signup_requested": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          },
+          "video_server_restarted": {
+            "$ref": "#/components/schemas/NoticePreferencePatch"
+          }
+        },
+        "type": "object"
+      },
+      "NoticePreference": {
+        "description": "One notice kind's switches. Turning `toast` off also silences its sound.",
+        "properties": {
+          "inbox": {
+            "description": "Listed in the inbox.",
+            "type": "boolean"
+          },
+          "toast": {
+            "description": "Shown as a toast when it arrives.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "inbox",
+          "toast"
+        ],
+        "type": "object"
+      },
+      "NoticePreferencePatch": {
+        "additionalProperties": false,
+        "description": "A PATCH of one notice kind's switches. Only the named ones change.",
+        "properties": {
+          "inbox": {
+            "type": "boolean"
+          },
+          "toast": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "NotificationPreferences": {
+        "description": "The caller's notification switches. Every key is always present.",
+        "properties": {
+          "kinds": {
+            "$ref": "#/components/schemas/NoticeKindPreferences"
+          },
+          "sound": {
+            "$ref": "#/components/schemas/NotificationSound"
+          }
+        },
+        "required": [
+          "kinds",
+          "sound"
+        ],
+        "type": "object"
+      },
+      "NotificationPreferencesPatch": {
+        "additionalProperties": false,
+        "description": "A PATCH of the notification switches. Only the named leaves change.",
+        "properties": {
+          "kinds": {
+            "$ref": "#/components/schemas/NoticeKindPreferencesPatch"
+          },
+          "sound": {
+            "$ref": "#/components/schemas/NotificationSoundPatch"
+          }
+        },
+        "type": "object"
+      },
+      "NotificationSound": {
+        "description": "Whether a toast sounds, by severity. Info notices never sound.",
+        "properties": {
+          "critical": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "critical",
+          "warning"
+        ],
+        "type": "object"
+      },
+      "NotificationSoundPatch": {
+        "additionalProperties": false,
+        "description": "A PATCH of the sound switches. Only the named ones change.",
+        "properties": {
+          "critical": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "PasswordChange": {
         "properties": {
           "current_password": {
@@ -201,6 +347,7 @@
           "theme",
           "basemap",
           "start_location",
+          "notifications",
           "external_image_consent"
         ],
         "type": "string"
@@ -418,6 +565,9 @@
           "language": {
             "$ref": "#/components/schemas/UiLanguage"
           },
+          "notifications": {
+            "$ref": "#/components/schemas/NotificationPreferences"
+          },
           "start_location": {
             "oneOf": [
               {
@@ -438,6 +588,7 @@
           "theme",
           "basemap",
           "start_location",
+          "notifications",
           "external_image_consent"
         ],
         "type": "object"
@@ -454,6 +605,9 @@
           },
           "language": {
             "$ref": "#/components/schemas/UiLanguage"
+          },
+          "notifications": {
+            "$ref": "#/components/schemas/NotificationPreferencesPatch"
           },
           "start_location": {
             "oneOf": [
