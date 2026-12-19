@@ -103,6 +103,8 @@ pub struct Domains<'a> {
     pub sortie_cache: &'a ops_records::cache::FillerHandle,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
+    /// Every user's notices and the stream's notice book.
+    pub inbox: &'a platform::inbox::Inbox,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -142,6 +144,7 @@ pub fn assemble(
         sortie_cache,
         video,
         basemap,
+        inbox,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -201,6 +204,8 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    notices: inbox.notices(),
+                    accounts: accounts.clone(),
                 },
             ),
         )
@@ -313,6 +318,7 @@ pub fn assemble(
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
+        .nest(PLATFORM_API, inbox.routes())
         .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
     let routes: Vec<_> = api.routes().collect();

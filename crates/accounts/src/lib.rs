@@ -61,8 +61,11 @@ pub use clock::{Clock, ManualClock};
 pub use error::AuthError;
 pub use local::{LocalResetError, reset_password_locally};
 pub use preferences::{
-    NoticeKind, PreferenceErrorCode, PreferenceField, PreferenceFieldError, PreferenceFieldErrors,
-    PreferredBasemap, StartLocation, UiLanguage, UiTheme, UserPreferences, UserPreferencesPatch,
+    NoticeKind, NoticeKindPreferences, NoticeKindPreferencesPatch, NoticePreference,
+    NoticePreferencePatch, NotificationPreferences, NotificationPreferencesPatch,
+    NotificationSound, NotificationSoundPatch, PreferenceErrorCode, PreferenceField,
+    PreferenceFieldError, PreferenceFieldErrors, PreferredBasemap, StartLocation, UiLanguage,
+    UiTheme, UserPreferences, UserPreferencesPatch,
 };
 pub use routes::{FirstAdminRequest, FirstAdminStatus, LoginRequest, Me, PasswordChange};
 pub use signup::{FieldError, FieldErrorCode, SignupField, SignupFieldErrors, SignupRequest};

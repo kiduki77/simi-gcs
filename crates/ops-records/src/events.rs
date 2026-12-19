@@ -16,6 +16,7 @@ use ops_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use simi_http::{Actor, Role};
 use simi_store::rusqlite::{self, Connection, Transaction, params};
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -95,6 +96,11 @@ pub enum EventKind {
         hash_mismatch: u64,
         orphans: u64,
     },
+    /// Someone asked for an account. Only the request's id is kept, never the username, and only
+    /// admins read these rows.
+    SignupRequested {
+        request_id: i64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -111,10 +117,11 @@ pub enum EventKindName {
     MessagesDropped,
     VideoServerRestarted,
     ArchiveProblemsFound,
+    SignupRequested,
 }
 
 impl EventKindName {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -125,6 +132,7 @@ impl EventKindName {
         Self::MessagesDropped,
         Self::VideoServerRestarted,
         Self::ArchiveProblemsFound,
+        Self::SignupRequested,
     ];
 
     fn as_str(self) -> &'static str {
@@ -139,6 +147,7 @@ impl EventKindName {
             Self::MessagesDropped => "messages_dropped",
             Self::VideoServerRestarted => "video_server_restarted",
             Self::ArchiveProblemsFound => "archive_problems_found",
+            Self::SignupRequested => "signup_requested",
         }
     }
 
@@ -160,6 +169,7 @@ impl EventKind {
             Self::MessagesDropped { .. } => EventKindName::MessagesDropped,
             Self::VideoServerRestarted { .. } => EventKindName::VideoServerRestarted,
             Self::ArchiveProblemsFound { .. } => EventKindName::ArchiveProblemsFound,
+            Self::SignupRequested { .. } => EventKindName::SignupRequested,
         }
     }
 
@@ -216,6 +226,7 @@ impl EventKind {
                 "hash_mismatch": hash_mismatch,
                 "orphans": orphans,
             }),
+            Self::SignupRequested { request_id } => json!({ "request_id": request_id }),
         }
     }
 }
@@ -466,14 +477,24 @@ pub(crate) struct EventQuery {
     limit: Option<u32>,
 }
 
-/// Recorded GCS events, newest first.
+/// Recorded GCS events, newest first. `signup_requested` rows are listed to admins only.
 #[utoipa::path(get, path = "/events", params(EventQuery), responses((status = 200, body = EventPage)))]
 pub(crate) async fn list_events(
     State(store): State<Store>,
+    actor: Actor,
     Query(query): Query<EventQuery>,
 ) -> Result<Json<EventPage>, RecordsError> {
     let limit = page_limit(query.limit);
-    let events = store.read(move |conn| select(conn, &query, limit)).await?;
+    let admin = matches!(
+        actor,
+        Actor::User {
+            role: Role::Admin,
+            ..
+        }
+    );
+    let events = store
+        .read(move |conn| select(conn, &query, limit, admin))
+        .await?;
     let next_before = (events.len() == limit as usize)
         .then(|| events.last().map(|event| event.id))
         .flatten();
@@ -487,12 +508,14 @@ fn select(
     conn: &Connection,
     query: &EventQuery,
     limit: u32,
+    admin: bool,
 ) -> Result<Vec<RecordedEvent>, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT id, at_wall, at_mono, sysid, kind, params_json, origin FROM gcs_events \
          WHERE (?1 IS NULL OR at_wall >= ?1) AND (?2 IS NULL OR at_wall < ?2) \
          AND (?3 IS NULL OR kind = ?3) AND (?4 IS NULL OR sysid = ?4) \
-         AND (?5 IS NULL OR id < ?5) ORDER BY id DESC LIMIT ?6",
+         AND (?5 IS NULL OR id < ?5) AND (?7 OR kind <> 'signup_requested') \
+         ORDER BY id DESC LIMIT ?6",
     )?;
     let rows = statement
         .query_map(
@@ -503,6 +526,7 @@ fn select(
                 query.sysid,
                 query.before,
                 limit,
+                admin,
             ],
             |row| {
                 let kind: String = row.get(4)?;
