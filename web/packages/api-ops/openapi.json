@@ -216,6 +216,23 @@
         ],
         "type": "string"
       },
+      "Ancestor": {
+        "properties": {
+          "depth": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          }
+        },
+        "required": [
+          "node",
+          "depth"
+        ],
+        "type": "object"
+      },
       "AppliedBuild": {
         "description": "`flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent.",
         "properties": {
@@ -1438,6 +1455,26 @@
             "type": "object"
           }
         ]
+      },
+      "Child": {
+        "properties": {
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "recorded_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/TraceRelation"
+          }
+        },
+        "required": [
+          "node",
+          "relation",
+          "recorded_at_ms"
+        ],
+        "type": "object"
       },
       "ClampPreview": {
         "description": "What a goto to the point would do now.",
@@ -2889,6 +2926,15 @@
         ],
         "type": "string"
       },
+      "EdgeBasis": {
+        "description": "`recorded`: the producer stored the edge. `upload_record`: the plan uploaded to this GCS's\nown vehicle. `archive`: the plan an archive this GCS signed carried.",
+        "enum": [
+          "recorded",
+          "upload_record",
+          "archive"
+        ],
+        "type": "string"
+      },
       "Elevation": {
         "description": "A ground height, or why there is none.",
         "oneOf": [
@@ -3020,7 +3066,8 @@
           "video_server_restarted",
           "archive_problems_found",
           "storage_low",
-          "storage_recovered"
+          "storage_recovered",
+          "signup_requested"
         ],
         "type": "string"
       },
@@ -5148,6 +5195,67 @@
         ],
         "type": "object"
       },
+      "LineageTrace": {
+        "description": "One record's lineage.",
+        "properties": {
+          "ancestors": {
+            "description": "Held ancestors, nearest first, each once at its least depth.",
+            "items": {
+              "$ref": "#/components/schemas/Ancestor"
+            },
+            "type": "array"
+          },
+          "children": {
+            "description": "Recorded direct children, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Child"
+            },
+            "type": "array"
+          },
+          "children_truncated": {
+            "description": "More than 200 children were recorded.",
+            "type": "boolean"
+          },
+          "edges": {
+            "description": "The edges among the node and its ancestors.",
+            "items": {
+              "$ref": "#/components/schemas/TraceEdge"
+            },
+            "type": "array"
+          },
+          "held": {
+            "description": "Whether the archive holds a sortie node. `null` for a mission revision.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "truncated": {
+            "description": "The depth cap (16) or the node cap (256) cut the walk.",
+            "type": "boolean"
+          },
+          "unresolved": {
+            "description": "Nodes whose parent this GCS cannot name, with the reason.",
+            "items": {
+              "$ref": "#/components/schemas/Unresolved"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node",
+          "ancestors",
+          "truncated",
+          "edges",
+          "children",
+          "children_truncated",
+          "unresolved"
+        ],
+        "type": "object"
+      },
       "LinkEndpointBody": {
         "description": "Where a link connects. A serial port is a telemetry radio; the others are IP links.",
         "oneOf": [
@@ -6543,6 +6651,114 @@
           "revision",
           "updated_by",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "MissionUploadRecord": {
+        "description": "One upload as `GET /vehicles/{sysid}/mission/uploads` lists it and the upload answers it.",
+        "properties": {
+          "actor": {
+            "description": "The user name of who uploaded.",
+            "type": "string"
+          },
+          "airspace": {
+            "description": "The airspace judgement as the audit keeps it.",
+            "type": "object"
+          },
+          "altitude": {
+            "description": "The altitude limit judgement as the audit keeps it.",
+            "type": "object"
+          },
+          "finished_at_ms": {
+            "description": "Unix milliseconds. `null` while `sending` or `interrupted`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/FirmwareName"
+          },
+          "firmware_version": {
+            "type": "string"
+          },
+          "home": {
+            "$ref": "#/components/schemas/RecordedHome"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "description": "The logical items, every altitude above home, before the firmware's codec.",
+            "items": {
+              "$ref": "#/components/schemas/UploadedItem"
+            },
+            "type": "array"
+          },
+          "lane_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "library_key": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/UploadOutcome"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/SafetyApplied"
+          },
+          "started_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warnings": {
+            "description": "Warnings of the expansion and of terrain following, such as `home_amsl_disagrees`.",
+            "items": {
+              "$ref": "#/components/schemas/PlanIssue"
+            },
+            "type": "array"
+          },
+          "wire": {
+            "description": "The MISSION_ITEM_INT items the vehicle is sent, in their order.",
+            "items": {
+              "$ref": "#/components/schemas/UploadedItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "sysid",
+          "library_key",
+          "revision",
+          "actor",
+          "started_at_ms",
+          "outcome",
+          "firmware",
+          "firmware_version",
+          "home",
+          "items",
+          "wire",
+          "airspace",
+          "altitude",
+          "safety",
+          "warnings"
         ],
         "type": "object"
       },
@@ -9157,6 +9373,42 @@
           "origin",
           "kind",
           "params"
+        ],
+        "type": "object"
+      },
+      "RecordedHome": {
+        "description": "The vehicle's home the mission was judged and made relative to.",
+        "properties": {
+          "above_ground_m": {
+            "description": "Always 0: the vehicle is taken to stand on the ground.",
+            "format": "double",
+            "type": "number"
+          },
+          "ground_amsl_m": {
+            "description": "The terrain under home, above sea level.",
+            "format": "double",
+            "type": "number"
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "received_at_ms": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reported_amsl_m": {
+            "description": "What the vehicle reported, for information only.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "position",
+          "ground_amsl_m",
+          "above_ground_m",
+          "reported_amsl_m",
+          "received_at_ms"
         ],
         "type": "object"
       },
@@ -11973,6 +12225,95 @@
         ],
         "type": "string"
       },
+      "TraceEdge": {
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/EdgeBasis"
+          },
+          "child": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "recorded_at_ms": {
+            "description": "When the producer recorded it. `null` for a derived edge.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "relation": {
+            "$ref": "#/components/schemas/TraceRelation"
+          }
+        },
+        "required": [
+          "child",
+          "parent",
+          "relation",
+          "basis"
+        ],
+        "type": "object"
+      },
+      "TraceNode": {
+        "oneOf": [
+          {
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "sortie"
+                ],
+                "type": "string"
+              },
+              "sortie_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "sortie_id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "mission_revision"
+                ],
+                "type": "string"
+              },
+              "mission_key": {
+                "type": "string"
+              },
+              "revision": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mission_key",
+              "revision",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TraceRelation": {
+        "description": "`reinspects`: a mission revision planned from a sortie, recorded. `flew`: the revision a\nsortie flew, derived.",
+        "enum": [
+          "reinspects",
+          "flew"
+        ],
+        "type": "string"
+      },
       "TrackBounds": {
         "description": "The box around every located sample, including those the thinning dropped.",
         "properties": {
@@ -12121,6 +12462,31 @@
         ],
         "type": "string"
       },
+      "Unresolved": {
+        "properties": {
+          "node": {
+            "$ref": "#/components/schemas/TraceNode"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnresolvedReason"
+          }
+        },
+        "required": [
+          "node",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "UnresolvedReason": {
+        "description": "`flown_plan_unavailable`: no one could say which plan the sortie flew. `plan_source_unknown`:\nthe flown plan names no library revision. `plan_not_held`: the plan is another GCS's.\n`sortie_not_held`: the archive does not hold the sortie.",
+        "enum": [
+          "flown_plan_unavailable",
+          "plan_source_unknown",
+          "plan_not_held",
+          "sortie_not_held"
+        ],
+        "type": "string"
+      },
       "UnverifiedKind": {
         "description": "Why the safety check refused a mission entry (spec C-8).",
         "enum": [
@@ -12171,6 +12537,267 @@
         "required": [
           "fences",
           "action"
+        ],
+        "type": "object"
+      },
+      "UploadOnboard": {
+        "description": "What the vehicle may hold after a failed upload.",
+        "enum": [
+          "untouched",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "UploadOutcome": {
+        "description": "`sending`: the transfer began and its result is not recorded. `interrupted`: a previous run\nleft it `sending`, so neither the result nor the vehicle's mission is known.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "sending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "uploaded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "onboard": {
+                "$ref": "#/components/schemas/UploadOnboard"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "onboard",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "interrupted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "UploadPermit": {
+        "additionalProperties": false,
+        "description": "An approval number, as a command's `altitude_permit` takes it.",
+        "properties": {
+          "note": {
+            "description": "At most 500 characters after trimming. Blank is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "description": "1 to 64 characters after trimming, no control or format characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "UploadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ack_warnings": {
+            "description": "The safety warnings the operator acknowledged.",
+            "items": {
+              "$ref": "#/components/schemas/AckWarning"
+            },
+            "type": "array"
+          },
+          "airspace_permit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UploadPermit",
+                "description": "The approval number that lets the path cross a blocking airspace zone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "airspace_unverified_ack": {
+            "description": "The operator acknowledges that the airspace could not be checked.",
+            "type": "boolean"
+          },
+          "altitude_permit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UploadPermit",
+                "description": "The approval number that lets the mission fly above the altitude limit."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirm_link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmLinkLoss"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lane_id": {
+            "description": "The lane to upload. Required when the plan has lanes, absent when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "library_key": {
+            "type": "string"
+          },
+          "link_loss": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LinkLossChoice",
+                "description": "Missing or `null` is 422 `link_loss_required`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "library_key",
+          "revision",
+          "link_loss"
+        ],
+        "type": "object"
+      },
+      "UploadedItem": {
+        "description": "One MISSION_ITEM_INT. `frame` and `command` are MAVLink numbers; `seq` is the item's place in\nits list. A parameter that is not a number (NaN, \"leave as is\") is `null`.",
+        "properties": {
+          "autocontinue": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "frame": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "param1": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param2": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param3": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "param4": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "seq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "z": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "frame",
+          "command",
+          "current",
+          "autocontinue",
+          "x",
+          "y"
         ],
         "type": "object"
       },
@@ -14114,7 +14741,8 @@
                 "video_server_restarted",
                 "archive_problems_found",
                 "storage_low",
-                "storage_recovered"
+                "storage_recovered",
+                "signup_requested"
               ],
               "type": "string"
             }
@@ -14187,7 +14815,7 @@
             "session": []
           }
         ],
-        "summary": "Recorded GCS events, newest first."
+        "summary": "Recorded GCS events, newest first. `signup_requested` rows are listed to admins only."
       }
     },
     "/api/ops/v1/fences": {
@@ -14395,6 +15023,73 @@
           }
         },
         "summary": "Decides one MediaMTX publish or read. 204 lets it through."
+      }
+    },
+    "/api/ops/v1/lineage/{kind}/{id}": {
+      "get": {
+        "operationId": "get_lineage",
+        "parameters": [
+          {
+            "description": "`mission_revision` or `sortie`",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`<mission_key>.<revision>` or `<device_id>.<sortie_id>`",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageTrace"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_lineage_node"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/links": {
@@ -18336,6 +19031,70 @@
         "summary": "A vehicle's STATUSTEXT lines, newest first."
       }
     },
+    "/api/ops/v1/vehicles/{sysid}/mission": {
+      "post": {
+        "operationId": "upload_vehicle_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionUploadRecord"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Uploads one lane of a saved plan revision to the vehicle once every check of spec appendix C\npassed and the safety values were pushed and read back. The upload runs to its end even when\nthe caller goes away."
+      }
+    },
     "/api/ops/v1/vehicles/{sysid}/mission/safety": {
       "post": {
         "operationId": "push_vehicle_safety",
@@ -18462,6 +19221,74 @@
           }
         ],
         "summary": "The vehicle's safety values now, the suggestion, and what a push would write. Writes nothing."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/uploads": {
+      "get": {
+        "operationId": "list_vehicle_uploads",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 to 20. Default 5.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MissionUploadRecord"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's uploads, newest first, with the wire items each sent."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/onboard-fence": {

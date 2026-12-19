@@ -54,7 +54,8 @@ pub use link_loss::{
 pub use params::{ParamWrite, RowOutcome, SafetyField, Wanted};
 pub use push::{
     AppliedBuild, AppliedFence, AppliedLinkLoss, AppliedParam, AppliedRally, Compared, ExactValue,
-    ItemOutcome, ItemState, OnboardChange, SafetyApplied, SafetyFailure, SafetyPushed, push_safety,
+    HeldPush, ItemOutcome, ItemState, OnboardChange, SafetyApplied, SafetyFailure, SafetyPushed,
+    push_safety,
 };
 pub use read::{IN_FLIGHT_PAUSE, PARAM_TRIES, READ_BURST, ReadCause, ReadFailure, read_names};
 pub use rtl::px4_return_amsl;

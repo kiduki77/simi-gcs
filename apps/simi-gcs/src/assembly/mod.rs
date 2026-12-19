@@ -19,6 +19,7 @@ mod spatial;
 mod stream;
 pub mod studio_link;
 pub mod terrain;
+mod upload;
 pub mod video;
 pub mod work_profile;
 
@@ -113,6 +114,8 @@ pub struct Domains<'a> {
     pub sortie_archives: &'a ops_records::archive_io::SortieArchives,
     pub video: &'a ops_video::Video,
     pub basemap: &'a ops_mission::basemap::Basemap,
+    /// Every user's notices and the stream's notice book.
+    pub inbox: &'a platform::inbox::Inbox,
     /// Derived sortie data: the map tracks the sortie queries read.
     pub derived_cache: &'a ops_records::cache::SortieCache,
 }
@@ -158,6 +161,7 @@ pub fn assemble(
         sortie_archives,
         video,
         basemap,
+        inbox,
         derived_cache,
     } = *domains;
     let document = Arc::new(OnceLock::new());
@@ -166,6 +170,7 @@ pub fn assemble(
     let vehicles = Arc::clone(&ops.vehicles);
     let records = ops_records::routes(store.clone());
     let sortie_queries = ops_records::query_routes(store.clone(), derived_cache.clone());
+    let lineage = ops_records::lineage_routes(store.clone(), sortie_archives.context());
     let sorties = ops_records::Sorties::new(
         store.clone(),
         Arc::new(records::AgentSorties {
@@ -199,12 +204,26 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
-    let safety = safety::routes(
+    let (safety, safety_vehicle, pass_cache) = safety::routes(
         ops,
         store.clone(),
         library.clone(),
         params.clone(),
         param_writes.clone(),
+    );
+    let uploads = upload::routes(
+        ops,
+        upload::UploadParts {
+            store: store.clone(),
+            library: library.clone(),
+            params: params.clone(),
+            safety: safety_vehicle,
+            cache: pass_cache,
+            fences: missions::fence_source(ops.fences.clone()),
+            terrain: terrain.clone(),
+            spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
+            limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
+        },
     );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
@@ -246,6 +265,8 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    notices: inbox.notices(),
+                    accounts: accounts.clone(),
                 },
             ),
         )
@@ -326,6 +347,7 @@ pub fn assemble(
             missions::library_routes(ops.fences.clone(), library),
         )
         .nest(OPS_API, safety)
+        .nest(OPS_API, uploads)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),
@@ -361,6 +383,7 @@ pub fn assemble(
             OPS_API,
             ops_records::archive_routes(sortie_archives.clone()),
         )
+        .nest(OPS_API, lineage)
         .nest(OPS_API, ops_records::yield_routes(log_yield))
         .nest(PLATFORM_API, platform::settings::routes(settings))
         .nest(PLATFORM_API, platform::retention::routes(retention.clone()))
@@ -371,6 +394,7 @@ pub fn assemble(
         .nest(PLATFORM_API, studio_link.admin_routes())
         .nest(PLATFORM_API, platform::health::routes(health.clone()))
         .nest(PLATFORM_API, audit)
+        .nest(PLATFORM_API, inbox.routes())
         .nest(PLATFORM_API, video.platform_routes())
         .static_files(APP, app_files(web_dir));
     let routes: Vec<_> = api.routes().collect();

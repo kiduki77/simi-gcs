@@ -279,6 +279,56 @@ export interface components {
             role: components["schemas"]["AccountRole"];
             username: string;
         };
+        /** @description One switch pair per notice kind. Every kind is always present. */
+        NoticeKindPreferences: {
+            archive_problems_found: components["schemas"]["NoticePreference"];
+            geofence_breached: components["schemas"]["NoticePreference"];
+            link_lost: components["schemas"]["NoticePreference"];
+            records_dropped: components["schemas"]["NoticePreference"];
+            signup_requested: components["schemas"]["NoticePreference"];
+            video_server_restarted: components["schemas"]["NoticePreference"];
+        };
+        /** @description A PATCH of the notice kinds' switches. Only the named kinds change. */
+        NoticeKindPreferencesPatch: {
+            archive_problems_found?: components["schemas"]["NoticePreferencePatch"];
+            geofence_breached?: components["schemas"]["NoticePreferencePatch"];
+            link_lost?: components["schemas"]["NoticePreferencePatch"];
+            records_dropped?: components["schemas"]["NoticePreferencePatch"];
+            signup_requested?: components["schemas"]["NoticePreferencePatch"];
+            video_server_restarted?: components["schemas"]["NoticePreferencePatch"];
+        };
+        /** @description One notice kind's switches. Turning `toast` off also silences its sound. */
+        NoticePreference: {
+            /** @description Listed in the inbox. */
+            inbox: boolean;
+            /** @description Shown as a toast when it arrives. */
+            toast: boolean;
+        };
+        /** @description A PATCH of one notice kind's switches. Only the named ones change. */
+        NoticePreferencePatch: {
+            inbox?: boolean;
+            toast?: boolean;
+        };
+        /** @description The caller's notification switches. Every key is always present. */
+        NotificationPreferences: {
+            kinds: components["schemas"]["NoticeKindPreferences"];
+            sound: components["schemas"]["NotificationSound"];
+        };
+        /** @description A PATCH of the notification switches. Only the named leaves change. */
+        NotificationPreferencesPatch: {
+            kinds?: components["schemas"]["NoticeKindPreferencesPatch"];
+            sound?: components["schemas"]["NotificationSoundPatch"];
+        };
+        /** @description Whether a toast sounds, by severity. Info notices never sound. */
+        NotificationSound: {
+            critical: boolean;
+            warning: boolean;
+        };
+        /** @description A PATCH of the sound switches. Only the named ones change. */
+        NotificationSoundPatch: {
+            critical?: boolean;
+            warning?: boolean;
+        };
         PasswordChange: {
             current_password: string;
             new_password: string;
@@ -301,7 +351,7 @@ export interface components {
         /** @enum {string} */
         PreferenceErrorCode: "invalid_value" | "out_of_range";
         /** @enum {string} */
-        PreferenceField: "language" | "theme" | "basemap" | "start_location";
+        PreferenceField: "language" | "theme" | "basemap" | "start_location" | "notifications" | "external_image_consent";
         PreferenceFieldError: {
             code: components["schemas"]["PreferenceErrorCode"];
             field: components["schemas"]["PreferenceField"];
@@ -366,7 +416,13 @@ export interface components {
         /** @description The caller's preferences. Every key is always present. */
         UserPreferences: {
             basemap: components["schemas"]["PreferredBasemap"];
+            /**
+             * @description Whether a map image this user attaches may go to an external AI provider (MIS-16). Off
+             *     until the user turns it on; the assistant can never turn it on.
+             */
+            external_image_consent: boolean;
             language: components["schemas"]["UiLanguage"];
+            notifications: components["schemas"]["NotificationPreferences"];
             start_location: components["schemas"]["StartLocation"] | null;
             theme: components["schemas"]["UiTheme"];
         };
@@ -377,7 +433,9 @@ export interface components {
          */
         UserPreferencesPatch: {
             basemap?: components["schemas"]["PreferredBasemap"];
+            external_image_consent?: boolean;
             language?: components["schemas"]["UiLanguage"];
+            notifications?: components["schemas"]["NotificationPreferencesPatch"];
             start_location?: components["schemas"]["StartLocation"] | null;
             theme?: components["schemas"]["UiTheme"];
         };

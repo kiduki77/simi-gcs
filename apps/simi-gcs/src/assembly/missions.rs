@@ -30,6 +30,11 @@ impl FenceSource for RegistryFences {
     }
 }
 
+/// The fence registry as the plan check reads it.
+pub(crate) fn fence_source(fences: FenceRegistry) -> Arc<dyn FenceSource> {
+    Arc::new(RegistryFences(fences))
+}
+
 pub fn routes(fences: FenceRegistry) -> Routes {
     ops_mission::http::routes(Arc::new(RegistryFences(fences)))
 }

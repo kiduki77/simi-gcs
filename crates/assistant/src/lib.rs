@@ -18,9 +18,11 @@ mod prose;
 mod provider;
 mod routes;
 mod settings;
+mod survey;
 mod tools;
 mod turn;
 mod unit;
+pub mod voice;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,15 +45,21 @@ pub use evidence::{AnswerPart, DroppedPart, EvidenceGuess, EvidenceProblem, Evid
 pub use facts::{FactCard, FactFreshness, FactQuantity, FactValue, is_instant_key};
 pub use fast_path::Refusal;
 pub use provider::{
-    BoxFuture, INSTRUCTIONS, Message, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-    ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, VEHICLE_RULE,
+    BoxFuture, INSTRUCTIONS, ImageMediaType, Message, Provider, ProviderAnswer, ProviderFailure,
+    ProviderRequest, ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, TurnImage,
+    VEHICLE_RULE,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
 };
+pub use survey::{
+    MissionName, SurveyChange, SurveyDraft, SurveyField, SurveyTurn, SurveyTurnRun,
+    SurveyTurnRunStatus,
+};
 pub use tools::{MAX_CALLS_PER_TURN, Tool, ToolKind, ToolRegistry};
 pub use turn::{
-    AnsweredBy, MAX_CONVERSATIONS_PER_USER, OpenSortie, ScreenContext, TurnReply, TurnRequest,
+    AnsweredBy, MAX_CONVERSATIONS_PER_USER, MAX_IMAGE_BYTES, OpenSortie, ScreenContext,
+    ScreenImage, TurnReply, TurnRequest,
 };
 pub use unit::FactUnit;
 
@@ -63,6 +71,9 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 /// A provider that does not report its state within this long is unreachable.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_KEY_CHARS: usize = 4096;
+/// The caller's own preferences, read for their image consent.
+const PREFERENCES_PATH: &str = "/api/auth/v1/me/preferences";
+const PREFERENCES_READ_MAX: usize = 64 * 1024;
 /// Where a provider's CLI reaches the tools, under the assistant's prefix.
 pub const MCP_PATH: &str = "/api/assistant/v1/mcp";
 
@@ -91,6 +102,11 @@ pub type Fleet = BTreeMap<u8, Option<String>>;
 /// The vehicles this GCS knows now. Asked once at turn start: a `{{vehicle:N}}` token renders,
 /// and a card names a vehicle, only for one of them, and their names are withheld in prose.
 pub type KnownVehicles = Arc<dyn Fn() -> Fleet + Send + Sync>;
+
+/// How a survey plan call waits for its run: called once per wait with the time the wait may
+/// take, and the wait ends when the returned future does. Without one the wait sleeps for that
+/// time; tests end it by hook instead.
+pub type SurveyWait = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// A provider as the settings screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -125,8 +141,11 @@ struct Inner {
     /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
     /// up compares no secret byte by byte.
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
+    /// Set once at serve. Until then the speech routes answer 503.
+    voice: OnceLock<voice::Voice>,
     /// Set once this process recovered cut-off cards and pruned old ones.
     cards_ready: tokio::sync::OnceCell<()>,
+    survey_wait: OnceLock<SurveyWait>,
 }
 
 type CredentialKey = [u8; 32];
@@ -161,6 +180,18 @@ impl Drop for GrantGuard<'_> {
     }
 }
 
+/// "자동 측량" and the operator's local date and time, for a survey card with no name.
+fn default_mission_name(now: OffsetDateTime) -> String {
+    format!(
+        "자동 측량 {:04}-{:02}-{:02} {:02}:{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute()
+    )
+}
+
 fn now_ms(at: SystemTime) -> i64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -180,7 +211,9 @@ impl Assistant {
                 toolbox: OnceLock::new(),
                 vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
+                voice: OnceLock::new(),
                 cards_ready: tokio::sync::OnceCell::new(),
+                survey_wait: OnceLock::new(),
             }),
         }
     }
@@ -219,6 +252,35 @@ impl Assistant {
         );
     }
 
+    /// Gives the assistant its speech routes. Until this is called, transcribe answers
+    /// `speech_model_missing` and synthesize answers `speech_voice_missing`.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn connect_voice(&self, voice: voice::Voice) {
+        assert!(
+            self.inner.voice.set(voice).is_ok(),
+            "the assistant's voice is connected once"
+        );
+    }
+
+    pub(crate) fn voice(&self) -> Option<&voice::Voice> {
+        self.inner.voice.get()
+    }
+
+    /// Replaces how a survey plan call waits for its run.
+    ///
+    /// # Panics
+    ///
+    /// When called twice.
+    pub fn set_survey_wait(&self, wait: SurveyWait) {
+        assert!(
+            self.inner.survey_wait.set(wait).is_ok(),
+            "the survey wait is set once"
+        );
+    }
+
     fn known_vehicles(&self) -> Fleet {
         self.inner
             .vehicles
@@ -241,10 +303,11 @@ impl Assistant {
         &self,
         session: Secret,
         role: Role,
+        survey: Option<survey::TurnSurvey>,
     ) -> (GrantGuard<'_>, Arc<tools::Grant>, ToolAccess) {
         let credential = turn::new_id();
         let key = credential_key(&credential);
-        let grant = Arc::new(tools::Grant::new(session, role));
+        let grant = Arc::new(tools::Grant::new(session, role, survey));
         self.inner
             .grants
             .lock()
@@ -360,25 +423,53 @@ impl Assistant {
         }
     }
 
+    /// Whether the caller's own preferences, read now through the router with their session,
+    /// say `external_image_consent: true`. Anything else, a failed read included, is no.
+    async fn image_consented(&self, session: Option<&Secret>) -> bool {
+        let (Some(toolbox), Some(session)) = (self.inner.toolbox.get(), session) else {
+            return false;
+        };
+        let read = toolbox
+            .exchange(
+                &axum::http::Method::GET,
+                PREFERENCES_PATH,
+                None,
+                session,
+                PREFERENCES_READ_MAX,
+            )
+            .await;
+        read.status == Some(200)
+            && read
+                .body
+                .is_some_and(|body| body["external_image_consent"] == true)
+    }
+
     /// One turn for `caller`. When a tool call finds the caller's session ended, the
     /// conversation is closed and the turn answers [`AssistantError::SessionEnded`]. The cards
-    /// the turn drafted are stored only when it answers.
+    /// the turn drafted are stored only when it answers. A turn with an image reaches a provider
+    /// only when the caller's own consent reads true, once, just before the provider call.
     pub async fn turn(
         &self,
         caller: Caller,
         request: TurnRequest,
     ) -> Result<TurnReply, AssistantError> {
+        let started = Instant::now();
         let user_id = caller.user_id;
-        let task = turn::classify(request.utterance());
-        let history = match request.conversation_id.as_deref() {
-            Some(id) => self
-                .inner
-                .conversations
-                .lock()
-                .expect("conversations lock")
-                .history(user_id, id, Instant::now())
-                .ok_or(AssistantError::ConversationNotFound)?,
-            None => Vec::new(),
+        let task = if request.image.is_some() {
+            TaskKind::Image
+        } else {
+            turn::classify(request.utterance())
+        };
+        let (history, survey_run) = match request.conversation_id.as_deref() {
+            Some(id) => {
+                let mut conversations =
+                    self.inner.conversations.lock().expect("conversations lock");
+                let history = conversations
+                    .history(user_id, id, started)
+                    .ok_or(AssistantError::ConversationNotFound)?;
+                (history, conversations.survey_run(user_id, id))
+            }
+            None => (Vec::new(), None),
         };
         let offset =
             UtcOffset::from_whole_seconds(i32::from(request.utc_offset_minutes.get()) * 60)
@@ -387,7 +478,7 @@ impl Assistant {
         let turn_rows = period::turn_rows(now, request.utterance(), &request.context);
         let fleet = self.known_vehicles();
         if let Some(refusal) = fast_path::vehicle_command(request.utterance()) {
-            let conversation_id = self.remember(user_id, &request, None, &[]);
+            let conversation_id = self.remember(user_id, &request, None, &[], None);
             return Ok(TurnReply {
                 conversation_id,
                 task,
@@ -401,6 +492,7 @@ impl Assistant {
                 dropped: Vec::new(),
                 evidence: turn_rows,
                 cards: Vec::new(),
+                survey: request.survey.as_ref().map(SurveyTurn::echo),
             });
         }
         let settings = self.settings().await?;
@@ -411,10 +503,26 @@ impl Assistant {
         let (provider, model, tools) =
             turn::route_for(task, &settings, |provider| statuses[&provider])
                 .ok_or(AssistantError::NoProvider)?;
+        let image = match request.image.clone() {
+            Some(image) if self.image_consented(caller.session.as_ref()).await => {
+                Some(image.into_inner())
+            }
+            Some(_) => return Err(AssistantError::ImageConsentRequired),
+            None => None,
+        };
+        let turn_survey = request.survey.as_ref().map(|draft| {
+            survey::TurnSurvey::new(
+                draft,
+                request.utterance(),
+                survey_run,
+                default_mission_name(now),
+                started + TURN_TIMEOUT,
+            )
+        });
         let grant = caller
             .session
             .filter(|_| tools && self.inner.toolbox.get().is_some())
-            .map(|session| self.open_grant(session, caller.role));
+            .map(|session| self.open_grant(session, caller.role, turn_survey));
         let provider_request = ProviderRequest {
             instructions: INSTRUCTIONS,
             task,
@@ -423,6 +531,7 @@ impl Assistant {
             history,
             utterance: request.utterance().to_owned(),
             evidence: turn_rows.clone(),
+            image,
         };
         let key = self.key(provider).await;
         let answer = tokio::time::timeout(
@@ -433,18 +542,20 @@ impl Assistant {
                 .answer(provider_request, key),
         )
         .await;
-        let (results, drafts) = match grant {
+        let (results, drafts, surveyed) = match grant {
             Some((guard, grant, _)) => {
                 drop(guard);
+                let answered = matches!(answer, Ok(Ok(_))) && !grant.session_ended();
+                let surveyed = survey::finish(self, &grant, answered).await;
                 if grant.session_ended() {
                     if let Some(id) = request.conversation_id.as_deref() {
                         let _ = self.close_conversation(user_id, id);
                     }
                     return Err(AssistantError::SessionEnded);
                 }
-                (grant.results(), grant.take_drafts())
+                (grant.results(), grant.take_drafts(), surveyed)
             }
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), None),
         };
         let answer = answer
             .map_err(|_| AssistantError::TurnTimeout(provider))?
@@ -467,8 +578,17 @@ impl Assistant {
         for result in results {
             evidence.extend(result.rows);
         }
-        let conversation_id =
-            self.remember(user_id, &request, checked.reply.as_deref(), &checked.facts);
+        let (survey, survey_run) = match surveyed {
+            Some(finished) => (Some(finished.turn), finished.remember),
+            None => (request.survey.as_ref().map(SurveyTurn::echo), None),
+        };
+        let conversation_id = self.remember(
+            user_id,
+            &request,
+            checked.reply.as_deref(),
+            &checked.facts,
+            survey_run,
+        );
         Ok(TurnReply {
             conversation_id,
             task,
@@ -485,6 +605,7 @@ impl Assistant {
             dropped: checked.dropped,
             evidence,
             cards,
+            survey,
         })
     }
 
@@ -494,6 +615,7 @@ impl Assistant {
         request: &TurnRequest,
         reply: Option<&str>,
         facts: &[FactCard],
+        survey_run: Option<survey::RememberedRun>,
     ) -> String {
         self.inner
             .conversations
@@ -507,6 +629,7 @@ impl Assistant {
                     text: request.utterance().to_owned(),
                 },
                 turn::remembered(reply, facts),
+                survey_run,
                 Instant::now(),
             )
     }

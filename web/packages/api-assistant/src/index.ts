@@ -111,6 +111,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant/v1/speech/synthesize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer text read aloud by a Korean voice installed on this PC, as WAV bytes. */
+        post: operations["synthesize"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assistant/v1/speech/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The Korean text a short recording says, decoded on this PC. Transcribing changes nothing and
+         *     starts nothing; the client puts the text into a turn.
+         */
+        post: operations["transcribe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/v1/turns": {
         parameters: {
             query?: never;
@@ -338,6 +375,10 @@ export interface components {
             type: "flag";
             value: boolean;
         };
+        /** @enum {string} */
+        ImageMediaType: "png" | "jpeg";
+        /** @description A mission name: 1 to 60 characters, no control character. */
+        MissionName: string;
         /**
          * @description A model name as its provider spells it. It reaches a command line, so only ASCII letters,
          *     digits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot
@@ -409,6 +450,46 @@ export interface components {
              */
             version: number;
         };
+        /** @description One change the model made this turn, in the operator's units. */
+        SurveyChange: {
+            field: components["schemas"]["SurveyField"];
+            /** @description A number, or the text of `objective`, `purpose` or `mission_name`. */
+            value: unknown;
+        };
+        /** @description The auto-survey form the screen sends with a turn. */
+        SurveyDraft: {
+            mission_name?: components["schemas"]["MissionName"] | null;
+            /** @description The screen's `FleetSurveyRequest`. Only the fields [`SurveyField`] names change. */
+            request: Record<string, unknown>;
+        };
+        /**
+         * @description A form field the model may change, in the operator's units.
+         * @enum {string}
+         */
+        SurveyField: "gsd_cm" | "front_overlap_pct" | "side_overlap_pct" | "min_altitude_m" | "max_altitude_m" | "speed_ms" | "battery_minutes" | "gimbal_pitch_deg" | "objective" | "purpose" | "mission_name";
+        /**
+         * @description The form after this turn: the request the planner got when a plan call posted one, else the
+         *     draft with this turn's changes.
+         */
+        SurveyTurn: {
+            changes: components["schemas"]["SurveyChange"][];
+            request: Record<string, unknown>;
+            run?: components["schemas"]["SurveyTurnRun"] | null;
+        };
+        /** @description The planner run this turn used. Only the screen gets its id. */
+        SurveyTurnRun: {
+            id: string;
+            status: components["schemas"]["SurveyTurnRunStatus"];
+        };
+        /** @enum {string} */
+        SurveyTurnRunStatus: "running" | "done" | "rejected" | "failed" | "cancelled";
+        SynthesizeRequest: {
+            /**
+             * @description Plain text, at most 500 characters. Newlines are kept; other control characters are
+             *     refused.
+             */
+            text: string;
+        };
         /** @enum {string} */
         TaskKind: "lookup" | "explain" | "summary" | "image";
         TaskRoute: {
@@ -422,6 +503,22 @@ export interface components {
             image: components["schemas"]["TaskRoute"];
             lookup: components["schemas"]["TaskRoute"];
             summary: components["schemas"]["TaskRoute"];
+        };
+        /** @description What a recording said. */
+        Transcript: {
+            /**
+             * Format: double
+             * @description The length of the recording, to the millisecond.
+             */
+            audio_seconds: number;
+            /** @description Empty when no speech was heard. */
+            text: string;
+        };
+        /** @description An image a turn carries, as the screen sent it. */
+        TurnImage: {
+            /** @description Standard base64. */
+            data: string;
+            media_type: components["schemas"]["ImageMediaType"];
         };
         /** @description A checked answer, its fact cards, and the rows of the turn. */
         TurnReply: {
@@ -447,6 +544,7 @@ export interface components {
              *     text node. Absent when the model wrote none or the check hid it.
              */
             reply?: string | null;
+            survey?: components["schemas"]["SurveyTurn"] | null;
             task: components["schemas"]["TaskKind"];
             withheld?: components["schemas"]["EvidenceProblem"] | null;
         };
@@ -454,6 +552,8 @@ export interface components {
             context: components["schemas"]["ScreenContext"];
             /** @description Absent: start a new conversation. */
             conversation_id?: string | null;
+            image?: components["schemas"]["TurnImage"] | null;
+            survey?: components["schemas"]["SurveyDraft"] | null;
             /**
              * Format: int32
              * @description So "지난주" means the operator's week.
@@ -769,6 +869,139 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AssistantSettings"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    synthesize: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SynthesizeRequest"];
+            };
+        };
+        responses: {
+            /** @description The spoken text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": string;
+                };
+            };
+            /** @description `speech_text_invalid` with `reason`: `empty`, `too_long` or `control_char` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `speech_busy` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `speech_voice_missing` with `reason`: `no_korean_voice`, `unsupported_platform` or `not_connected`; or `speech_synthesis_failed` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    transcribe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description At most 30 s of 16 kHz mono PCM16 */
+        requestBody: {
+            content: {
+                "audio/wav": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
+                };
+            };
+            /** @description `speech_audio_too_large` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `speech_audio_invalid` with `reason`: `not_wav`, `not_pcm16`, `not_mono`, `not_16khz` or `empty` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `speech_busy` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `speech_model_missing` or `speech_model_failed` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

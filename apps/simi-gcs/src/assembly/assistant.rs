@@ -47,8 +47,8 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
 
     use assistant::{
-        Assistant, BoxFuture, MCP_PATH, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-        ProviderStatus, Providers, RawAnswer,
+        Assistant, BoxFuture, ImageMediaType, MCP_PATH, Provider, ProviderAnswer, ProviderFailure,
+        ProviderRequest, ProviderStatus, Providers, RawAnswer, TurnImage,
     };
     use axum::Router;
     use axum::body::Body;
@@ -72,6 +72,8 @@ mod tests {
         replies: Mutex<Vec<Value>>,
         /// The answer to give once the messages are sent.
         answer: Mutex<RawAnswer>,
+        /// Every request it was asked.
+        seen: Mutex<Vec<ProviderRequest>>,
     }
 
     impl Prober {
@@ -126,6 +128,7 @@ mod tests {
             request: ProviderRequest,
             _: Option<Secret>,
         ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>> {
+            self.seen.lock().unwrap().push(request.clone());
             Box::pin(async move {
                 let credential = request.tools.expect("tools are on").credential;
                 let script = std::mem::take(&mut *self.script.lock().unwrap());
@@ -177,6 +180,7 @@ mod tests {
         ("fleet_roi_preview", "work_profile_not_found"),
         ("fleet_run_get", "unknown_run"),
         ("fleet_work_profile_revisions", "work_profile_not_found"),
+        ("ops_get_lineage", "invalid_lineage_node"),
         ("ops_get_survey_run", "survey_run_not_found"),
         ("ops_identity_alert", "device_not_paired"),
         ("ops_list_captures", "device_not_paired"),
@@ -996,5 +1000,343 @@ mod tests {
             link.writes.lock().unwrap().is_empty(),
             "no PARAM_SET reached the vehicle"
         );
+    }
+
+    /// A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn turn_body(utterance: &str, conversation: &Value) -> Value {
+        json!({
+            "utterance": utterance,
+            "conversation_id": conversation,
+            "utc_offset_minutes": 540,
+            "context": { "route": "/gcs/missions/survey", "sysid": null, "sortie": null },
+        })
+    }
+
+    /// G7-07 C1, the plan's 검증 `no_image_sent_without_consent`. The real preferences route
+    /// behind the consent: a caller who never consented has an image turn refused before any
+    /// provider, and the refused turn leaves nothing in the conversation. Once the caller turns
+    /// consent on in their own preferences, the same turn reaches the provider with the image.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_image_sent_without_consent() {
+        let (prober, served, cookie, _) = probed().await;
+        const SAID: &str = "이 지도 사진에서 측량 구역을 읽어 줘";
+        let image_turn = |conversation: &Value| {
+            let mut body = turn_body(SAID, conversation);
+            body["image"] = json!({ "media_type": "png", "data": PNG });
+            body
+        };
+
+        let (status, _, first) = call(
+            &served.router,
+            "POST",
+            "/api/assistant/v1/turns",
+            Some(&cookie),
+            Some(turn_body("기체 목록 보여 줘", &Value::Null)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let conversation = first["conversation_id"].clone();
+
+        let (status, _, refused) = call(
+            &served.router,
+            "POST",
+            "/api/assistant/v1/turns",
+            Some(&cookie),
+            Some(image_turn(&conversation)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(
+            refused["code"], "external_image_consent_required",
+            "{refused}"
+        );
+        assert_eq!(
+            prober.seen.lock().unwrap().len(),
+            1,
+            "the refused turn reached no provider"
+        );
+
+        let (status, _, prefs) = call(
+            &served.router,
+            "PATCH",
+            "/api/auth/v1/me/preferences",
+            Some(&cookie),
+            Some(json!({ "external_image_consent": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{prefs}");
+        assert_eq!(prefs["external_image_consent"], true, "{prefs}");
+
+        let (status, _, reply) = call(
+            &served.router,
+            "POST",
+            "/api/assistant/v1/turns",
+            Some(&cookie),
+            Some(image_turn(&conversation)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let seen = prober.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[1].image,
+            Some(TurnImage {
+                media_type: ImageMediaType::Png,
+                data: PNG.to_owned(),
+            })
+        );
+        let history: Vec<&str> = seen[1].history.iter().map(|m| m.text.as_str()).collect();
+        assert!(history.contains(&"기체 목록 보여 줘"), "{history:?}");
+        assert!(
+            !history.contains(&SAID),
+            "the refused turn left nothing in the conversation: {history:?}"
+        );
+    }
+
+    /// G7-07 S11. The assembled registry: the library's create route is a card tool whose body
+    /// is the mission, the planner's start and cancel and the preferences write are no tools,
+    /// and no route-made tool takes the survey tools' names.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn survey_registry_shape() {
+        let (prober, served, cookie, _) = probed().await;
+        let listed = prober
+            .turn(
+                &served.router,
+                &cookie,
+                &mut None,
+                vec![json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" })],
+            )
+            .await;
+        let tools = listed[0]["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        let create = tools
+            .iter()
+            .find(|tool| tool["name"] == "ops_create_mission")
+            .unwrap_or_else(|| panic!("ops_create_mission is a card tool: {names:?}"));
+        let schema = &create["inputSchema"];
+        assert!(
+            schema["properties"]["basis"].is_object(),
+            "a card tool takes a basis: {schema}"
+        );
+        assert!(
+            schema["properties"]["body"]["properties"]["plan"].is_object(),
+            "the body is the mission: {schema}"
+        );
+        for absent in [
+            "ops_start_survey_run",
+            "ops_cancel_survey_run",
+            "auth_patch_preferences",
+        ] {
+            assert!(!names.contains(&absent), "{absent} is a tool: {names:?}");
+        }
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.starts_with("assistant_survey_")),
+            "{names:?}"
+        );
+        for tool in tools {
+            let description = tool["description"].as_str().unwrap();
+            assert!(
+                !description.contains("PATCH /api/auth/v1/me/preferences"),
+                "a tool writes the preferences: {tool}"
+            );
+        }
+    }
+
+    /// GLO-30 off and never fetched: the planner assumes flat ground.
+    struct Offline;
+
+    impl ops_mission::terrain::Glo30Remote for Offline {
+        fn enabled(&self) -> simi_http::BoxFuture<'_, bool> {
+            Box::pin(async { false })
+        }
+
+        fn download<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a std::path::Path,
+        ) -> simi_http::BoxFuture<'a, Result<ops_mission::terrain::Download, String>> {
+            Box::pin(async { Err("offline".to_owned()) })
+        }
+    }
+
+    struct NoFences;
+
+    impl ops_mission::http::FenceSource for NoFences {
+        fn plan_fences(&self) -> ops_mission::PlanFences {
+            ops_mission::PlanFences::Loaded(Vec::new())
+        }
+    }
+
+    /// A 300 m square at 36.35 N 127.38 E for two vehicles 60 m south of it, 12 m apart.
+    fn survey_request() -> Value {
+        let (lat, lon) = (36.35, 127.38);
+        let (dlat, dlon) = (300.0 / 111_000.0, 300.0 / 89_600.0);
+        let point = |lat: f64, lon: f64| json!({ "lat_deg": lat, "lon_deg": lon });
+        json!({
+            "area": [
+                point(lat, lon),
+                point(lat, lon + dlon),
+                point(lat + dlat, lon + dlon),
+                point(lat + dlat, lon),
+            ],
+            "vehicles": [
+                { "name": "alpha", "home": point(lat - 60.0 / 111_000.0, lon + 10.0 / 89_600.0) },
+                { "name": "bravo", "home": point(lat - 60.0 / 111_000.0, lon + 22.0 / 89_600.0) },
+            ],
+            "camera": {
+                "label": "Mavic 3E", "sensor_width_mm": 17.3, "sensor_height_mm": 13.0,
+                "focal_length_mm": 12.29, "image_width_px": 5280, "image_height_px": 3956,
+            },
+            "overlap": { "front": 0.75, "side": 0.65 },
+            "target_gsd_m_per_px": 0.02,
+            "min_alt_m": 20.0,
+            "max_alt_m": 120.0,
+            "gimbal_pitch_deg": -90.0,
+            "cruise_speed_ms": 10.0,
+            "objective": "fastest",
+            "purpose": "ortho",
+            "pattern": { "kind": "parallel" },
+            "battery_minutes": null,
+            "avoid_zones": [],
+        })
+    }
+
+    /// G7-07 S10, the plan's 끝. The real planner (flat ground) and the real library behind a
+    /// survey turn: the plan call drafts a card, approving it saves the mission through the
+    /// library's own plan check, and the saved mission has one lane per vehicle.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn survey_card_saves_to_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = simi_store::Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[
+                simi_http::MIGRATIONS,
+                ::assistant::MIGRATIONS,
+                ops_mission::MIGRATIONS,
+            ])
+            .await
+            .unwrap();
+        let secrets = simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+        let terrain = ops_mission::terrain::Terrain::new(
+            ops_mission::terrain::TerrainConfig::glo30(dir.path().join("terrain")),
+            Arc::new(Offline),
+        );
+        let runs = ops_mission::survey::fleet_run::SurveyRuns::new(Arc::new(terrain), Some(1));
+        let library = ops_mission::Library::new(store.clone());
+
+        let prober = Arc::new(Prober::default());
+        let provider: Arc<dyn Provider> = prober.clone();
+        let assistant = Assistant::new(
+            store.clone(),
+            secrets,
+            Providers {
+                claude_code: Arc::clone(&provider),
+                codex: provider,
+            },
+            Arc::new(std::time::SystemTime::now),
+        );
+        let mut settings = assistant.settings().await.unwrap();
+        settings.enabled.claude_code = true;
+        settings.routes.lookup.tools = true;
+        assistant.replace_settings(settings).await.unwrap();
+        assistant.set_survey_wait(Arc::new(|_: std::time::Duration| {
+            Box::pin(std::future::pending()) as BoxFuture<'static, ()>
+        }));
+        let api = simi_http::Api::new(simi_http::ApiContext::new(
+            store.clone(),
+            Arc::new(AdminCookie),
+        ))
+        .nest("/api/assistant/v1", assistant.routes())
+        .nest(
+            "/api/ops/v1",
+            ops_mission::library_http::routes(library, Arc::new(NoFences)),
+        )
+        .nest("/api/ops/v1", ops_mission::survey::fleet_run::routes(runs));
+        let routes: Vec<_> = api.routes().collect();
+        let (router, openapi) = api.into_parts();
+        assistant.connect_tools(
+            ::assistant::ToolRegistry::new(routes, &openapi),
+            router.clone(),
+        );
+        prober.router.set(router.clone()).ok().unwrap();
+        let cookie = "simi_session=admin";
+
+        // The request plans on its own: a precondition, not the behaviour under test. No time
+        // bound: a run that never ends hangs the test, and the CI job's limit ends it.
+        let (status, _, run) = call(
+            &router,
+            "POST",
+            "/api/ops/v1/missions/survey/runs",
+            Some(cookie),
+            Some(survey_request()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        let run_path = format!(
+            "/api/ops/v1/missions/survey/runs/{}",
+            run["id"].as_str().unwrap()
+        );
+        let finished = loop {
+            let (_, _, run) = call(&router, "GET", &run_path, Some(cookie), None).await;
+            if run["status"] != "running" {
+                break run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(finished["status"], "done", "{}", finished["rejection"]);
+
+        *prober.script.lock().unwrap() =
+            vec![tools_call(1, &json!("assistant_survey_plan"), &json!({}))];
+        let mut body = turn_body("측량 계획 세워 줘", &Value::Null);
+        body["survey"] = json!({ "request": survey_request(), "mission_name": "자동 측량 시험" });
+        let (status, _, reply) = call(
+            &router,
+            "POST",
+            "/api/assistant/v1/turns",
+            Some(cookie),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let card = reply["cards"][0]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no card was drafted: {reply}"));
+
+        let (status, _, outcome) = call(
+            &router,
+            "POST",
+            &format!("/api/assistant/v1/cards/{card}/approve"),
+            Some(cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(outcome["steps"][0]["outcome"], "applied", "{outcome}");
+
+        let (status, _, list) =
+            call(&router, "GET", "/api/ops/v1/missions", Some(cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let missions = list["missions"].as_array().unwrap();
+        assert_eq!(missions.len(), 1, "{list}");
+        assert_eq!(missions[0]["name"], "자동 측량 시험", "{list}");
+        let key = missions[0]["key"].as_str().unwrap();
+        let (status, _, mission) = call(
+            &router,
+            "GET",
+            &format!("/api/ops/v1/missions/{key}"),
+            Some(cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{mission}");
+        let lanes = mission["plan"]["lanes"].as_array().unwrap();
+        assert_eq!(lanes.len(), 2, "one lane per vehicle: {mission}");
     }
 }

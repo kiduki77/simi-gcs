@@ -267,7 +267,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recorded GCS events, newest first. */
+        /** Recorded GCS events, newest first. `signup_requested` rows are listed to admins only. */
         get: operations["list_events"];
         put?: never;
         post?: never;
@@ -327,6 +327,22 @@ export interface paths {
         put?: never;
         /** Decides one MediaMTX publish or read. 204 lets it through. */
         post: operations["media_auth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/lineage/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_lineage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1426,6 +1442,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/mission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Uploads one lane of a saved plan revision to the vehicle once every check of spec appendix C
+         *     passed and the safety values were pushed and read back. The upload runs to its end even when
+         *     the caller goes away.
+         */
+        post: operations["upload_vehicle_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/mission/safety": {
         parameters: {
             query?: never;
@@ -1457,6 +1494,23 @@ export interface paths {
         put?: never;
         /** The vehicle's safety values now, the suggestion, and what a push would write. Writes nothing. */
         post: operations["preview_vehicle_safety"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/vehicles/{sysid}/mission/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The vehicle's uploads, newest first, with the wire items each sent. */
+        get: operations["list_vehicle_uploads"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1698,6 +1752,11 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        Ancestor: {
+            /** Format: int32 */
+            depth: number;
+            node: components["schemas"]["TraceNode"];
+        };
         /** @description `flight_sw_version` whole and `flight_custom_version` as hex, its bytes in the order sent. */
         AppliedBuild: {
             custom_version: string;
@@ -2123,6 +2182,12 @@ export interface components {
             hint_code?: string | null;
             id: string;
         };
+        Child: {
+            node: components["schemas"]["TraceNode"];
+            /** Format: int64 */
+            recorded_at_ms: number;
+            relation: components["schemas"]["TraceRelation"];
+        };
         /** @description What a goto to the point would do now. */
         ClampPreview: {
             /** @enum {string} */
@@ -2518,6 +2583,12 @@ export interface components {
          * @enum {string}
          */
         DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available" | "released";
+        /**
+         * @description `recorded`: the producer stored the edge. `upload_record`: the plan uploaded to this GCS's
+         *     own vehicle. `archive`: the plan an archive this GCS signed carried.
+         * @enum {string}
+         */
+        EdgeBasis: "recorded" | "upload_record" | "archive";
         /** @description A ground height, or why there is none. */
         Elevation: {
             /**
@@ -2559,7 +2630,7 @@ export interface components {
          * @description The `kind` column and the `kind` filter.
          * @enum {string}
          */
-        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
+        EventKindName: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered" | "signup_requested";
         EventPage: {
             /** @description Newest first. */
             events: components["schemas"]["RecordedEvent"][];
@@ -3275,6 +3346,24 @@ export interface components {
             line: number;
             points: components["schemas"]["PlanPoint"][];
         };
+        /** @description One record's lineage. */
+        LineageTrace: {
+            /** @description Held ancestors, nearest first, each once at its least depth. */
+            ancestors: components["schemas"]["Ancestor"][];
+            /** @description Recorded direct children, newest first. */
+            children: components["schemas"]["Child"][];
+            /** @description More than 200 children were recorded. */
+            children_truncated: boolean;
+            /** @description The edges among the node and its ancestors. */
+            edges: components["schemas"]["TraceEdge"][];
+            /** @description Whether the archive holds a sortie node. `null` for a mission revision. */
+            held?: boolean | null;
+            node: components["schemas"]["TraceNode"];
+            /** @description The depth cap (16) or the node cap (256) cut the walk. */
+            truncated: boolean;
+            /** @description Nodes whose parent this GCS cannot name, with the reason. */
+            unresolved: components["schemas"]["Unresolved"][];
+        };
         /** @description Where a link connects. A serial port is a telemetry radio; the others are IP links. */
         LinkEndpointBody: {
             /** Format: int32 */
@@ -3664,6 +3753,44 @@ export interface components {
              */
             updated_at: number;
             updated_by: string;
+        };
+        /** @description One upload as `GET /vehicles/{sysid}/mission/uploads` lists it and the upload answers it. */
+        MissionUploadRecord: {
+            /** @description The user name of who uploaded. */
+            actor: string;
+            /** @description The airspace judgement as the audit keeps it. */
+            airspace: Record<string, unknown>;
+            /** @description The altitude limit judgement as the audit keeps it. */
+            altitude: Record<string, unknown>;
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while `sending` or `interrupted`.
+             */
+            finished_at_ms?: number | null;
+            firmware: components["schemas"]["FirmwareName"];
+            firmware_version: string;
+            home: components["schemas"]["RecordedHome"];
+            /** Format: int64 */
+            id: number;
+            /** @description The logical items, every altitude above home, before the firmware's codec. */
+            items: components["schemas"]["UploadedItem"][];
+            lane_id?: string | null;
+            library_key: string;
+            outcome: components["schemas"]["UploadOutcome"];
+            /** Format: int32 */
+            revision: number;
+            safety: components["schemas"]["SafetyApplied"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at_ms: number;
+            /** Format: int32 */
+            sysid: number;
+            /** @description Warnings of the expansion and of terrain following, such as `home_amsl_disagrees`. */
+            warnings: components["schemas"]["PlanIssue"][];
+            /** @description The MISSION_ITEM_INT items the vehicle is sent, in their order. */
+            wire: components["schemas"]["UploadedItem"][];
         };
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
@@ -4430,6 +4557,30 @@ export interface components {
             params: Record<string, unknown>;
             /** Format: int32 */
             sysid?: number | null;
+        };
+        /** @description The vehicle's home the mission was judged and made relative to. */
+        RecordedHome: {
+            /**
+             * Format: double
+             * @description Always 0: the vehicle is taken to stand on the ground.
+             */
+            above_ground_m: number;
+            /**
+             * Format: double
+             * @description The terrain under home, above sea level.
+             */
+            ground_amsl_m: number;
+            position: components["schemas"]["PlanPoint"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            received_at_ms: number;
+            /**
+             * Format: double
+             * @description What the vehicle reported, for information only.
+             */
+            reported_amsl_m: number;
         };
         RegionList: {
             /** Format: int32 */
@@ -5300,6 +5451,35 @@ export interface components {
         TerrainSurface: "dsm" | "dtm";
         /** @enum {string} */
         TileLayer: "base" | "satellite";
+        TraceEdge: {
+            basis: components["schemas"]["EdgeBasis"];
+            child: components["schemas"]["TraceNode"];
+            parent: components["schemas"]["TraceNode"];
+            /**
+             * Format: int64
+             * @description When the producer recorded it. `null` for a derived edge.
+             */
+            recorded_at_ms?: number | null;
+            relation: components["schemas"]["TraceRelation"];
+        };
+        TraceNode: {
+            device_id: string;
+            /** @enum {string} */
+            kind: "sortie";
+            sortie_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "mission_revision";
+            mission_key: string;
+            /** Format: int32 */
+            revision: number;
+        };
+        /**
+         * @description `reinspects`: a mission revision planned from a sortie, recorded. `flew`: the revision a
+         *     sortie flew, derived.
+         * @enum {string}
+         */
+        TraceRelation: "reinspects" | "flew";
         /** @description The box around every located sample, including those the thinning dropped. */
         TrackBounds: {
             /** Format: double */
@@ -5347,6 +5527,17 @@ export interface components {
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
+        Unresolved: {
+            node: components["schemas"]["TraceNode"];
+            reason: components["schemas"]["UnresolvedReason"];
+        };
+        /**
+         * @description `flown_plan_unavailable`: no one could say which plan the sortie flew. `plan_source_unknown`:
+         *     the flown plan names no library revision. `plan_not_held`: the plan is another GCS's.
+         *     `sortie_not_held`: the archive does not hold the sortie.
+         * @enum {string}
+         */
+        UnresolvedReason: "flown_plan_unavailable" | "plan_source_unknown" | "plan_not_held" | "sortie_not_held";
         /**
          * @description Why the safety check refused a mission entry (spec C-8).
          * @enum {string}
@@ -5365,6 +5556,82 @@ export interface components {
             action: components["schemas"]["BreachActionName"];
             /** @description Registered fence names, each applying to this vehicle. Order does not matter. */
             fences: string[];
+        };
+        /**
+         * @description What the vehicle may hold after a failed upload.
+         * @enum {string}
+         */
+        UploadOnboard: "untouched" | "unknown";
+        /**
+         * @description `sending`: the transfer began and its result is not recorded. `interrupted`: a previous run
+         *     left it `sending`, so neither the result nor the vehicle's mission is known.
+         */
+        UploadOutcome: {
+            /** @enum {string} */
+            state: "sending";
+        } | {
+            /** @enum {string} */
+            state: "uploaded";
+        } | {
+            code: string;
+            onboard: components["schemas"]["UploadOnboard"];
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            /** @enum {string} */
+            state: "interrupted";
+        };
+        /** @description An approval number, as a command's `altitude_permit` takes it. */
+        UploadPermit: {
+            /** @description At most 500 characters after trimming. Blank is none. */
+            note?: string | null;
+            /** @description 1 to 64 characters after trimming, no control or format characters. */
+            number: string;
+        };
+        UploadRequest: {
+            /** @description The safety warnings the operator acknowledged. */
+            ack_warnings?: components["schemas"]["AckWarning"][];
+            airspace_permit?: components["schemas"]["UploadPermit"] | null;
+            /** @description The operator acknowledges that the airspace could not be checked. */
+            airspace_unverified_ack?: boolean;
+            altitude_permit?: components["schemas"]["UploadPermit"] | null;
+            confirm_link_loss?: components["schemas"]["ConfirmLinkLoss"] | null;
+            /** @description The lane to upload. Required when the plan has lanes, absent when it has none. */
+            lane_id?: string | null;
+            library_key: string;
+            link_loss: components["schemas"]["LinkLossChoice"] | null;
+            /** Format: int32 */
+            revision: number;
+        };
+        /**
+         * @description One MISSION_ITEM_INT. `frame` and `command` are MAVLink numbers; `seq` is the item's place in
+         *     its list. A parameter that is not a number (NaN, "leave as is") is `null`.
+         */
+        UploadedItem: {
+            /** Format: int32 */
+            autocontinue: number;
+            /** Format: int32 */
+            command: number;
+            /** Format: int32 */
+            current: number;
+            /** Format: int32 */
+            frame: number;
+            /** Format: double */
+            param1?: number | null;
+            /** Format: double */
+            param2?: number | null;
+            /** Format: double */
+            param3?: number | null;
+            /** Format: double */
+            param4?: number | null;
+            /** Format: int32 */
+            seq: number;
+            /** Format: int32 */
+            x: number;
+            /** Format: int32 */
+            y: number;
+            /** Format: double */
+            z?: number | null;
         };
         /**
          * @description Why the stream from the agent is not open.
@@ -6355,7 +6622,7 @@ export interface operations {
                 from?: number;
                 /** @description Unix milliseconds, exclusive. */
                 to?: number;
-                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered";
+                kind?: "armed_changed" | "mode_changed" | "source_switched" | "status_changed" | "geofence_breached" | "geofence_cleared" | "events_dropped" | "messages_dropped" | "video_server_restarted" | "archive_problems_found" | "storage_low" | "storage_recovered" | "signup_requested";
                 sysid?: number;
                 /** @description Only events older than this id. */
                 before?: number;
@@ -6548,6 +6815,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_lineage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `mission_revision` or `sortie` */
+                kind: string;
+                /** @description `<mission_key>.<revision>` or `<device_id>.<sortie_id>` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LineageTrace"];
+                };
+            };
+            /** @description invalid_lineage_node */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -9689,6 +10012,49 @@ export interface operations {
             };
         };
     };
+    upload_vehicle_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionUploadRecord"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     push_vehicle_safety: {
         parameters: {
             query?: never;
@@ -9753,6 +10119,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SafetyPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_vehicle_uploads: {
+        parameters: {
+            query?: {
+                /** @description 1 to 20. Default 5. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionUploadRecord"][];
                 };
             };
             /** @description ErrorEnvelope */

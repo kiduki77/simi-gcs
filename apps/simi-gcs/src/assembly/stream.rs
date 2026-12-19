@@ -24,11 +24,15 @@
 //! [`CLOSE_RESYNC`] so the client reloads its lists. A running archive check and the derived
 //! cache fill (REC-24) go out as `records` `archive_check` and `cache_fill` when they move, at
 //! most every [`FRAME_EVERY`], ending with their newest state.
+//! Each new inbox notice (spec PLT-38) goes out once as `platform` `notice` to the connections
+//! of users who may see it, decided by that user's preferences; a connection that fell behind the
+//! notice book is closed with [`CLOSE_RESYNC`] too.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use accounts::Accounts;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
 use axum::response::Response;
@@ -38,7 +42,7 @@ use fleet_registry::readiness::FleetReadiness;
 use fleet_registry::{Devices, HiddenCandidates, RegisteredVehicles, Registry, VehicleColor};
 use fleet_setup::calibration::{CalibrationView, CalibrationViews};
 use fleet_setup::params::{self, PROGRESS_EVERY, ParamFetchView, Params};
-use futures_util::stream::{self, PollNext};
+use futures_util::stream::{self, BoxStream, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::basemap::BasemapDownload;
@@ -57,10 +61,12 @@ use ops_vehicle::readiness::ReadinessBook;
 use ops_vehicle::readiness::http::ReadinessView;
 use ops_video::VideoStreams;
 use serde::Serialize;
-use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
+use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use utoipa::ToSchema;
+
+use super::platform::inbox::{NoticeBook, NoticeFrame, notice_messages};
 
 /// 2 Hz, as the old stream.
 pub const FRAME_EVERY: Duration = Duration::from_millis(500);
@@ -80,6 +86,15 @@ pub enum GcsStreamMessage {
     Fleet(FleetMessage),
     Ops(OpsMessage),
     Records(RecordsMessage),
+    Platform(PlatformMessage),
+}
+
+/// Messages for one user: each goes only to that user's connections.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum PlatformMessage {
+    /// A new inbox notice, with whether this user toasts and sounds it.
+    Notice(NoticeFrame),
 }
 
 /// Flight record jobs, sent when they move.
@@ -230,6 +245,18 @@ pub struct Feeds {
     pub deletions: watch::Receiver<DeletionBook>,
     pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     pub cache_fill: watch::Receiver<CacheFill>,
+    /// The inbox's published notices, filtered per connection by its user's role and
+    /// preferences.
+    pub notices: watch::Receiver<NoticeBook>,
+    pub accounts: Accounts,
+}
+
+/// What every connection shares, and what each one filters for its own user.
+#[derive(Clone)]
+struct StreamState {
+    frames: Frames,
+    notices: watch::Receiver<NoticeBook>,
+    accounts: Accounts,
 }
 
 /// The vehicle registry as the frame task reads it.
@@ -267,6 +294,11 @@ pub fn routes(
         archive_check: feeds.archive_check,
         cache_fill: feeds.cache_fill,
     };
+    let state = StreamState {
+        frames,
+        notices: feeds.notices,
+        accounts: feeds.accounts,
+    };
     Routes::new()
         .route(
             simi_http::handler!(stream_route),
@@ -276,7 +308,7 @@ pub fn routes(
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .with_state(frames)
+        .with_state(state)
 }
 
 /// Opens the app stream. Each text frame is one `GcsStreamMessage`. Closes with 4401 when the
@@ -286,8 +318,14 @@ pub fn routes(
     path = "/stream",
     responses((status = 101, description = "WebSocket of GcsStreamMessage text frames", body = GcsStreamMessage))
 )]
-async fn stream_route(State(frames): State<Frames>, ws: WsUpgrade) -> Response {
-    ws.on_upgrade(move |socket: Socket| socket.run(connection(frames)))
+async fn stream_route(State(state): State<StreamState>, ws: WsUpgrade) -> Response {
+    let notices = match ws.actor() {
+        Actor::User { id, role, .. } => {
+            notice_messages(state.notices.clone(), state.accounts.clone(), *id, *role)
+        }
+        Actor::Service { .. } => stream::empty().boxed(),
+    };
+    ws.on_upgrade(move |socket: Socket| socket.run(connection(state.frames, notices)))
 }
 
 #[cfg(test)]
@@ -746,8 +784,12 @@ fn fleet_readiness_text(fleet: &FleetReadiness) -> Utf8Bytes {
 
 /// The newest frame now, then each newer one, with the fence registry, the readiness, the
 /// candidate list and the fleet readiness now and after each change. Frames published while the client was busy are
-/// skipped. A frame that is ready goes before the other messages.
-fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
+/// skipped. A frame that is ready goes before the other messages. `notices` are this
+/// connection's user's own.
+fn connection(
+    frames: Frames,
+    notices: BoxStream<'static, Message>,
+) -> impl Stream<Item = Message> + Unpin {
     let Frames {
         mut snapshot,
         mut fences,
@@ -836,9 +878,12 @@ fn connection(frames: Frames) -> impl Stream<Item = Message> + Unpin {
                                                                         archive_check,
                                                                         archive_check_message,
                                                                     ),
-                                                                    throttled_messages(
-                                                                        cache_fill,
-                                                                        cache_fill_message,
+                                                                    stream::select(
+                                                                        throttled_messages(
+                                                                            cache_fill,
+                                                                            cache_fill_message,
+                                                                        ),
+                                                                        notices,
                                                                     ),
                                                                 ),
                                                             ),
@@ -894,6 +939,10 @@ pub(crate) mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    fn no_notices() -> BoxStream<'static, Message> {
+        stream::empty().boxed()
+    }
     use crate::assembly::agents::RegistryAgents;
     use crate::assembly::{AllowedHosts, Domains, assemble};
     use fleet_agent::discovery::Discovery;
@@ -1187,8 +1236,8 @@ pub(crate) mod tests {
             no_alerts(),
             Reader::new(Arc::new(TokioClock)),
         );
-        let mut first = connection(only(frames.clone(), no_fences()));
-        let mut second = connection(only(frames.clone(), no_fences()));
+        let mut first = connection(only(frames.clone(), no_fences()), no_notices());
+        let mut second = connection(only(frames.clone(), no_fences()), no_notices());
 
         let a = next_text(&mut first).await;
         let b = next_text(&mut second).await;
@@ -1229,7 +1278,7 @@ pub(crate) mod tests {
             no_alerts(),
             Reader::new(Arc::new(TokioClock)),
         );
-        let mut slow = connection(only(frames.clone(), no_fences()));
+        let mut slow = connection(only(frames.clone(), no_fences()), no_notices());
         let first = parse(&next_text(&mut slow).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -1242,7 +1291,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(caught_up - first, 2_000, "the newest frame, skipping three");
 
-        let mut reconnected = connection(only(frames.clone(), no_fences()));
+        let mut reconnected = connection(only(frames.clone(), no_fences()), no_notices());
         let at_once = parse(&next_text(&mut reconnected).await)["data"]["server_time"]["mono_ms"]
             .as_i64()
             .unwrap();
@@ -1258,7 +1307,7 @@ pub(crate) mod tests {
             no_alerts(),
             Reader::new(Arc::new(TokioClock)),
         );
-        let mut connection = connection(only(frames.clone(), no_fences()));
+        let mut connection = connection(only(frames.clone(), no_fences()), no_notices());
         let fresh = parse(&next_text(&mut connection).await);
         assert_eq!(fresh["data"]["vehicles"][0]["position"]["state"], "fresh");
 
@@ -1284,7 +1333,7 @@ pub(crate) mod tests {
             Reader::new(Arc::new(TokioClock)),
         );
         let (fences, fences_rx) = watch::channel(Fences::NotLoaded);
-        let mut connection = connection(only(frames.clone(), fences_rx));
+        let mut connection = connection(only(frames.clone(), fences_rx), no_notices());
 
         assert_eq!(parse(&next_any(&mut connection).await)["type"], "snapshot");
         let first = next_of(&mut connection, "fence_changed").await;
@@ -1323,10 +1372,13 @@ pub(crate) mod tests {
             }],
         };
         let (jobs, jobs_rx) = watch::channel(Some(job(0)));
-        let mut connection = connection(Frames {
-            spatial: jobs_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                spatial: jobs_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_of(&mut connection, "ops").await;
         assert_eq!(first["data"]["type"], "spatial_fetch");
         assert_eq!(first["data"]["data"]["region_id"], 7);
@@ -1347,10 +1399,13 @@ pub(crate) mod tests {
             Reader::new(Arc::new(TokioClock)),
         );
         let (streams, streams_rx) = watch::channel(VideoStreams::off());
-        let mut connection = connection(Frames {
-            video: streams_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                video: streams_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_video(&mut connection).await;
         assert_eq!(first["server"], "off");
         assert_eq!(first["streams"], serde_json::json!([]));
@@ -1398,10 +1453,13 @@ pub(crate) mod tests {
             ended: None,
         };
         let (downloads, downloads_rx) = watch::channel(Some(download(0)));
-        let mut connection = connection(Frames {
-            basemap: downloads_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                basemap: downloads_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_of(&mut connection, "ops").await;
         assert_eq!(first["data"]["type"], "basemap_download");
         assert_eq!(first["data"]["data"]["id"], 3);
@@ -1434,10 +1492,13 @@ pub(crate) mod tests {
             plan: None,
         };
         let (runs, runs_rx) = watch::channel(Some(run(1)));
-        let mut connection = connection(Frames {
-            survey_runs: runs_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                survey_runs: runs_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_of(&mut connection, "ops").await;
         assert_eq!(first["data"]["type"], "survey_run");
         assert_eq!(first["data"]["data"]["id"], "a1");
@@ -1481,10 +1542,13 @@ pub(crate) mod tests {
         };
         let sysid = Sysid::new(2).unwrap();
         let (views, views_rx) = watch::channel(CalibrationViews::from([(sysid, view(None))]));
-        let mut connection = connection(Frames {
-            calibrations: views_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                calibrations: views_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_of(&mut connection, "ops").await;
         assert_eq!(first["data"]["type"], "calibration");
         assert_eq!(first["data"]["data"]["id"], 5);
@@ -1528,10 +1592,13 @@ pub(crate) mod tests {
         };
         let (book, book_rx) =
             watch::channel(RetrievalBook::from([(4, job(RetrievalState::Running, 0))]));
-        let mut connection = connection(Frames {
-            retrievals: book_rx,
-            ..only(frames, no_fences())
-        });
+        let mut connection = connection(
+            Frames {
+                retrievals: book_rx,
+                ..only(frames, no_fences())
+            },
+            no_notices(),
+        );
         let first = next_of(&mut connection, "records").await;
         assert_eq!(first["data"]["type"], "retrieval_state");
         assert_eq!(first["data"]["data"]["state"], "running");
@@ -1604,10 +1671,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn archive_check_frames_are_throttled_and_end_with_the_result() {
         let (check, check_rx) = watch::channel(None);
-        let mut connection = connection(Frames {
-            archive_check: check_rx,
-            ..records_frames()
-        });
+        let mut connection = connection(
+            Frames {
+                archive_check: check_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
         next_text(&mut connection).await;
         let progress = |checked: u64, state| ArchiveCheckProgress {
             id: 1,
@@ -1653,10 +1723,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn cache_fill_frames_are_throttled() {
         let (fill, fill_rx) = watch::channel(idle_fill());
-        let mut connection = connection(Frames {
-            cache_fill: fill_rx,
-            ..records_frames()
-        });
+        let mut connection = connection(
+            Frames {
+                cache_fill: fill_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
         next_text(&mut connection).await;
         let final_fill = CacheFill {
             state: ops_records::cache::FillState::Idle,
@@ -1701,10 +1774,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn deletion_frames_go_once_per_connection_from_its_connect_cursor() {
         let (book, book_rx) = watch::channel(DeletionBook::default());
-        let mut before = connection(Frames {
-            deletions: book_rx.clone(),
-            ..records_frames()
-        });
+        let mut before = connection(
+            Frames {
+                deletions: book_rx.clone(),
+                ..records_frames()
+            },
+            no_notices(),
+        );
         next_text(&mut before).await;
         for n in 0..200 {
             book.send_modify(|book| {
@@ -1727,10 +1803,13 @@ pub(crate) mod tests {
         assert_eq!(sorties.len(), 200, "each sortie once");
         assert_eq!(frames[0].1["sysid"], 3);
 
-        let mut after = connection(Frames {
-            deletions: book_rx,
-            ..records_frames()
-        });
+        let mut after = connection(
+            Frames {
+                deletions: book_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
         next_text(&mut after).await;
         let late = records_of(&mut after, "sortie_deleted", Duration::from_secs(2)).await;
         assert!(
@@ -1744,10 +1823,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_connection_behind_the_deletion_book_is_closed_to_resync() {
         let (book, book_rx) = watch::channel(DeletionBook::default());
-        let mut connection = connection(Frames {
-            deletions: book_rx,
-            ..records_frames()
-        });
+        let mut connection = connection(
+            Frames {
+                deletions: book_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
         next_text(&mut connection).await;
         book.send_replace(DeletionBook {
             next_seq: 1001,
@@ -1855,6 +1937,7 @@ pub(crate) mod tests {
                 crate::assembly::platform::first_run::MIGRATIONS,
                 crate::assembly::platform::retention::MIGRATIONS,
                 crate::assembly::platform::backup::MIGRATIONS,
+                crate::assembly::platform::inbox::MIGRATIONS,
             ])
             .await
             .unwrap();
@@ -2108,6 +2191,13 @@ pub(crate) mod tests {
                     dir.path(),
                     host.vworld.clone(),
                     crate::assembly::platform::settings::Settings::new(store.clone()),
+                )
+                .await
+                .unwrap(),
+                inbox: &crate::assembly::platform::inbox::Inbox::open(
+                    store.clone(),
+                    accounts.clone(),
+                    ops.recorder.clone(),
                 )
                 .await
                 .unwrap(),

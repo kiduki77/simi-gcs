@@ -716,6 +716,17 @@
           }
         ]
       },
+      "ImageMediaType": {
+        "enum": [
+          "png",
+          "jpeg"
+        ],
+        "type": "string"
+      },
+      "MissionName": {
+        "description": "A mission name: 1 to 60 characters, no control character.",
+        "type": "string"
+      },
       "ModelName": {
         "description": "A model name as its provider spells it. It reaches a command line, so only ASCII letters,\ndigits, and `.`, `_`, `-`, `:`, `/` are allowed, and it never starts with `-`, so it cannot\npass for a flag.",
         "type": "string"
@@ -943,6 +954,132 @@
         ],
         "type": "object"
       },
+      "SurveyChange": {
+        "description": "One change the model made this turn, in the operator's units.",
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/SurveyField"
+          },
+          "value": {
+            "description": "A number, or the text of `objective`, `purpose` or `mission_name`."
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "type": "object"
+      },
+      "SurveyDraft": {
+        "additionalProperties": false,
+        "description": "The auto-survey form the screen sends with a turn.",
+        "properties": {
+          "mission_name": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MissionName",
+                "description": "Absent: \"자동 측량\" and the local date and time."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "description": "The screen's `FleetSurveyRequest`. Only the fields [`SurveyField`] names change.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "SurveyField": {
+        "description": "A form field the model may change, in the operator's units.",
+        "enum": [
+          "gsd_cm",
+          "front_overlap_pct",
+          "side_overlap_pct",
+          "min_altitude_m",
+          "max_altitude_m",
+          "speed_ms",
+          "battery_minutes",
+          "gimbal_pitch_deg",
+          "objective",
+          "purpose",
+          "mission_name"
+        ],
+        "type": "string"
+      },
+      "SurveyTurn": {
+        "description": "The form after this turn: the request the planner got when a plan call posted one, else the\ndraft with this turn's changes.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/SurveyChange"
+            },
+            "type": "array"
+          },
+          "request": {
+            "type": "object"
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyTurnRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request",
+          "changes"
+        ],
+        "type": "object"
+      },
+      "SurveyTurnRun": {
+        "description": "The planner run this turn used. Only the screen gets its id.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SurveyTurnRunStatus"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SurveyTurnRunStatus": {
+        "enum": [
+          "running",
+          "done",
+          "rejected",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SynthesizeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Plain text, at most 500 characters. Newlines are kept; other control characters are\nrefused.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
       "TaskKind": {
         "enum": [
           "lookup",
@@ -1001,6 +1138,43 @@
           "explain",
           "summary",
           "image"
+        ],
+        "type": "object"
+      },
+      "Transcript": {
+        "description": "What a recording said.",
+        "properties": {
+          "audio_seconds": {
+            "description": "The length of the recording, to the millisecond.",
+            "format": "double",
+            "type": "number"
+          },
+          "text": {
+            "description": "Empty when no speech was heard.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "audio_seconds"
+        ],
+        "type": "object"
+      },
+      "TurnImage": {
+        "additionalProperties": false,
+        "description": "An image a turn carries, as the screen sent it.",
+        "properties": {
+          "data": {
+            "description": "Standard base64.",
+            "type": "string"
+          },
+          "media_type": {
+            "$ref": "#/components/schemas/ImageMediaType"
+          }
+        },
+        "required": [
+          "media_type",
+          "data"
         ],
         "type": "object"
       },
@@ -1072,6 +1246,17 @@
               "null"
             ]
           },
+          "survey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyTurn",
+                "description": "The survey form after this turn, for a turn that sent one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task": {
             "$ref": "#/components/schemas/TaskKind"
           },
@@ -1111,6 +1296,28 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TurnImage",
+                "description": "A map image for this turn alone. It reaches a provider only when the caller turned on\n`external_image_consent` in their own preferences."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "survey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SurveyDraft",
+                "description": "The auto-survey form, from the survey screen."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "utc_offset_minutes": {
@@ -1528,6 +1735,137 @@
           }
         ],
         "summary": "Replace the whole of the settings."
+      }
+    },
+    "/api/assistant/v1/speech/synthesize": {
+      "post": {
+        "operationId": "synthesize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynthesizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "description": "A 16 kHz mono PCM16 WAV's bytes.",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The spoken text"
+          },
+          "422": {
+            "description": "`speech_text_invalid` with `reason`: `empty`, `too_long` or `control_char`"
+          },
+          "429": {
+            "description": "`speech_busy`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`speech_voice_missing` with `reason`: `no_korean_voice`, `unsupported_platform` or `not_connected`; or `speech_synthesis_failed`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Answer text read aloud by a Korean voice installed on this PC, as WAV bytes."
+      }
+    },
+    "/api/assistant/v1/speech/transcribe": {
+      "post": {
+        "operationId": "transcribe",
+        "requestBody": {
+          "content": {
+            "audio/wav": {
+              "schema": {
+                "description": "A 16 kHz mono PCM16 WAV's bytes.",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "At most 30 s of 16 kHz mono PCM16",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transcript"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`speech_audio_too_large`"
+          },
+          "422": {
+            "description": "`speech_audio_invalid` with `reason`: `not_wav`, `not_pcm16`, `not_mono`, `not_16khz` or `empty`"
+          },
+          "429": {
+            "description": "`speech_busy`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`speech_model_missing` or `speech_model_failed`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The Korean text a short recording says, decoded on this PC. Transcribing changes nothing and\nstarts nothing; the client puts the text into a turn."
       }
     },
     "/api/assistant/v1/turns": {

@@ -331,6 +331,51 @@ pub(crate) fn propose(
     })
 }
 
+/// Drafts a new card of one request whose body the server built, with no basis: the body is
+/// the whole of the change, and the route's own check judges it at approval. The card limits,
+/// the role and the card tool check hold as for a model's card call. Returns the card's id.
+pub(crate) fn draft_built(
+    grant: &Grant,
+    tool: &Tool,
+    body: Map<String, Value>,
+    now_ms: i64,
+) -> Result<String, CallError> {
+    if tool.kind != ToolKind::Proposal || !tool.reached_by(grant.role) {
+        return Err(CallError::UnknownTool);
+    }
+    if has_confirmation(&body) {
+        return Err(CallError::ConfirmationRefused);
+    }
+    let arguments = Map::new();
+    let request = StoredRequest {
+        shown: CardRequest {
+            tool: tool.name.clone(),
+            method: tool.method.as_str().to_owned(),
+            uri: tool.uri(&arguments)?,
+            body: Some(body),
+            role: tool.role.map(CardRole::from),
+            description: tool.summary().to_owned(),
+        },
+        path: tool.path.clone(),
+        arguments,
+    };
+    grant.with_drafts(|drafts| {
+        if drafts.len() >= MAX_CARDS_PER_TURN {
+            return Err(CallError::CardLimit);
+        }
+        let id = crate::turn::new_id();
+        drafts.push(Draft {
+            id: id.clone(),
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms
+                .saturating_add(i64::try_from(CARD_TTL.as_millis()).expect("the TTL fits in i64")),
+            requests: vec![request],
+            basis: Vec::new(),
+        });
+        Ok(id)
+    })
+}
+
 /// Whether any key of `fields`, at any depth through objects and arrays, names a confirmation.
 fn has_confirmation(fields: &Map<String, Value>) -> bool {
     fields

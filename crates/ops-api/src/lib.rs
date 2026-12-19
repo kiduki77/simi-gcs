@@ -6,12 +6,14 @@ pub mod altitude;
 pub mod command;
 pub mod fence;
 pub mod guard;
+pub mod lineage;
 pub mod link;
 pub mod mission;
 pub mod pending;
 pub mod permit;
 pub mod readiness;
 pub mod safety;
+pub mod sortie;
 pub mod time;
 pub mod vehicle;
 

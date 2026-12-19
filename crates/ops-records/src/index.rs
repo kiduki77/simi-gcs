@@ -28,24 +28,6 @@ pub const ARCHIVE_DIR: &str = "sorties";
 /// path removes a generation directory.
 pub const RESTORED_MARKER: &str = ".restored";
 
-/// The longest device or sortie id. Real ones are 19 (`dx-` and 16 digits) and 36 (a UUID).
-const MAX_ID_BYTES: usize = 64;
-const WINDOWS_DEVICE_NAMES: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
-/// One archive directory name: ASCII letters, digits, `-` and `_`, at most 64 bytes, and not a
-/// Windows device name.
-fn is_directory_name(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_BYTES
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        && !WINDOWS_DEVICE_NAMES.contains(&id.to_ascii_lowercase().as_str())
-}
-
 /// The companion device a sortie came from, as the registry names it. One spelling only, the
 /// registry's and the drone's: lowercase through the first `-`, uppercase after it, as in
 /// `dx-0123456789ABCDEF`. Windows folds case in paths, so two spellings would share a directory.
@@ -55,14 +37,7 @@ pub struct DeviceId(String);
 impl DeviceId {
     /// The id in its one spelling.
     pub fn parse(id: &str) -> Option<Self> {
-        if !is_directory_name(id) {
-            return None;
-        }
-        let split = id.find('-').map_or(0, |dash| dash + 1);
-        let (prefix, digits) = id.split_at(split);
-        Some(Self(
-            prefix.to_ascii_lowercase() + &digits.to_ascii_uppercase(),
-        ))
+        ops_api::sortie::canonical_device_id(id).map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -83,7 +58,7 @@ pub struct SortieId(String);
 
 impl SortieId {
     pub fn parse(id: &str) -> Option<Self> {
-        is_directory_name(id).then(|| Self(id.to_owned()))
+        ops_api::sortie::is_sortie_id(id).then(|| Self(id.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
