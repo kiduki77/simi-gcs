@@ -1854,6 +1854,7 @@ pub(crate) mod tests {
                 crate::assembly::platform::settings::MIGRATIONS,
                 crate::assembly::platform::first_run::MIGRATIONS,
                 crate::assembly::platform::retention::MIGRATIONS,
+                crate::assembly::platform::backup::MIGRATIONS,
             ])
             .await
             .unwrap();
@@ -2047,6 +2048,15 @@ pub(crate) mod tests {
                         store.clone(),
                         dir.path(),
                         ops.recorder.clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
+                backups: &crate::assembly::platform::backup::Backups::open(
+                    crate::assembly::platform::backup::BackupParts::product(
+                        store.clone(),
+                        dir.path(),
+                        ops.guard.clone(),
                     ),
                 )
                 .await

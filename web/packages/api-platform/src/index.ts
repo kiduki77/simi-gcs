@@ -41,6 +41,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The schedule, the running and last runs, the deferral, and the kept backups. */
+        get: operations["get_backups"];
+        put?: never;
+        /** Starts a backup now, unless a vehicle may be armed. */
+        post: operations["post_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/first-run": {
         parameters: {
             query?: never;
@@ -556,10 +574,77 @@ export interface components {
         };
         /** @enum {string} */
         AuditResult: "accepted" | "rejected" | "result_unknown";
-        /** @description Backups, exports, restore and retention. G8 adds its backup fields beside `retention`. */
+        /** @description Why the schedule waits, since when, and which vehicles hold it. */
+        BackupDeferral: {
+            blockers: components["schemas"]["HoldBlocker"][];
+            /** Format: int64 */
+            since_ms: number;
+        };
+        /** @enum {string} */
+        BackupOutcome: "running" | "done" | "failed" | "interrupted";
+        BackupRun: {
+            actor?: string | null;
+            /** Format: int64 */
+            bytes?: number | null;
+            error?: components["schemas"]["BackupRunError"] | null;
+            file_missing: boolean;
+            /** @description Under `var/backups/`. */
+            file_name?: string | null;
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            includes_sortie_archives: boolean;
+            outcome: components["schemas"]["BackupOutcome"];
+            pruned: boolean;
+            sha256?: string | null;
+            /** Format: int64 */
+            snapshot_at_ms?: number | null;
+            /** Format: int32 */
+            sortie_files_missing: number;
+            /** Format: int64 */
+            started_at_ms: number;
+            trigger: components["schemas"]["BackupTrigger"];
+        };
+        /** @enum {string} */
+        BackupRunError: "maintenance_blocked" | "insufficient_disk_space" | "identity_unreadable" | "var_file_unreadable" | "copy_failed" | "copy_corrupt" | "file_write_failed";
+        /** @description Read by every backup tick, and by a backup a person starts without saying about archives. */
+        BackupSchedule: {
+            /** @description Back up once every 24 h. Off, a person can still back up. */
+            enabled: boolean;
+            /** @description Put the held sortie archive files in each backup. */
+            include_sortie_archives: boolean;
+        };
+        BackupScheduleView: {
+            enabled: boolean;
+            include_sortie_archives: boolean;
+            /** Format: int32 */
+            interval_hours: number;
+            /** Format: int32 */
+            keep: number;
+        };
+        /** @description Backups, exports, restore and retention. */
         BackupSettings: {
             retention: components["schemas"]["RetentionSettings"];
+            /** @description A document saved without it reads as the default: on, without sortie archives. */
+            schedule?: components["schemas"]["BackupSchedule"];
         };
+        BackupStatus: {
+            deferred?: components["schemas"]["BackupDeferral"] | null;
+            /** @description Newest first. */
+            kept: components["schemas"]["BackupRun"][];
+            last_failure?: components["schemas"]["BackupRun"] | null;
+            last_success?: components["schemas"]["BackupRun"] | null;
+            /** Format: int64 */
+            next_due_at_ms?: number | null;
+            running?: components["schemas"]["BackupRun"] | null;
+            /** @description The newest 20, newest first. */
+            runs: components["schemas"]["BackupRun"][];
+            schedule: components["schemas"]["BackupScheduleView"];
+            stale: boolean;
+        };
+        /** @enum {string} */
+        BackupTrigger: "schedule" | "person";
         /**
          * @description What a check found. Each code has one sentence in each screen catalog.
          * @enum {string}
@@ -986,6 +1071,10 @@ export interface components {
             /** @description Its `section` must be the one in the path. */
             settings: components["schemas"]["SectionSettings"];
         };
+        StartBackup: {
+            /** @description Overrides the schedule setting for this run. */
+            include_sortie_archives?: boolean | null;
+        };
         StorageArea: {
             area: components["schemas"]["StorageAreaName"];
             /** Format: int64 */
@@ -1160,6 +1249,112 @@ export interface operations {
                 content: {
                     "text/csv": string;
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatus"];
+                };
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartBackup"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRun"];
+                };
+            };
+            /** @description `maintenance_blocked` with `params.blockers`; `backup_in_progress` with `params.run_id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

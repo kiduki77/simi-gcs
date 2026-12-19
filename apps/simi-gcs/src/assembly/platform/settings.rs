@@ -297,11 +297,33 @@ impl SettingsDoc for VideoSettings {
     }
 }
 
-/// Backups, exports, restore and retention. G8 adds its backup fields beside `retention`.
+/// Backups, exports, restore and retention.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BackupSettings {
     pub retention: RetentionSettings,
+    /// A document saved without it reads as the default: on, without sortie archives.
+    #[serde(default)]
+    pub schedule: BackupSchedule,
+}
+
+/// Read by every backup tick, and by a backup a person starts without saying about archives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSchedule {
+    /// Back up once every 24 h. Off, a person can still back up.
+    pub enabled: bool,
+    /// Put the held sortie archive files in each backup.
+    pub include_sortie_archives: bool,
+}
+
+impl Default for BackupSchedule {
+    fn default() -> Self {
+        BackupSchedule {
+            enabled: true,
+            include_sortie_archives: false,
+        }
+    }
 }
 
 impl SettingsDoc for BackupSettings {
