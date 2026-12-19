@@ -876,7 +876,10 @@ fn mission_plan(plan: &DonePlan, area: &Value, name: &str) -> Value {
         .map(|vehicle| {
             let n = vehicle.index + 1;
             let survey_alt = centimetres(plan.alt_m - vehicle.home_offset_m);
-            let at_survey = |point: &FlightPoint| (point.alt_m - survey_alt).abs() < 0.01;
+            // The planner rounds transit points and `layer_m` the same way, so they compare equal;
+            // the survey points' rounding can differ from `survey_alt` by a centimetre.
+            let at_survey =
+                |point: &FlightPoint| point.alt_m > 0.0 && point.alt_m != vehicle.layer_m;
             let path = &vehicle.flight_path;
             let first = path.iter().position(at_survey).unwrap_or(path.len());
             let last = path.iter().rposition(at_survey).unwrap_or(first);
@@ -1094,7 +1097,12 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|step| (step["id"].as_str().unwrap(), step["item"]["alt"]["m"].as_f64()))
+            .map(|step| {
+                (
+                    step["id"].as_str().unwrap(),
+                    step["item"]["alt"]["m"].as_f64(),
+                )
+            })
             .collect();
         assert_eq!(
             steps,
