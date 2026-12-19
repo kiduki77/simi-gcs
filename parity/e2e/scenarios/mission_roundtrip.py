@@ -1,12 +1,15 @@
 """A saved plan goes up through the upload route and the flight controller holds what the record says (G4-09).
 
 simi-gcs runs as a real process over one TCP link to the stack's mavp2p. An operator saves a plan
-near the vehicle's home and uploads it (`POST /api/ops/v1/vehicles/{sysid}/mission`). The server
+near the vehicle and uploads it (`POST /api/ops/v1/vehicles/{sysid}/mission`). The server
 expands it against the vehicle's own home, judges terrain, airspace and the altitude limit, pushes
 the safety values and sends the mission. The independent observer then reads the mission from the
 flight controller on its own mavp2p output: it must be the record's `wire` items, compared with
 the tolerances of `mission_roundtrip_wire.py` for what a firmware stores differently. The list
 route returns the same record. The vehicle is never armed.
+
+The link-loss choice is `off`: a later scenario that commands the vehicle without simi-gcs must not
+find a GCS failsafe this one left enabled.
 
 Terrain comes from GLO-30 over the online fallback, so the first requests may find the tile still
 on its way (`terrain_unknown`, `offline`).
@@ -43,7 +46,6 @@ UPLOAD_S = 120.0
 NOT_YET = {"params_not_loaded", "param_list_busy", "firmware_version_unknown", "safety_busy",
            "safety_read_failed", "safety_rally_unreadable", "mission_busy", "link_signing_pending",
            "maintenance_blocked", "home_unknown", "terrain_unknown", "profile_unresolved"}
-RTL_CHOICE = {"action": "rtl", "gcs_timeout_s": 10}
 # Metres per degree of latitude.
 M_PER_DEG = 111_320.0
 
@@ -111,8 +113,8 @@ def _save(gcs: Gcs, plan: dict) -> str:
 
 
 def _request(key: str, acks: list[str]) -> dict:
-    return {"library_key": key, "revision": 1, "link_loss": RTL_CHOICE, "airspace_unverified_ack": True,
-            "ack_warnings": acks}
+    return {"library_key": key, "revision": 1, "link_loss": {"action": "off"}, "confirm_link_loss": "off",
+            "airspace_unverified_ack": True, "ack_warnings": acks}
 
 
 def _upload(gcs: Gcs, sysid: int, key: str) -> tuple[int, dict]:
@@ -190,7 +192,10 @@ def test_upload_record_matches_flight_controller(name, sitl, observer, gcs_exe, 
         assert record["sysid"] == sysid and record["library_key"] == key and record["revision"] == 1, record
         assert record["firmware"] == name, record["firmware"]
         assert record["home"]["above_ground_m"] == 0, record["home"]
-        assert abs(record["home"]["position"]["lat_deg"] - home.lat) < 1e-4, (record["home"], home)
+        # The vehicle's home, where it last armed, not where it stands or the plan starts.
+        shown = _vehicle(gcs, sysid)["home"]["position"]
+        recorded = record["home"]["position"]
+        assert all(abs(recorded[k] - shown[k]) < 1e-7 for k in ("lat_deg", "lon_deg")), (recorded, shown)
         _check_held(name, obs, sysid, record)
         assert _uploads(gcs, sysid)[0] == record, "the list returns the upload's record"
         print(f"{name}: {len(record['wire'])} wire items held as recorded")

@@ -50,7 +50,8 @@ def test_terrain_mission_uploads_relative_to_home(name, sitl, observer, gcs_exe,
         record = _upload_when_ready(gcs, sysid, key)
         assert record["outcome"] == {"state": "uploaded"}, record["outcome"]
 
-        frames = {item["frame"] for item in record["wire"] if item["command"] == WAYPOINT}
+        # `items` are the logical items; ArduPilot's `wire` adds its home placeholder in front.
+        frames = {item["frame"] for item in record["items"] if item["command"] == WAYPOINT}
         assert frames and frames <= RELATIVE_FRAMES, f"waypoints go up above home: {frames}"
         assert not any(item["frame"] in TERRAIN_FRAMES for item in record["wire"]), record["wire"]
 
@@ -58,8 +59,8 @@ def test_terrain_mission_uploads_relative_to_home(name, sitl, observer, gcs_exe,
         home_ground = record["home"]["ground_amsl_m"]
         for point, ground in zip(planned, _ground(gcs, planned), strict=True):
             at = (round(point["lat_deg"] * 1e7), round(point["lon_deg"] * 1e7))
-            items = [item for item in record["wire"] if item["command"] == WAYPOINT and (item["x"], item["y"]) == at]
-            assert len(items) == 1, f"one waypoint at {point}: {record['wire']}"
+            items = [item for item in record["items"] if item["command"] == WAYPOINT and (item["x"], item["y"]) == at]
+            assert len(items) == 1, f"one waypoint at {point}: {record['items']}"
             wanted = ground + ABOVE_GROUND_M - home_ground
             assert abs(items[0]["z"] - wanted) <= HEIGHT_ABS_M, (point, items[0]["z"], wanted)
 
