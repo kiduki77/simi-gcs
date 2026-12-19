@@ -10,8 +10,6 @@ description = "dx-sky_drone simulator companion: dxsky_container supervising the
 # every deploy while no video unit has published since boot (ai_deploy.py).
 # DXSKY_AI_ENABLED starts the ai unit as dxsky-ai.service does on a vehicle. Without it an activated
 # model never runs and the agent reverts the deploy at its start timeout (ai_deploy.py).
-# DXSKY_STATE_DIR is the state dir the supervisor gives every unit (<root>/agent), so a command run
-# with `docker compose exec`, such as `dxsky_ai.cli status`, reads the same AI store the units write.
 # The stack names no `agent`, so the general agent scenarios leave it alone; config_push waits for it.
 [services.agent]
 image = "drone"
@@ -21,7 +19,6 @@ tmpfs = ["/tmp:size=64m,mode=1777"]
 
 [services.agent.environment]
 DXSKY_CONTAINER_STATE_ROOT = "/var/lib/dx-sky-drone"
-DXSKY_STATE_DIR = "/var/lib/dx-sky-drone/agent"
 DXSKY_SYSID = "1"
 DXSKY_AUTOPILOT = "px4"
 DXSKY_DISK_FLOOR_MB = "256"

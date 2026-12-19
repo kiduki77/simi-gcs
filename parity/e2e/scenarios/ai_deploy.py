@@ -158,7 +158,9 @@ def _agent_job(stack, request_id: str) -> dict | None:
 
 
 def _active_slot(stack) -> dict | None:
-    status = json.loads(_in_container(stack, "python", "-m", "dxsky_ai.cli", "status", "--json"))
+    # The supervisor gives its units DXSKY_STATE_DIR=<root>/agent; an exec'd shell does not have it.
+    status = json.loads(_in_container(stack, "env", f"DXSKY_STATE_DIR={STATE_ROOT}/agent",
+                                      "python", "-m", "dxsky_ai.cli", "status", "--json"))
     return (status.get("workloads", {}).get(WORKLOAD) or {}).get("slots", {}).get("active")
 
 
