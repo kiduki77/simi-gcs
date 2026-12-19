@@ -193,12 +193,26 @@ pub fn assemble(
     );
     let param_writes =
         fleet_setup::params::ParamWrites::new(params.clone(), ops.guard.clone(), store.clone());
-    let safety = safety::routes(
+    let (safety, safety_vehicle, pass_cache) = safety::routes(
         ops,
         store.clone(),
         library.clone(),
         params.clone(),
         param_writes.clone(),
+    );
+    let uploads = upload::routes(
+        ops,
+        upload::UploadParts {
+            store: store.clone(),
+            library: library.clone(),
+            params: params.clone(),
+            safety: safety_vehicle,
+            cache: pass_cache,
+            fences: missions::fence_source(ops.fences.clone()),
+            terrain: terrain.clone(),
+            spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
+            limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
+        },
     );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
@@ -319,6 +333,7 @@ pub fn assemble(
             missions::library_routes(ops.fences.clone(), library),
         )
         .nest(OPS_API, safety)
+        .nest(OPS_API, uploads)
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

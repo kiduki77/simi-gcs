@@ -19,7 +19,7 @@ use super::{
     AckWarning, ConfirmLinkLoss, CurrentLinkLoss, EffectiveSafety, FenceFault, FenceHash,
     FirmwareName, LinkLossChoice, OperatorChoice, ParamWrite, PassCache, PortError, RallyFault,
     RawParam, ReadSet, RowOutcome, SafetyError, SafetyField, SafetyPlan, SafetyVehicle,
-    SafetyWarning, Staged, judge, read_names, version_text,
+    SafetyWarning, Staged, Turn, judge, read_names, version_text,
 };
 use crate::plan::{FenceAction, RallyPoint};
 
@@ -40,6 +40,7 @@ impl SafetyPushed {
 /// push makes one.
 pub struct HeldPush {
     pushed: SafetyPushed,
+    _turn: Turn,
 }
 
 impl HeldPush {
@@ -290,6 +291,38 @@ pub async fn push_safety(
     acks: Vec<AckWarning>,
     actor: Actor,
 ) -> Result<SafetyPushed, SafetyFailure> {
+    let (pushed, turn) = spawn_push(vehicle, guard, store, cache, plan, acks, actor).await;
+    drop(turn);
+    pushed
+}
+
+/// [`push_safety`] for a mission upload: on success the vehicle's turn stays with the proof until
+/// the mission transaction ends.
+pub(crate) async fn push_for_upload(
+    vehicle: Arc<dyn SafetyVehicle>,
+    guard: ArmedGuard,
+    store: Store,
+    cache: PassCache,
+    plan: SafetyPlan,
+    acks: Vec<AckWarning>,
+    actor: Actor,
+) -> Result<HeldPush, SafetyFailure> {
+    let (pushed, turn) = spawn_push(vehicle, guard, store, cache, plan, acks, actor).await;
+    pushed.map(|pushed| HeldPush {
+        pushed,
+        _turn: turn,
+    })
+}
+
+async fn spawn_push(
+    vehicle: Arc<dyn SafetyVehicle>,
+    guard: ArmedGuard,
+    store: Store,
+    cache: PassCache,
+    plan: SafetyPlan,
+    acks: Vec<AckWarning>,
+    actor: Actor,
+) -> (Result<SafetyPushed, SafetyFailure>, Turn) {
     let push =
         async move { run_push(vehicle.as_ref(), &guard, &store, &cache, plan, &acks, actor).await };
     tokio::spawn(push)
@@ -305,7 +338,7 @@ async fn run_push(
     plan: SafetyPlan,
     acks: &[AckWarning],
     actor: Actor,
-) -> Result<SafetyPushed, SafetyFailure> {
+) -> (Result<SafetyPushed, SafetyFailure>, Turn) {
     let SafetyPlan {
         effective,
         warnings,
@@ -315,57 +348,59 @@ async fn run_push(
         choice,
         turn,
     } = plan;
-    let mut push = Push::new(&staged, &effective);
-    check_acks(&warnings, acks, fences_settled).map_err(|error| push.fail(error))?;
-    let sysid = staged.sysid;
-    let audit = Audit {
-        store,
-        actor: actor.clone(),
-        sysid,
-        choice: &choice,
-        acks,
-    };
-    if push.writes_anything() {
-        if let GuardDecision::Blocked(blockers) = guard_check(guard, sysid) {
-            return Err(push.fail(SafetyError::MaintenanceBlocked { blockers }));
-        }
-        cache.forget(sysid);
-        if let Err(error) = audit.start(&push).await {
-            return Err(push.fail(error));
-        }
-        push.started = true;
-    }
-    let outcome = push.run(vehicle, guard, actor).await;
-    let result = match outcome {
-        Ok(()) => push.read_back(vehicle).await,
-        Err(error) => Err(error),
-    };
-    let result = match result {
-        Ok(fence) => {
-            let applied = push.applied(&choice, warnings, &fence);
-            cache.forget(sysid);
-            audit
-                .finish(&push, Some(&applied))
-                .await
-                .map(|()| SafetyPushed { applied })
-                .map_err(|error| push.fail(error))
-        }
-        Err(error) => {
-            let failure = push.fail(error);
-            if (push.started || choice.confirm().is_some())
-                && let Err(error) = audit.finish(&push, None).await
-            {
-                tracing::error!(
-                    ?error,
-                    sysid = sysid.get(),
-                    "safety push failure not audited"
-                );
+    let result: Result<SafetyPushed, SafetyFailure> = async {
+        let mut push = Push::new(&staged, &effective);
+        check_acks(&warnings, acks, fences_settled).map_err(|error| push.fail(error))?;
+        let sysid = staged.sysid;
+        let audit = Audit {
+            store,
+            actor: actor.clone(),
+            sysid,
+            choice: &choice,
+            acks,
+        };
+        if push.writes_anything() {
+            if let GuardDecision::Blocked(blockers) = guard_check(guard, sysid) {
+                return Err(push.fail(SafetyError::MaintenanceBlocked { blockers }));
             }
-            Err(failure)
+            cache.forget(sysid);
+            if let Err(error) = audit.start(&push).await {
+                return Err(push.fail(error));
+            }
+            push.started = true;
         }
-    };
-    drop(turn);
-    result
+        let outcome = push.run(vehicle, guard, actor).await;
+        let result = match outcome {
+            Ok(()) => push.read_back(vehicle).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(fence) => {
+                let applied = push.applied(&choice, warnings, &fence);
+                cache.forget(sysid);
+                audit
+                    .finish(&push, Some(&applied))
+                    .await
+                    .map(|()| SafetyPushed { applied })
+                    .map_err(|error| push.fail(error))
+            }
+            Err(error) => {
+                let failure = push.fail(error);
+                if (push.started || choice.confirm().is_some())
+                    && let Err(error) = audit.finish(&push, None).await
+                {
+                    tracing::error!(
+                        ?error,
+                        sysid = sysid.get(),
+                        "safety push failure not audited"
+                    );
+                }
+                Err(failure)
+            }
+        }
+    }
+    .await;
+    (result, turn)
 }
 
 /// `fences_settled`: the fence judgment dropped `rtl_fence_not_judged`, so its acknowledgement,

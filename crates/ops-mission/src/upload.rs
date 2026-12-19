@@ -7,17 +7,40 @@
 
 pub mod http;
 
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
 use ops_api::link::BoxFuture;
-use ops_api::{Airborne, LinkEpoch, LinkUnavailable, MissionError, Stamp, Sysid};
-use simi_http::Params;
-use simi_mavlink::{FirmwareVersion, Profile, WireItem};
-use simi_store::{Store, StoreError};
+use ops_api::{
+    Airborne, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit, Stamp, Sysid,
+};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use simi_http::{Actor, ApiError, DomainError, EventKind, Params, record_audit};
+use simi_mavlink::{CodecError, MissionCodec, Profile};
+/// The port's own types, for an implementor that does not depend on `simi-mavlink`.
+pub use simi_mavlink::{FirmwareVersion, WireItem};
+use simi_store::rusqlite::{self, OptionalExtension, params};
+use simi_store::{Durability, Store, StoreError};
+use utoipa::ToSchema;
 
-use crate::expand::OrderedMission;
-use crate::plan::PlanPoint;
-use crate::safety::HeldPush;
+use crate::airspace::{self, ExpandedPath};
+use crate::altitude::AltitudePolicy;
+use crate::expand::{OrderedMission, expand};
+use crate::library::{LibraryError, MissionKey};
+use crate::plan::{MissionPlan, PlanPoint};
+use crate::safety::fence_rtl::judge_return_fences;
+use crate::safety::push::push_for_upload;
+use crate::safety::rtl::judge_returns;
+use crate::safety::{
+    AckWarning, FirmwareName, HeldPush, OperatorChoice, SafetyApplied, link_code, prepare_safety,
+};
+use crate::terrain_follow::{FollowConfig, HomeSource, follow, home_ground};
+use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
+
+use self::http::UploadApi;
 
 /// How long an upload waits for the vehicle's next HOME_POSITION: three periods of the 1 Hz
 /// stream the link asks for.
@@ -94,6 +117,867 @@ pub struct GateRefusal {
 /// At start, before the routes serve: every row a previous run left `sending` becomes
 /// `interrupted`.
 pub async fn mark_interrupted(store: &Store) -> Result<(), StoreError> {
-    let _ = store;
-    todo!("G4-09")
+    store
+        .write(Durability::Critical, |tx| {
+            tx.execute(
+                "UPDATE mission_uploads SET outcome = 'interrupted' WHERE outcome = 'sending'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// The record.
+
+/// One upload as `GET /vehicles/{sysid}/mission/uploads` lists it and the upload answers it.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct MissionUploadRecord {
+    pub id: i64,
+    pub sysid: u8,
+    pub library_key: String,
+    pub revision: u32,
+    pub lane_id: Option<String>,
+    /// The user name of who uploaded.
+    pub actor: String,
+    /// Unix milliseconds.
+    pub started_at_ms: i64,
+    /// Unix milliseconds. `null` while `sending` or `interrupted`.
+    pub finished_at_ms: Option<i64>,
+    pub outcome: UploadOutcome,
+    pub firmware: FirmwareName,
+    pub firmware_version: String,
+    pub home: RecordedHome,
+    /// The logical items, every altitude above home, before the firmware's codec.
+    pub items: Vec<UploadedItem>,
+    /// The MISSION_ITEM_INT items the vehicle is sent, in their order.
+    pub wire: Vec<UploadedItem>,
+    /// The airspace judgement as the audit keeps it.
+    #[schema(value_type = Object)]
+    pub airspace: Value,
+    /// The altitude limit judgement as the audit keeps it.
+    #[schema(value_type = Object)]
+    pub altitude: Value,
+    pub safety: SafetyApplied,
+    /// Warnings of the expansion and of terrain following, such as `home_amsl_disagrees`.
+    pub warnings: Vec<PlanIssue>,
+}
+
+/// `sending`: the transfer began and its result is not recorded. `interrupted`: a previous run
+/// left it `sending`, so neither the result nor the vehicle's mission is known.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UploadOutcome {
+    Sending,
+    Uploaded,
+    Failed {
+        code: String,
+        onboard: UploadOnboard,
+    },
+    Interrupted,
+}
+
+/// What the vehicle may hold after a failed upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadOnboard {
+    Untouched,
+    Unknown,
+}
+
+impl From<Onboard> for UploadOnboard {
+    fn from(onboard: Onboard) -> UploadOnboard {
+        match onboard {
+            Onboard::Untouched => UploadOnboard::Untouched,
+            Onboard::Unknown => UploadOnboard::Unknown,
+        }
+    }
+}
+
+/// The vehicle's home the mission was judged and made relative to.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RecordedHome {
+    pub position: PlanPoint,
+    /// The terrain under home, above sea level.
+    pub ground_amsl_m: f64,
+    /// Always 0: the vehicle is taken to stand on the ground.
+    pub above_ground_m: f64,
+    /// What the vehicle reported, for information only.
+    pub reported_amsl_m: f64,
+    /// Unix milliseconds.
+    pub received_at_ms: i64,
+}
+
+/// One MISSION_ITEM_INT. `frame` and `command` are MAVLink numbers; `seq` is the item's place in
+/// its list. A parameter that is not a number (NaN, "leave as is") is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct UploadedItem {
+    pub seq: u32,
+    pub frame: u32,
+    pub command: u32,
+    pub current: u8,
+    pub autocontinue: u8,
+    pub param1: Option<f64>,
+    pub param2: Option<f64>,
+    pub param3: Option<f64>,
+    pub param4: Option<f64>,
+    pub x: i32,
+    pub y: i32,
+    pub z: Option<f64>,
+}
+
+fn uploaded_items(items: &[WireItem]) -> Vec<UploadedItem> {
+    let number = |value: f32| (!value.is_nan()).then_some(f64::from(value));
+    items
+        .iter()
+        .enumerate()
+        .map(|(seq, item)| UploadedItem {
+            seq: seq as u32,
+            frame: item.frame as u32,
+            command: item.command as u32,
+            current: item.current,
+            autocontinue: item.autocontinue,
+            param1: number(item.params[0]),
+            param2: number(item.params[1]),
+            param3: number(item.params[2]),
+            param4: number(item.params[3]),
+            x: item.x,
+            y: item.y,
+            z: number(item.z),
+        })
+        .collect()
+}
+
+/// The columns a record is read back from. A response and the list build it the same way.
+struct Row {
+    id: i64,
+    outcome: String,
+    failure_json: Option<String>,
+    finished_at_ms: Option<i64>,
+    record_json: String,
+    wire_json: String,
+}
+
+impl Row {
+    const COLUMNS: &str = "id, outcome, failure_json, finished_at_ms, record_json, wire_json";
+
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+        Ok(Row {
+            id: row.get(0)?,
+            outcome: row.get(1)?,
+            failure_json: row.get(2)?,
+            finished_at_ms: row.get(3)?,
+            record_json: row.get(4)?,
+            wire_json: row.get(5)?,
+        })
+    }
+
+    fn record(self) -> Result<Value, StoreError> {
+        let corrupt = |error: serde_json::Error| {
+            StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            ))
+        };
+        let mut record: Map<String, Value> =
+            serde_json::from_str(&self.record_json).map_err(corrupt)?;
+        let mut outcome = Map::new();
+        outcome.insert("state".to_owned(), Value::String(self.outcome));
+        if let Some(failure) = self.failure_json {
+            let failure: Map<String, Value> = serde_json::from_str(&failure).map_err(corrupt)?;
+            outcome.extend(failure);
+        }
+        record.insert("id".to_owned(), json!(self.id));
+        record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
+        record.insert("outcome".to_owned(), Value::Object(outcome));
+        record.insert(
+            "wire".to_owned(),
+            serde_json::from_str(&self.wire_json).map_err(corrupt)?,
+        );
+        Ok(Value::Object(record))
+    }
+}
+
+/// The vehicle's uploads, newest first.
+pub(crate) async fn list(
+    store: &Store,
+    sysid: Sysid,
+    limit: u32,
+) -> Result<Vec<Value>, StoreError> {
+    let sysid = i64::from(sysid.get());
+    store
+        .read(move |conn| {
+            let mut statement = conn.prepare_cached(&format!(
+                "SELECT {} FROM mission_uploads WHERE sysid = ?1 ORDER BY id DESC LIMIT ?2",
+                Row::COLUMNS
+            ))?;
+            let rows = statement
+                .query_map(params![sysid, limit], Row::read)?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter().map(Row::record).collect()
+        })
+        .await
+}
+
+async fn read_back(store: &Store, id: i64) -> Result<Value, StoreError> {
+    store
+        .read(move |conn| {
+            let row = conn
+                .query_row(
+                    &format!("SELECT {} FROM mission_uploads WHERE id = ?1", Row::COLUMNS),
+                    [id],
+                    Row::read,
+                )
+                .optional()?;
+            row.ok_or(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))?
+                .record()
+        })
+        .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Refusals.
+
+/// Why an upload refused or failed, beyond the refusals of the checks it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UploadError {
+    UnknownVehicle,
+    Link(LinkUnavailable),
+    ProfileUnresolved,
+    VehicleUnsupported {
+        mav_type: u8,
+    },
+    /// `Yes` or `Unknown`.
+    Airborne(Airborne),
+    Busy,
+    InvalidPermit {
+        field: &'static str,
+        reason: &'static str,
+    },
+    HomeUnknown {
+        reason: &'static str,
+    },
+    Gate(GateRefusal),
+    /// Terrain following or the return checks refused.
+    Judged(Vec<PlanIssue>),
+    Codec(CodecError),
+    LimitUnknown,
+    EpochChanged,
+    Storage,
+    Transfer(MissionError),
+    /// The mission went out and its result could not be recorded.
+    RecordFailed {
+        upload_id: i64,
+    },
+    /// A failure after the `sending` row whose outcome could not be recorded either.
+    Unrecorded {
+        error: Box<UploadError>,
+        upload_id: i64,
+    },
+}
+
+/// The issues that refuse with their own code, in the order the first one found names the
+/// refusal: unknown ground before any clearance (I3).
+const JUDGED: [(PlanIssueCode, &str); 5] = [
+    (PlanIssueCode::HomeUnknown, "home_unknown"),
+    (PlanIssueCode::TerrainUnknown, "terrain_unknown"),
+    (PlanIssueCode::TerrainClearance, "terrain_clearance"),
+    (PlanIssueCode::RtlBelowTerrain, "rtl_below_terrain"),
+    (PlanIssueCode::RtlLeavesFence, "rtl_leaves_fence"),
+];
+
+/// The first issue by [`JUDGED`] order and its code, when every issue is one of them.
+fn judged(issues: &[PlanIssue]) -> Option<(&PlanIssue, &'static str)> {
+    let known = |issue: &PlanIssue| JUDGED.iter().any(|(code, _)| *code == issue.code);
+    if issues.is_empty() || !issues.iter().all(known) {
+        return None;
+    }
+    JUDGED.iter().find_map(|(code, name)| {
+        issues
+            .iter()
+            .find(|issue| issue.code == *code)
+            .map(|issue| (issue, *name))
+    })
+}
+
+impl DomainError for UploadError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownVehicle => "unknown_vehicle",
+            Self::Link(reason) => link_code(*reason),
+            Self::ProfileUnresolved => "profile_unresolved",
+            Self::VehicleUnsupported { .. } => "vehicle_unsupported",
+            Self::Airborne(_) => "vehicle_airborne",
+            Self::Busy | Self::Transfer(MissionError::Busy) => "mission_busy",
+            Self::InvalidPermit { .. } => "invalid_permit",
+            Self::HomeUnknown { .. } => "home_unknown",
+            Self::Gate(refusal) => refusal.code,
+            Self::Judged(issues) => judged(issues).map_or("invalid_mission", |(_, code)| code),
+            Self::Codec(error) | Self::Transfer(MissionError::Codec(error)) => error.code(),
+            Self::LimitUnknown => "altitude_limit_unknown",
+            Self::EpochChanged => "link_epoch_changed",
+            Self::Storage => "storage_unavailable",
+            Self::Transfer(MissionError::LinkUnavailable { reason, .. }) => link_code(*reason),
+            Self::Transfer(MissionError::NoResponse { .. }) => "mission_no_response",
+            Self::Transfer(MissionError::Rejected { .. }) => "mission_rejected",
+            Self::Transfer(MissionError::IncompleteAck { .. }) => "mission_incomplete_ack",
+            Self::RecordFailed { .. } => "record_failed",
+            Self::Unrecorded { error, .. } => error.code(),
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::UnknownVehicle => StatusCode::NOT_FOUND,
+            Self::Link(reason) | Self::Transfer(MissionError::LinkUnavailable { reason, .. }) => {
+                match reason {
+                    LinkUnavailable::NoRoute | LinkUnavailable::Congested => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                    _ => StatusCode::CONFLICT,
+                }
+            }
+            Self::ProfileUnresolved
+            | Self::VehicleUnsupported { .. }
+            | Self::InvalidPermit { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Judged(issues) if judged(issues).is_none() => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Codec(error) | Self::Transfer(MissionError::Codec(error)) => match error {
+                CodecError::Unverified { .. } => StatusCode::CONFLICT,
+                _ => StatusCode::UNPROCESSABLE_ENTITY,
+            },
+            Self::LimitUnknown | Self::Storage => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Transfer(MissionError::NoResponse { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            Self::Transfer(MissionError::Rejected { .. } | MissionError::IncompleteAck { .. }) => {
+                StatusCode::BAD_GATEWAY
+            }
+            Self::RecordFailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Unrecorded { error, .. } => error.status(),
+            Self::Airborne(_)
+            | Self::Busy
+            | Self::HomeUnknown { .. }
+            | Self::Gate(_)
+            | Self::Judged(_)
+            | Self::EpochChanged
+            | Self::Transfer(MissionError::Busy) => StatusCode::CONFLICT,
+        }
+    }
+
+    fn params(&self) -> Params {
+        let mut params = Params::new();
+        let mut put = |name: &str, value: Value| {
+            params.insert(name.to_owned(), value);
+        };
+        match self {
+            Self::VehicleUnsupported { mav_type }
+            | Self::Codec(CodecError::VehicleUnsupported { mav_type }) => {
+                put("mav_type", json!(mav_type));
+            }
+            Self::Airborne(airborne) => put(
+                "state",
+                json!(match airborne {
+                    Airborne::Yes => "airborne",
+                    Airborne::No | Airborne::Unknown => "unknown",
+                }),
+            ),
+            Self::InvalidPermit { field, reason } => {
+                put("field", json!(field));
+                put("reason", json!(reason));
+            }
+            Self::HomeUnknown { reason } => put("reason", json!(reason)),
+            Self::Gate(refusal) => params.clone_from(&refusal.params),
+            Self::Judged(issues) => {
+                if let Some((issue, _)) = judged(issues) {
+                    params.extend(issue.params.clone());
+                }
+                params.insert("issues".to_owned(), json!(issues));
+            }
+            Self::Codec(CodecError::Unverified { version }) => {
+                put("version", json!(version.map(version_text)));
+            }
+            Self::Transfer(error) => {
+                if let MissionError::Rejected { result, .. } = error {
+                    put("result", json!(format!("{result:?}")));
+                }
+                put("onboard", json!(UploadOnboard::from(error.onboard())));
+            }
+            Self::RecordFailed { upload_id } => put("upload_id", json!(upload_id)),
+            Self::Unrecorded { error, upload_id } => {
+                params = error.params();
+                params.insert("upload_id".to_owned(), json!(upload_id));
+                params.insert("record_failed".to_owned(), json!(true));
+            }
+            _ => {}
+        }
+        params
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[]
+    }
+}
+
+fn version_text(version: FirmwareVersion) -> String {
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
+}
+
+impl From<StateRefusal> for UploadError {
+    fn from(refusal: StateRefusal) -> UploadError {
+        match refusal {
+            StateRefusal::UnknownVehicle => UploadError::UnknownVehicle,
+            StateRefusal::Link(reason) => UploadError::Link(reason),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The upload slot.
+
+/// One upload per vehicle at a time. A second is refused at once (spec A-17 decision). Cheap to
+/// clone; clones share the slots.
+#[derive(Clone, Default)]
+pub(crate) struct UploadSlots(Arc<Mutex<HashSet<Sysid>>>);
+
+/// The vehicle's slot, held until dropped.
+pub(crate) struct UploadSlot {
+    slots: UploadSlots,
+    sysid: Sysid,
+}
+
+impl UploadSlots {
+    pub(crate) fn take(&self, sysid: Sysid) -> Option<UploadSlot> {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.insert(sysid).then(|| UploadSlot {
+            slots: self.clone(),
+            sysid,
+        })
+    }
+}
+
+impl Drop for UploadSlot {
+    fn drop(&mut self) {
+        let mut taken = self.slots.0.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.remove(&self.sysid);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pipeline.
+
+/// One upload as the route parsed it.
+pub(crate) struct UploadOrder {
+    pub sysid: Sysid,
+    pub actor: Actor,
+    pub key: MissionKey,
+    pub revision: u32,
+    pub lane_id: Option<String>,
+    pub airspace_permit: Option<Permit>,
+    pub airspace_unverified_ack: bool,
+    pub altitude_permit: Option<Permit>,
+    pub choice: OperatorChoice,
+    pub acks: Vec<AckWarning>,
+}
+
+const UPLOAD: EventKind = EventKind::setting("ops.mission.upload");
+
+/// Every step from the vehicle's state to the recorded result, in the order of the design (§3).
+/// The caller holds the vehicle's [`UploadSlot`] and runs this to its end even when its own
+/// caller leaves.
+pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value, ApiError> {
+    let sysid = order.sysid;
+    let state = api
+        .vehicle
+        .state(sysid, Instant::now())
+        .map_err(UploadError::from)?;
+    let firmware = match state.profile {
+        Profile::Unresolved => return Err(UploadError::ProfileUnresolved.into()),
+        Profile::Unsupported { mav_type } => {
+            return Err(UploadError::VehicleUnsupported { mav_type }.into());
+        }
+        Profile::Resolved { firmware } => firmware,
+    };
+    if state.airborne != Airborne::No {
+        return Err(UploadError::Airborne(state.airborne).into());
+    }
+    let plan = api
+        .library
+        .revision(order.key.clone(), order.revision)
+        .await?
+        .plan;
+
+    let home = match tokio::time::timeout(HOME_WAIT, api.vehicle.next_home(sysid)).await {
+        Err(_) => return Err(UploadError::HomeUnknown { reason: "no_home" }.into()),
+        Ok(Err(HomeFault::EpochChanged)) => {
+            return Err(UploadError::HomeUnknown {
+                reason: "epoch_changed",
+            }
+            .into());
+        }
+        Ok(Err(HomeFault::IdentityUntrusted)) => {
+            return Err(UploadError::HomeUnknown {
+                reason: "identity_untrusted",
+            }
+            .into());
+        }
+        Ok(Ok(home)) if home.epoch != state.epoch => {
+            return Err(UploadError::HomeUnknown {
+                reason: "epoch_changed",
+            }
+            .into());
+        }
+        Ok(Ok(home)) => home,
+    };
+    let source = HomeSource::VehicleHome {
+        at: home.at,
+        reported_amsl_m: home.reported_amsl_m,
+    };
+    let ground = home_ground(&api.terrain, home.position, 0.0, source)
+        .await
+        .map_err(|issue| UploadError::Judged(vec![issue]))?;
+
+    let lane = order.lane_id.as_deref();
+    let registered = api.fences.plan_fences();
+    if matches!(registered, PlanFences::NotLoaded) {
+        return Err(LibraryError::FencesUnknown.into());
+    }
+    let checks = Checks {
+        firmware: Some(firmware),
+        launch: Some(home.position),
+        fences: Some(&registered),
+    };
+    let issues = validate::for_lane(&plan, lane, &checks);
+    let mut warnings: Vec<PlanIssue> = issues
+        .iter()
+        .filter(|issue| issue.severity == IssueSeverity::Warning)
+        .cloned()
+        .collect();
+    if issues.len() > warnings.len() {
+        return Err(LibraryError::InvalidPlan(issues).into());
+    }
+    let ordered =
+        expand(&plan, firmware, lane, home.position).map_err(LibraryError::InvalidPlan)?;
+
+    api.gate
+        .check(sysid, &ordered)
+        .await
+        .map_err(UploadError::Gate)?;
+
+    let followed = follow(
+        &ordered.items,
+        &ground,
+        &api.terrain,
+        &FollowConfig::default(),
+    )
+    .await
+    .map_err(UploadError::Judged)?;
+    warnings.extend(followed.warnings.iter().cloned());
+    let logical: Vec<WireItem> = followed.items.iter().map(|item| item.item).collect();
+    let wire = MissionCodec::for_vehicle(state.profile, state.firmware_version)
+        .and_then(|codec| codec.encode(&logical))
+        .map_err(UploadError::Codec)?;
+
+    let path = ExpandedPath {
+        start: Some(home.position),
+        items: &followed.items,
+        default_loiter_radius_m: None,
+    };
+    let max_age_days = api.spatial_host.max_age_days().await;
+    let verdict = airspace::judge(&path, &api.spatial, max_age_days, now_ms())
+        .await
+        .map_err(|_| UploadError::Storage)?;
+    let airspace = airspace::decide(
+        &verdict,
+        order.airspace_permit.as_ref(),
+        order.airspace_unverified_ack,
+        &order.actor,
+        sysid.get(),
+    )?;
+
+    let flown: Vec<_> = plan
+        .flight_order(lane.and_then(|id| plan.lane(id)))
+        .into_iter()
+        .map(|(_, step)| step.item.clone())
+        .collect();
+    let mut safety = prepare_safety(
+        api.safety.as_ref(),
+        &api.turns,
+        sysid,
+        &plan.safety,
+        order.choice,
+        Some(&flown),
+        &plan_fences(&plan),
+    )
+    .await?;
+    let found = judge_returns(&followed, &safety.effective, &api.terrain)
+        .await
+        .map_err(UploadError::Judged)?;
+    warnings.extend(found);
+    judge_return_fences(&followed, &mut safety).map_err(UploadError::Judged)?;
+
+    let limit = api
+        .limit
+        .max_agl()
+        .await
+        .map_err(|_| UploadError::LimitUnknown)?;
+    let policy = AltitudePolicy { limit };
+    let altitude_verdict = policy
+        .judge(&followed, &safety.effective, None, &api.terrain)
+        .await?;
+    let altitude = policy.decide(
+        &altitude_verdict,
+        order.altitude_permit.as_ref(),
+        &order.actor,
+        sysid.get(),
+    )?;
+
+    let held = push_for_upload(
+        Arc::clone(&api.safety),
+        api.guard.clone(),
+        api.store.clone(),
+        api.cache.clone(),
+        safety,
+        order.acks,
+        order.actor.clone(),
+    )
+    .await?;
+    let applied = held.pushed().applied().clone();
+
+    let record = MissionUploadRecord {
+        id: 0,
+        sysid: sysid.get(),
+        library_key: order.key.as_str().to_owned(),
+        revision: order.revision,
+        lane_id: order.lane_id.clone(),
+        actor: actor_name(&order.actor),
+        started_at_ms: now_ms().unwrap_or_default(),
+        finished_at_ms: None,
+        outcome: UploadOutcome::Sending,
+        firmware: FirmwareName::of(firmware),
+        firmware_version: applied.firmware_version.clone(),
+        home: RecordedHome {
+            position: ground.position,
+            ground_amsl_m: ground.ground_amsl_m,
+            above_ground_m: ground.above_ground_m,
+            reported_amsl_m: home.reported_amsl_m,
+            received_at_ms: unix_ms(home.at.wall).unwrap_or_default(),
+        },
+        items: uploaded_items(&logical),
+        wire: uploaded_items(&wire),
+        airspace: airspace.to_json(),
+        altitude: altitude.to_json(),
+        safety: applied,
+        warnings,
+    };
+    let audits = Audits {
+        actor: order.actor,
+        sysid,
+        library_key: record.library_key.clone(),
+        revision: order.revision,
+    };
+    let id = audits
+        .start(&api.store, &record, move |tx| {
+            airspace.audit(tx)?;
+            altitude.audit(tx)
+        })
+        .await?;
+
+    // The last look before anything is sent: still on the ground, on the board that was judged.
+    let last = match api.vehicle.state(sysid, Instant::now()) {
+        Err(refusal) => Err(UploadError::from(refusal)),
+        Ok(last) if last.airborne != Airborne::No => Err(UploadError::Airborne(last.airborne)),
+        Ok(last)
+            if last.epoch != state.epoch
+                || last.firmware_version != state.firmware_version
+                || record.safety.link_epoch != state.epoch.get() =>
+        {
+            Err(UploadError::EpochChanged)
+        }
+        Ok(_) => Ok(()),
+    };
+    if let Err(error) = last {
+        let failure = (error.code(), UploadOnboard::Untouched);
+        return Err(audits.fail(&api.store, id, failure, error).await.into());
+    }
+
+    let sent = api.vehicle.send_mission(sysid, &logical, &held).await;
+    drop(held);
+    match sent {
+        Err(error) => {
+            let error = UploadError::Transfer(error);
+            let failure = (error.code(), UploadOnboard::from(error_onboard(&error)));
+            Err(audits.fail(&api.store, id, failure, error).await.into())
+        }
+        Ok(()) => {
+            audits
+                .finish(&api.store, id, "uploaded", None)
+                .await
+                .map_err(|()| UploadError::RecordFailed { upload_id: id })?;
+            Ok(read_back(&api.store, id)
+                .await
+                .map_err(|_| UploadError::RecordFailed { upload_id: id })?)
+        }
+    }
+}
+
+fn error_onboard(error: &UploadError) -> Onboard {
+    match error {
+        UploadError::Transfer(error) => error.onboard(),
+        _ => Onboard::Untouched,
+    }
+}
+
+/// The plan's named fences, as the onboard fence would carry them.
+fn plan_fences(plan: &MissionPlan) -> Vec<FenceName> {
+    plan.fences
+        .iter()
+        .filter_map(|name| FenceName::new(name))
+        .collect()
+}
+
+fn actor_name(actor: &Actor) -> String {
+    match actor {
+        Actor::User { username, .. } => username.clone(),
+        Actor::Service { name, .. } => format!("service:{name}"),
+    }
+}
+
+fn unix_ms(at: SystemTime) -> Option<i64> {
+    at.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+}
+
+fn now_ms() -> Option<i64> {
+    unix_ms(SystemTime::now())
+}
+
+/// The upload's own rows: the `sending` row with its start audit, and the outcome with its end
+/// audit.
+struct Audits {
+    actor: Actor,
+    sysid: Sysid,
+    library_key: String,
+    revision: u32,
+}
+
+impl Audits {
+    fn params(&self, upload_id: i64, outcome: &str) -> Value {
+        json!({
+            "sysid": self.sysid.get(),
+            "upload_id": upload_id,
+            "library_key": self.library_key,
+            "revision": self.revision,
+            "outcome": outcome,
+        })
+    }
+
+    fn target(&self) -> String {
+        format!("/api/ops/v1/vehicles/{}/mission", self.sysid.get())
+    }
+
+    /// The `sending` row with its wire, the start audit and the approvals' audits, in one durable
+    /// transaction before anything is sent (I5). Returns the row's id.
+    async fn start(
+        &self,
+        store: &Store,
+        record: &MissionUploadRecord,
+        approvals: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + 'static,
+    ) -> Result<i64, UploadError> {
+        let Ok(Value::Object(mut body)) = serde_json::to_value(record) else {
+            return Err(UploadError::Storage);
+        };
+        let wire = body.remove("wire").unwrap_or_default().to_string();
+        for column in ["id", "outcome", "finished_at_ms"] {
+            body.remove(column);
+        }
+        let body = Value::Object(body).to_string();
+        let columns = (
+            i64::from(record.sysid),
+            record.library_key.clone(),
+            i64::from(record.revision),
+            record.lane_id.clone(),
+            record.actor.clone(),
+            record.started_at_ms,
+        );
+        let actor = self.actor.clone();
+        let target = self.target();
+        let audits = Audits {
+            actor: self.actor.clone(),
+            sysid: self.sysid,
+            library_key: self.library_key.clone(),
+            revision: self.revision,
+        };
+        store
+            .write(Durability::Critical, move |tx| {
+                let (sysid, key, revision, lane, who, started) = columns;
+                tx.execute(
+                    "INSERT INTO mission_uploads (sysid, library_key, revision, lane_id, actor, \
+                     started_at_ms, outcome, record_json, wire_json) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'sending', ?7, ?8)",
+                    params![sysid, key, revision, lane, who, started, body, wire],
+                )?;
+                let id = tx.last_insert_rowid();
+                approvals(tx)?;
+                record_audit(tx, &actor, UPLOAD, &target, &audits.params(id, "sending"))?;
+                Ok::<_, StoreError>(id)
+            })
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "mission upload not recorded before the send");
+                UploadError::Storage
+            })
+    }
+
+    /// The outcome and the end audit. `failure` is the failed outcome's code and what the vehicle
+    /// may hold.
+    async fn finish(
+        &self,
+        store: &Store,
+        id: i64,
+        outcome: &'static str,
+        failure: Option<(&'static str, UploadOnboard)>,
+    ) -> Result<(), ()> {
+        let failure = failure.map(|(code, onboard)| json!({ "code": code, "onboard": onboard }));
+        let actor = self.actor.clone();
+        let target = self.target();
+        let params = self.params(id, outcome);
+        store
+            .write(Durability::Critical, move |tx| {
+                tx.execute(
+                    "UPDATE mission_uploads SET outcome = ?2, failure_json = ?3, \
+                     finished_at_ms = ?4 WHERE id = ?1",
+                    params![
+                        id,
+                        outcome,
+                        failure.map(|failure| failure.to_string()),
+                        now_ms()
+                    ],
+                )?;
+                record_audit(tx, &actor, UPLOAD, &target, &params)?;
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, upload_id = id, "mission upload result not recorded");
+            })
+    }
+
+    /// Records `error` as the row's failed outcome. A failed write keeps `error`'s code and status
+    /// and says so (design §6).
+    async fn fail(
+        &self,
+        store: &Store,
+        id: i64,
+        failure: (&'static str, UploadOnboard),
+        error: UploadError,
+    ) -> UploadError {
+        match self.finish(store, id, "failed", Some(failure)).await {
+            Ok(()) => error,
+            Err(()) => UploadError::Unrecorded {
+                error: Box::new(error),
+                upload_id: id,
+            },
+        }
+    }
 }

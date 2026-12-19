@@ -456,14 +456,14 @@ impl SafetyVerify for Verifier {
 }
 
 /// The safety routes, with the start check bound into the commander over the same vehicle,
-/// turns and pass cache.
-pub fn routes(
+/// turns and pass cache. The vehicle and the cache are returned for the mission upload's push.
+pub(crate) fn routes(
     ops: &Ops,
     store: Store,
     library: Library,
     params: Params,
     writes: ParamWrites,
-) -> Routes {
+) -> (Routes, Arc<VehicleSafety>, PassCache) {
     let vehicle = Arc::new(VehicleSafety {
         link: Arc::clone(&ops.safety_link),
         states: Arc::clone(&ops.vehicles),
@@ -482,12 +482,13 @@ pub fn routes(
     if ops.verify.set(Arc::new(verifier)).is_err() {
         tracing::error!("the mission start check was bound twice");
     }
-    ops_mission::safety::http::routes(SafetyApi {
-        vehicle,
+    let routes = ops_mission::safety::http::routes(SafetyApi {
+        vehicle: Arc::clone(&vehicle) as Arc<dyn SafetyVehicle>,
         turns: ops.turns.clone(),
         guard: ops.guard.clone(),
         store,
-        cache,
+        cache: cache.clone(),
         library,
-    })
+    });
+    (routes, vehicle, cache)
 }
