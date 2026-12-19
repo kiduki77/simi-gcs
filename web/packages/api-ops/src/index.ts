@@ -1457,7 +1457,11 @@ export interface paths {
          *     the caller goes away.
          */
         post: operations["upload_vehicle_mission"];
-        delete?: never;
+        /**
+         * Clears the mission on a vehicle on the ground. Onboard fences and rally points stay. The
+         *     clear runs to its end even when the caller goes away.
+         */
+        delete: operations["clear_vehicle_mission"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3762,6 +3766,12 @@ export interface components {
             airspace: Record<string, unknown>;
             /** @description The altitude limit judgement as the audit keeps it. */
             altitude: Record<string, unknown>;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the
+             *     mission may still be on board.
+             */
+            cleared_at_ms?: number | null;
             /**
              * Format: int64
              * @description Unix milliseconds. `null` while `sending` or `interrupted`.
@@ -10034,6 +10044,43 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MissionUploadRecord"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clear_vehicle_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
