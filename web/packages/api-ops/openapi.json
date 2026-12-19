@@ -8208,6 +8208,7 @@
           "airspace_advisory",
           "airspace_unverified",
           "rtl_below_terrain",
+          "rtl_leaves_fence",
           "too_many_rally_points",
           "rally_alt_not_whole"
         ],
@@ -9556,6 +9557,10 @@
               }
             ]
           },
+          "fence_sha256": {
+            "description": "The hash of the fence items the vehicle holds, as G2-17 hashes them: what the push judged\nand the read-back found. The start check compares the vehicle's fence with it (G4-37).",
+            "type": "string"
+          },
           "firmware": {
             "$ref": "#/components/schemas/FirmwareName"
           },
@@ -9612,6 +9617,7 @@
           "link_loss",
           "premises",
           "rally",
+          "fence_sha256",
           "warnings",
           "verified_at_ms"
         ],
