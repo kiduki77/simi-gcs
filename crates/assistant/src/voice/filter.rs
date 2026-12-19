@@ -35,7 +35,9 @@ static NEWS_SIGN_OFF: LazyLock<Regex> = LazyLock::new(|| {
 /// the model, which makes things up for it.
 pub(crate) fn has_speech(samples: &[f32]) -> bool {
     let loud = samples
-        .chunks_exact(FRAME_SAMPLES)
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
         .filter(|frame| {
             let energy: f64 = frame.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
             let rms = (energy / FRAME_SAMPLES as f64).sqrt();

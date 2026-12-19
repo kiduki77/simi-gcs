@@ -215,7 +215,7 @@ impl<I, O> Route<I, O> {
     /// Queues `input`, or `None` when one job runs and one waits already.
     fn submit(&self, input: I) -> Option<oneshot::Receiver<O>> {
         self.admitted
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 (count < MAX_ADMITTED).then_some(count + 1)
             })
             .ok()?;

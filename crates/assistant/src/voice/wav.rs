@@ -119,8 +119,10 @@ pub(crate) fn samples(wav: &[u8]) -> Result<Vec<f32>, WavError> {
         return Err(WavError::TooLong);
     }
     Ok(data
-        .chunks_exact(2)
-        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32_768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| f32::from(i16::from_le_bytes(pair)) / 32_768.0)
         .collect())
 }
 
