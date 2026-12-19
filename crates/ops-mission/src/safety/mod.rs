@@ -12,8 +12,10 @@
 //! - [`push`]: the write phase and what it records.
 //! - [`verify`]: the stored verification and the check before a mission entry.
 //! - [`rtl`]: the straight returns against the terrain.
+//! - [`fence_rtl`]: the straight returns against the fences.
 //! - [`http`]: the preview and safety-only push routes.
 
+pub mod fence_rtl;
 pub mod http;
 mod judge;
 pub mod link_loss;
@@ -43,6 +45,7 @@ use utoipa::ToSchema;
 
 use crate::plan::{FenceAction, MissionItem, PlanAltitude, PlanPoint, RallyPoint, SafetyProfile};
 
+pub use fence_rtl::{FenceHash, FenceSet, FenceShape, UnknownFenceItems};
 pub use link_loss::{
     AckWarning, BUILTIN_SUGGESTION, ConfirmLinkLoss, CurrentLinkLoss, LinkLossChoice,
     LinkLossValues, OperatorChoice, Suggested, SuggestedFrom, decode_link_loss,
@@ -78,6 +81,11 @@ pub trait SafetyReader: Send + Sync {
     /// Whether the vehicle's latest fresh battery report carries a remaining percentage. `false`
     /// when it carries none or no fresh report came (Q32, Q33).
     fn battery_remaining_reported(&self, sysid: Sysid) -> bool;
+
+    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>>;
+
+    /// The onboard fence item set as the vehicle stores it (G4-37).
+    fn download_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<FenceSet, MissionError>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,19 +113,21 @@ pub trait SafetyVehicle: SafetyReader {
         writes: Vec<ParamWrite>,
     ) -> BoxFuture<'_, Result<Vec<RowOutcome>, PortError>>;
 
-    fn download_rally(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<RallyPoint>, RallyFault>>;
-
     fn upload_rally(
         &self,
         sysid: Sysid,
         points: Vec<RallyPoint>,
     ) -> BoxFuture<'_, Result<(), RallyFault>>;
 
-    /// Whether the vehicle already holds these fences with this breach action.
+    /// The fence item set an upload of `names` would leave, from the registry (G4-37).
+    fn planned_fence(&self, sysid: Sysid, names: Vec<FenceName>) -> Result<FenceSet, FenceFault>;
+
+    /// Whether the vehicle holds the fence item set hashing `expected`, on, with this breach
+    /// action.
     fn fence_holds(
         &self,
         sysid: Sysid,
-        names: Vec<FenceName>,
+        expected: FenceHash,
         action: FenceAction,
     ) -> BoxFuture<'_, Result<bool, FenceFault>>;
 
@@ -132,9 +142,6 @@ pub trait SafetyVehicle: SafetyReader {
     /// Whether the vehicle holds a mission now. A safety-only push warns when it does, since that
     /// mission was not judged against the values pushed.
     fn mission_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
-
-    /// Whether the vehicle holds an onboard fence (H3, H4).
-    fn fence_on_vehicle(&self, sysid: Sysid) -> BoxFuture<'_, Result<bool, MissionError>>;
 
     /// The vehicle's home, once it reported one. Only names the home return target.
     fn home(&self, _sysid: Sysid) -> Option<PlanPoint> {
@@ -258,6 +265,11 @@ pub(crate) fn version_text(version: FirmwareVersion) -> String {
 pub struct SafetyPlan {
     pub effective: EffectiveSafety,
     pub warnings: Vec<SafetyWarning>,
+    /// What can cut a return of the mission, for [`fence_rtl::judge_return_fences`].
+    pub(crate) fences: fence_rtl::ReturnFences,
+    /// The judgment found every return inside every acting fence and dropped
+    /// `rtl_fence_not_judged`, so an acknowledgement of it is not unexpected (I6).
+    pub(crate) fences_settled: bool,
     pub(crate) staged: Staged,
     pub(crate) choice: OperatorChoice,
     pub(crate) turn: Turn,
@@ -281,6 +293,9 @@ pub(crate) struct Staged {
     pub vehicle_link_loss: CurrentLinkLoss,
     pub rally_previous: Vec<RallyPoint>,
     pub fence: Option<FenceStage>,
+    /// Without a stage, the hash of the vehicle's fence items as prepare downloaded and judged
+    /// them. The read-back requires the vehicle to still hold them.
+    pub fence_judged: Option<FenceHash>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -289,6 +304,9 @@ pub(crate) struct FenceStage {
     pub action: FenceAction,
     /// The vehicle already held them when prepare asked.
     pub held: bool,
+    /// The hash of the planned fence items prepare judged. The read-back requires the vehicle to
+    /// hold these, never the registry's fences as they are by then.
+    pub judged: FenceHash,
 }
 
 impl Staged {
@@ -884,6 +902,8 @@ struct Survey {
     warnings: Vec<SafetyWarning>,
     rally_previous: Vec<RallyPoint>,
     fence: Option<FenceStage>,
+    fences: fence_rtl::ReturnFences,
+    fence_judged: Option<FenceHash>,
     effective: EffectiveSafety,
 }
 
@@ -932,43 +952,50 @@ async fn survey(
         .download_rally(sysid)
         .await
         .map_err(SafetyError::RallyUnreadable)?;
-    let fence = match profile.fence_action {
+    let (fence, planned) = match profile.fence_action {
         Some(action) => {
+            let planned = vehicle
+                .planned_fence(sysid, fences.to_vec())
+                .map_err(SafetyError::FenceFailed)?;
             let held = vehicle
-                .fence_holds(sysid, fences.to_vec(), action)
+                .fence_holds(sysid, planned.hash.clone(), action)
                 .await
                 .map_err(SafetyError::FenceFailed)?;
-            Some(FenceStage {
+            let stage = FenceStage {
                 names: fences.to_vec(),
                 action,
                 held,
-            })
+                judged: planned.hash.clone(),
+            };
+            (Some(stage), Some(planned))
         }
-        None => None,
+        None => (None, None),
     };
-    match mission {
+    let (return_fences, fence_judged) = match mission {
         Some(items) => {
             if let Some(warning) = judge::mission_end_warning(&layout, &read, link_loss, items) {
                 warnings.insert(0, warning);
             }
-            let cut = match judge::fence_cut(identity.firmware, &read, profile) {
-                judge::FenceCut::Never => false,
-                judge::FenceCut::May => true,
-                // A fence that cannot be read may be there (H4).
-                judge::FenceCut::IfOnboardFence => {
-                    vehicle.fence_on_vehicle(sysid).await.unwrap_or(true)
-                }
+            let inputs = fence_rtl::FenceInputs {
+                firmware: identity.firmware,
+                version,
+                layout: &layout,
+                read: &read,
+                profile,
             };
-            if cut {
+            let judged = fence_rtl::return_fences(vehicle, sysid, &inputs, planned.as_ref()).await;
+            if judged.0 != fence_rtl::ReturnFences::Never {
                 warnings.push(SafetyWarning::RtlFenceNotJudged);
             }
+            judged
         }
         None => {
             if vehicle.mission_on_vehicle(sysid).await.unwrap_or(true) {
                 warnings.push(SafetyWarning::MissionOnVehicle);
             }
+            (fence_rtl::ReturnFences::Never, None)
         }
-    }
+    };
     let rally = if profile.rally.is_empty() {
         rally_previous.clone()
     } else {
@@ -988,6 +1015,8 @@ async fn survey(
         warnings,
         rally_previous,
         fence,
+        fences: return_fences,
+        fence_judged,
         effective: EffectiveSafety {
             returns,
             rally,
@@ -1029,6 +1058,8 @@ pub async fn prepare_safety(
     Ok(SafetyPlan {
         effective: survey.effective,
         warnings: survey.warnings,
+        fences: survey.fences,
+        fences_settled: false,
         staged: Staged {
             sysid,
             firmware: survey.identity.firmware,
@@ -1044,6 +1075,7 @@ pub async fn prepare_safety(
             sealed: comparisons.sealed,
             rally_previous: survey.rally_previous,
             fence: survey.fence,
+            fence_judged: survey.fence_judged,
         },
         choice,
         turn,
