@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 use crate::error::AssistantError;
 use crate::settings::{AssistantSettings, ProviderId};
 use crate::turn::{TurnReply, TurnRequest};
+use crate::voice::{SynthesizeRequest, Transcript};
 use crate::{Assistant, Caller, ProviderList};
 
 const SETTINGS_UPDATE: EventKind = EventKind::setting("assistant.settings.update");
@@ -29,6 +30,11 @@ pub fn routes(assistant: Assistant) -> Routes {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
         assistant: AssistantClass::Read,
+    };
+    let speech = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("audio and text stay on this PC and change nothing"),
+        assistant: AssistantClass::Forbidden,
     };
     let admin = |kind| RouteSpec {
         auth: Auth::Session(Role::Admin),
@@ -62,6 +68,8 @@ pub fn routes(assistant: Assistant) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(simi_http::handler!(transcribe), speech)
+        .route(simi_http::handler!(synthesize), speech)
         .route(simi_http::handler!(list_providers), read)
         .route(simi_http::handler!(get_settings), read)
         .route(simi_http::handler!(put_settings), admin(SETTINGS_UPDATE))
@@ -142,6 +150,49 @@ async fn post_mcp(
         Some(reply) => Json(reply).into_response(),
         None => (StatusCode::ACCEPTED, Body::empty()).into_response(),
     })
+}
+
+/// A 16 kHz mono PCM16 WAV's bytes.
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[expect(dead_code, reason = "only describes the body")]
+struct Wav(Vec<u8>);
+
+/// The Korean text a short recording says, decoded on this PC. Transcribing changes nothing and
+/// starts nothing; the client puts the text into a turn.
+#[utoipa::path(post, path = "/speech/transcribe",
+    request_body(content = inline(Wav), content_type = "audio/wav",
+        description = "At most 30 s of 16 kHz mono PCM16"),
+    responses((status = 200, body = Transcript),
+        (status = 413, description = "`speech_audio_too_large`"),
+        (status = 422, description = "`speech_audio_invalid` with `reason`: `not_wav`, `not_pcm16`, `not_mono`, `not_16khz` or `empty`"),
+        (status = 429, description = "`speech_busy`"),
+        (status = 503, description = "`speech_model_missing` or `speech_model_failed`")))]
+async fn transcribe(
+    State(assistant): State<Assistant>,
+    body: Body,
+) -> Result<Json<Transcript>, AssistantError> {
+    let wav = axum::body::to_bytes(body, crate::voice::MAX_WAV_BYTES)
+        .await
+        .map_err(|_| AssistantError::SpeechAudioTooLarge)?;
+    Ok(Json(
+        crate::voice::transcribe(assistant.voice(), &wav).await?,
+    ))
+}
+
+/// Answer text read aloud by a Korean voice installed on this PC, as WAV bytes.
+#[utoipa::path(post, path = "/speech/synthesize", request_body = SynthesizeRequest,
+    responses((status = 200, description = "The spoken text", content_type = "audio/wav",
+            body = inline(Wav)),
+        (status = 422, description = "`speech_text_invalid` with `reason`: `empty`, `too_long` or `control_char`"),
+        (status = 429, description = "`speech_busy`"),
+        (status = 503, description = "`speech_voice_missing` with `reason`: `no_korean_voice`, `unsupported_platform` or `not_connected`; or `speech_synthesis_failed`")))]
+async fn synthesize(
+    State(assistant): State<Assistant>,
+    Json(request): Json<SynthesizeRequest>,
+) -> Result<Response, AssistantError> {
+    let wav = crate::voice::synthesize(assistant.voice(), &request.text).await?;
+    Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
 }
 
 #[utoipa::path(delete, path = "/conversations/{conversation_id}",

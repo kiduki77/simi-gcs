@@ -4,6 +4,7 @@ use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
 use crate::settings::ProviderId;
+use crate::voice::{TextRejection, VoiceMissing, WavRejection};
 
 #[derive(Debug)]
 pub enum AssistantError {
@@ -29,6 +30,19 @@ pub enum AssistantError {
     /// conversation is closed.
     SessionEnded,
     Storage,
+    /// A transcribe body over the byte cap, or more than 30 s of audio.
+    SpeechAudioTooLarge,
+    SpeechAudioInvalid(WavRejection),
+    /// One request runs and one waits on this speech route already.
+    SpeechBusy,
+    /// The model files are not all under the model directory.
+    SpeechModelMissing,
+    /// The model did not load, or it failed on this recording.
+    SpeechModelFailed,
+    SpeechTextInvalid(TextRejection),
+    SpeechVoiceMissing(VoiceMissing),
+    /// The voice failed or ran past its deadline.
+    SpeechSynthesisFailed,
 }
 
 impl AssistantError {
@@ -58,6 +72,14 @@ impl DomainError for AssistantError {
             AssistantError::BrowserRefused => "browser_refused",
             AssistantError::SessionEnded => "assistant_session_ended",
             AssistantError::Storage => "internal_error",
+            AssistantError::SpeechAudioTooLarge => "speech_audio_too_large",
+            AssistantError::SpeechAudioInvalid(_) => "speech_audio_invalid",
+            AssistantError::SpeechBusy => "speech_busy",
+            AssistantError::SpeechModelMissing => "speech_model_missing",
+            AssistantError::SpeechModelFailed => "speech_model_failed",
+            AssistantError::SpeechTextInvalid(_) => "speech_text_invalid",
+            AssistantError::SpeechVoiceMissing(_) => "speech_voice_missing",
+            AssistantError::SpeechSynthesisFailed => "speech_synthesis_failed",
         }
     }
 
@@ -66,10 +88,19 @@ impl DomainError for AssistantError {
             AssistantError::ConversationNotFound | AssistantError::UnknownProvider => {
                 StatusCode::NOT_FOUND
             }
-            AssistantError::NoProvider | AssistantError::Unreachable(_) => {
-                StatusCode::SERVICE_UNAVAILABLE
+            AssistantError::NoProvider
+            | AssistantError::Unreachable(_)
+            | AssistantError::SpeechModelMissing
+            | AssistantError::SpeechModelFailed
+            | AssistantError::SpeechVoiceMissing(_)
+            | AssistantError::SpeechSynthesisFailed => StatusCode::SERVICE_UNAVAILABLE,
+            AssistantError::RateLimited(_) | AssistantError::SpeechBusy => {
+                StatusCode::TOO_MANY_REQUESTS
             }
-            AssistantError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            AssistantError::SpeechAudioTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            AssistantError::SpeechAudioInvalid(_) | AssistantError::SpeechTextInvalid(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             AssistantError::OutputRejected(_) => StatusCode::BAD_GATEWAY,
             AssistantError::TurnTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
@@ -84,10 +115,19 @@ impl DomainError for AssistantError {
         if let Some(provider) = self.provider() {
             params.insert("provider".to_owned(), provider.as_str().into());
         }
+        let reason = match self {
+            AssistantError::SpeechAudioInvalid(reason) => Some(reason.as_str()),
+            AssistantError::SpeechTextInvalid(reason) => Some(reason.as_str()),
+            AssistantError::SpeechVoiceMissing(reason) => Some(reason.as_str()),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            params.insert("reason".to_owned(), reason.into());
+        }
         params
     }
 
-    /// The turn and provider rows. Speech is G7-05's; a stored setting that does not parse
+    /// The turn, provider and transcription rows. A stored setting that does not parse
     /// (`invalid_config`) cannot happen, since settings live in typed columns now.
     fn situations() -> &'static [&'static str] {
         &[
@@ -107,6 +147,12 @@ impl DomainError for AssistantError {
             "codex_session_turn_assistant_unreachable",
             "desktop_shell_cli_host_bridge_error_assistant_unreachable",
             "local_cli_host_not_installed_assistant_unreachable",
+            "assistant_post_transcription_speech_audio_invalid",
+            "assistant_post_transcription_speech_audio_invalid_2",
+            "assistant_post_transcription_speech_audio_too_large",
+            "assistant_post_transcription_speech_busy",
+            "assistant_post_transcription_speech_model_failed",
+            "assistant_post_transcription_speech_model_missing",
         ]
     }
 }

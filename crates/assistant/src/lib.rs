@@ -120,6 +120,8 @@ struct Inner {
     /// Running turns that may call tools, by the SHA-256 of their MCP credential, so looking one
     /// up compares no secret byte by byte.
     grants: Mutex<HashMap<CredentialKey, Arc<tools::Grant>>>,
+    /// Set once at serve. Until then the speech routes answer 503.
+    voice: OnceLock<voice::Voice>,
 }
 
 type CredentialKey = [u8; 32];
@@ -173,6 +175,7 @@ impl Assistant {
                 toolbox: OnceLock::new(),
                 vehicles: OnceLock::new(),
                 grants: Mutex::new(HashMap::new()),
+                voice: OnceLock::new(),
             }),
         }
     }
@@ -218,8 +221,14 @@ impl Assistant {
     ///
     /// When called twice.
     pub fn connect_voice(&self, voice: voice::Voice) {
-        let _unused = voice;
-        todo!("G7-05: connect the speech workers")
+        assert!(
+            self.inner.voice.set(voice).is_ok(),
+            "the assistant's voice is connected once"
+        );
+    }
+
+    pub(crate) fn voice(&self) -> Option<&voice::Voice> {
+        self.inner.voice.get()
     }
 
     fn known_vehicles(&self) -> Fleet {
