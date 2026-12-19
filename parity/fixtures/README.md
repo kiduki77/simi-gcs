@@ -32,6 +32,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `fleet/setup_wizard/preview.json` | `VehicleSetupWizardService.preview`, `VehicleSetupWizardService.baselines` | 설정 마법사 미리보기와 기준 설정 차이 19건 | G5-18 |
 | `records/terrain_clearance.json` | `backend.missions.terrain.flown_track_terrain.profile_flown_track_sync`, `flown_track_bbox` | 난 항적의 지형 여유 단면과 상자 160건 | G6-05 |
 | `records/inefficiency.json` | `backend.flight_records.sortie_efficiency_analysis.analyze_sortie_efficiency` | 비효율 구간 120건 | G6-05 |
+| `backup/sealed.json` | `backend.platform.storage.backup_bundle._derive`, `_EncryptingWriter`, `write_sealed_tar`(머리), `read_header`, `_DecryptingReader` | 봉인 파일 8건(평문 0바이트~8 MiB+1, scrypt n 2^10·2^17, 한글 암호) | G8-02 |
 
 ## 돌리기
 
@@ -204,6 +205,18 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 옛 함수는 salt를 `secrets.token_hex`로 뽑는다. 덤프는 그 이름만 seed 2203의 난수로 바꾼다. 해시 계산은 옛 코드 그대로다.
 - 옛 `backend.accounts` 패키지 `__init__`은 계정 서비스와 저장소를 import한다. 덤프는 `password_hashing.py` 파일 하나만 불러 표준 라이브러리 말고는 필요 없게 한다.
 - 새 제품은 옛 해시를 옮기지 않는다(이관 없음). 이 묶음은 알고리즘과 파라미터를 고정하는 데만 쓴다.
+
+## backup 묶음
+
+### `sealed.json`
+
+- 옛 백업 봉인(`.dxsbak`, `.dxsmodels`)이 만든 바이트다. 사례 칸은 `log_n`, `r`, `p`, `password`, `salt`, `nonce_prefix`, `created_at_us`, `created_at`, `plaintext`, `head`, `sealed_len`, `sealed_sha256`이다. 봉인 뒤 레코드가 64바이트 이하인 사례는 `sealed`에 바이트 전부를 싣는다. 이산값이라 허용오차가 없다.
+- 옛 `write_sealed_tar`는 salt와 nonce 접두를 `secrets.token_bytes`로 뽑고 tar를 스스로 만든다. 덤프는 둘을 seed 2208의 난수로 뽑고, 사례의 평문을 옛 `_derive`와 `_EncryptingWriter`로 봉인한다. 머리는 `write_sealed_tar`의 머리 코드 그대로 만든다.
+- 머리는 두 번 확인한다. 같은 난수를 받은 옛 `write_sealed_tar`가 같은 머리를 써야 하고, 옛 `read_header`가 그 머리를 읽어야 한다. 옛 `_DecryptingReader`는 봉인한 바이트를 평문으로 되돌려야 한다.
+- 평문의 i번째 바이트는 `(i * 31 + seed) mod 251`이다. `plaintext`는 길이(`len`)와 `seed`다.
+- 평문 길이는 0, 1, 4 MiB − 1, 4 MiB, 4 MiB + 1, 8 MiB + 1, 1000바이트다. 정확히 4 MiB는 마지막 레코드 하나가 된다. 옛 쓰기는 4 MiB를 넘게 모았을 때만 조각을 내보내기 때문이다.
+- `created_at`은 옛 `utc_iso`의 글자다. 마이크로초가 0이면 소수부가 없다.
+- 덤프는 `backup_bundle.py` 파일 하나만 불러 옛 `backend.platform.storage` 패키지의 데이터베이스 계층을 import하지 않는다. `cryptography`만 있으면 된다.
 
 ## telemetry 묶음
 

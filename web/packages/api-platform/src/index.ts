@@ -59,6 +59,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/backups/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Seals a kept backup to a download or a removable drive, unless a vehicle may be armed. */
+        post: operations["post_export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/first-run": {
         parameters: {
             query?: never;
@@ -353,6 +370,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/model-files/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts the model files of an archive on a removable drive back into the model store. */
+        post: operations["post_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/network-adapters": {
         parameters: {
             query?: never;
@@ -623,6 +657,18 @@ export interface components {
             /** Format: int64 */
             since_ms: number;
         };
+        BackupExported: {
+            /** Format: int64 */
+            backup_id: number;
+            /** Format: int64 */
+            bytes: number;
+            file_name: string;
+            includes_sortie_archives: boolean;
+            /** @description The folder the file is in. */
+            location: string;
+            models?: components["schemas"]["ModelsExported"] | null;
+            sha256: string;
+        };
         /** @enum {string} */
         BackupOutcome: "running" | "done" | "failed" | "interrupted";
         BackupRun: {
@@ -719,6 +765,19 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        ExportBackup: {
+            destination: components["schemas"]["ExportDestination"];
+            /** @description A listed removable drive's mount. Required for `removable`. */
+            drive?: string | null;
+            /** @description Writes the live models' files beside the backup. Removable only. */
+            include_models?: boolean;
+            /** @description Defaults to what the backup holds. `true` for a backup without originals is refused. */
+            include_sortie_archives?: boolean | null;
+            /** @description The backup password: 10 to 1024 characters. Never stored, logged or audited. */
+            password: string;
+        };
+        /** @enum {string} */
+        ExportDestination: "download" | "removable";
         /** @description What the login screen needs before anyone can log in. */
         FirstRunAdminView: {
             admin_needed: boolean;
@@ -867,6 +926,49 @@ export interface components {
             progress: components["schemas"]["FirstRunView"];
             test?: components["schemas"]["VworldTest"] | null;
         };
+        /** @description What a restore did with each file of the archive. */
+        ModelFilesRestored: {
+            /**
+             * Format: int32
+             * @description The store already held a good blob.
+             */
+            already_present: number;
+            /**
+             * Format: int32
+             * @description The file does not hash to its name. Not placed.
+             */
+            corrupt: number;
+            /**
+             * Format: int32
+             * @description Placed for a live model whose blob was missing or damaged.
+             */
+            restored: number;
+            /**
+             * Format: int32
+             * @description The model is revoked. Not placed.
+             */
+            revoked: number;
+            /**
+             * Format: int32
+             * @description No model row names it. Not placed: a restore adds no row.
+             */
+            unknown_to_database: number;
+        };
+        /** @description How the `.dxsmodels` part of a removable export ended. Its failure never undoes the backup. */
+        ModelsExported: {
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int32 */
+            count: number;
+            file_name: string;
+            /** @enum {string} */
+            outcome: "written";
+            sha256: string;
+        } | {
+            error: string;
+            /** @enum {string} */
+            outcome: "failed";
+        };
         NetworkAdapter: {
             addresses: components["schemas"]["AdapterAddress"][];
             /**
@@ -978,6 +1080,14 @@ export interface components {
          * @enum {string}
          */
         RecordOrigin: "real" | "sim";
+        RestoreModelFiles: {
+            /** @description A listed removable drive's mount. */
+            drive: string;
+            /** @description A file name under the drive's `Simi GCS Backups/`: `[A-Za-z0-9._-]{1,200}.dxsmodels`. */
+            file_name: string;
+            /** @description The backup password the archive was sealed with: 1 to 1024 characters. */
+            password: string;
+        };
         /** @enum {string} */
         RetentionClass: "flight_events" | "audit_events" | "sorties" | "data_lineage";
         RetentionClassView: {
@@ -1436,6 +1546,98 @@ export interface operations {
             };
             /** @description `maintenance_blocked` with `params.blockers`; `backup_in_progress` with `params.run_id` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportBackup"];
+            };
+        };
+        responses: {
+            /** @description The sealed backup, `application/octet-stream` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupExported"];
+                };
+            };
+            /** @description `unknown_backup`, `backup_file_missing` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `maintenance_blocked` with `params.blockers`; `export_in_progress` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `password_too_short`, `password_too_long`, `drive_not_removable`, `models_need_removable`, `sortie_archives_not_in_backup`, `file_too_large_for_drive` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `backup_corrupt`, `export_write_failed` */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2226,6 +2428,89 @@ export interface operations {
                 content: {
                     "text/plain": string;
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreModelFiles"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelFilesRestored"];
+                };
+            };
+            /** @description `model_file_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_restore_in_progress`, `model_archive_of_another_db`, `model_store_busy`, `model_store_moving` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `drive_not_removable`, `password_too_short`, `password_too_long`, `wrong_password`, `bundle_invalid`, `bundle_unsupported`, `bundle_tampered` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_restore_failed` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_store_unavailable` with `params.path` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_storage` with `params.needed_bytes` and `params.free_bytes` */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

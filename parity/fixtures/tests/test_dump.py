@@ -27,6 +27,7 @@ DUMPS = {
     "assistant_speech.py": ("speech_mel.json",),
     "setup_wizard.py": ("preview.json",),
     "sortie_review.py": ("terrain_clearance.json", "inefficiency.json"),
+    "backup_bundle.py": ("sealed.json",),
 }
 
 

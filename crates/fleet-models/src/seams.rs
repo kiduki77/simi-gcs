@@ -40,6 +40,11 @@ pub enum Point {
     /// A delete's row transaction committed while it holds its `store_use` read guard; its file
     /// remove is next.
     DeleteCommitted { sha256: String },
+    /// A model file restore staged every file and holds its store hold and its slot; the commit
+    /// under the `blobs` lock is next.
+    RestoreBeforeCommit,
+    /// A restore's commit placed the blob of `sha256` in `blobs/`; the next blob is next.
+    RestorePlaced { sha256: String },
 }
 
 #[derive(Debug)]
