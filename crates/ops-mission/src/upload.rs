@@ -38,7 +38,9 @@ use crate::safety::rtl::judge_returns;
 use crate::safety::{
     AckWarning, FirmwareName, HeldPush, OperatorChoice, SafetyApplied, link_code, prepare_safety,
 };
-use crate::terrain_follow::{FollowConfig, HomeSource, follow, home_ground};
+use crate::survey::capture_manifest::CaptureManifest;
+use crate::survey::world_capture;
+use crate::terrain_follow::{HomeSource, follow, home_ground};
 use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
 
 use self::http::UploadApi;
@@ -170,6 +172,9 @@ pub struct MissionUploadRecord {
     /// Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the
     /// mission may still be on board.
     pub cleared_at_ms: Option<i64>,
+    /// One capture manifest per world capture the lane flies, in flight order (MIS-34). The
+    /// sortie archive carries them to Studio.
+    pub capture: Vec<CaptureManifest>,
 }
 
 /// `sending`: the transfer began and its result is not recorded. `interrupted`: a previous run
@@ -296,6 +301,7 @@ impl Row {
         record.insert("id".to_owned(), json!(self.id));
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
         record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
+        record.entry("capture").or_insert_with(|| json!([]));
         record.insert("outcome".to_owned(), Value::Object(outcome));
         record.insert(
             "wire".to_owned(),
@@ -764,11 +770,12 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .await
         .map_err(UploadError::Gate)?;
 
+    let flight = plan.flight_order(lane.and_then(|id| plan.lane(id)));
     let followed = follow(
         &ordered.items,
         &ground,
         &api.terrain,
-        &FollowConfig::default(),
+        &world_capture::follow_config(&flight),
     )
     .await
     .map_err(UploadError::Judged)?;
@@ -795,11 +802,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         sysid.get(),
     )?;
 
-    let flown: Vec<_> = plan
-        .flight_order(lane.and_then(|id| plan.lane(id)))
-        .into_iter()
-        .map(|(_, step)| step.item.clone())
-        .collect();
+    let flown: Vec<_> = flight.iter().map(|(_, step)| step.item.clone()).collect();
     let mut safety = prepare_safety(
         api.safety.as_ref(),
         &api.turns,
@@ -870,6 +873,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         safety: applied,
         warnings,
         cleared_at_ms: None,
+        capture: world_capture::manifests(&flight),
     };
     let audits = Audits {
         actor: order.actor,

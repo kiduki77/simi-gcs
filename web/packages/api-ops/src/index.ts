@@ -651,6 +651,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/world-capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plans a world capture of one site: its passes, its photo points, the quality report, and the
+         *     plan step that flies them with its capture manifest. Reshoots do not come in here (G4-34).
+         */
+        post: operations["world_capture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/{key}": {
         parameters: {
             query?: never;
@@ -1820,6 +1840,18 @@ export interface components {
         };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
+        /**
+         * @description What the altitudes are measured from. Both keep the target GSD over the ground the altitude
+         *     is measured from: home for `fixed`, the ground under each point for `terrain_follow`, which
+         *     upload makes relative to home (G4-19).
+         */
+        AltitudeMode: {
+            /** @enum {string} */
+            kind: "fixed";
+        } | (components["schemas"]["FollowConfig"] & {
+            /** @enum {string} */
+            kind: "terrain_follow";
+        });
         Ancestor: {
             /** Format: int32 */
             depth: number;
@@ -2156,6 +2188,13 @@ export interface components {
             /** @description Where this GCS serves the file. */
             url: string;
         };
+        /** @description One line, flown from `from` to `to` with the gimbal `gimbal_yaw_deg` from the nose. */
+        CaptureLine: {
+            from: components["schemas"]["PlanPoint"];
+            /** Format: double */
+            gimbal_yaw_deg: number;
+            to: components["schemas"]["PlanPoint"];
+        };
         CaptureList: {
             /**
              * @description The folder the agent reads. Empty when the agent has none configured, which tells "nothing
@@ -2166,6 +2205,104 @@ export interface components {
             captures: components["schemas"]["Capture"][];
             /** Format: int32 */
             sysid: number;
+        };
+        CaptureManifest: {
+            camera: components["schemas"]["SurveyCamera"];
+            /** Format: int32 */
+            expected_photos: number;
+            exposure: components["schemas"]["ExposureHint"];
+            ground_checks: components["schemas"]["PlanPoint"][];
+            /** @description SHA-256 of the intent's JSON, hex. */
+            intent_digest: string;
+            quality: components["schemas"]["CaptureQuality"];
+            /**
+             * @description Always true: a world is rebuilt from RTK positions. Without an RTK fix the world is
+             *     less accurate, not refused.
+             */
+            rtk_expected: boolean;
+            trigger: components["schemas"]["CaptureTrigger"];
+        };
+        /** @description One grid of one camera direction. */
+        CapturePass: {
+            alt: components["schemas"]["PlanAltitude"];
+            /** Format: double */
+            gimbal_pitch_deg: number;
+            /** Format: double */
+            line_spacing_m: number;
+            /** @description In flight order, back and forth. */
+            lines: components["schemas"]["CaptureLine"][];
+            photo: components["schemas"]["PhotoTrigger"];
+            /**
+             * Format: double
+             * @description Set for a time trigger: the ground speed that spaces the photos.
+             */
+            speed_mps?: number | null;
+            view: components["schemas"]["PassView"];
+        };
+        CapturePath: {
+            manifest: components["schemas"]["CaptureManifest"];
+            /** @description In flight order. */
+            passes: components["schemas"]["CapturePass"][];
+            /** @description The intent the planner was given. */
+            planned_for: components["schemas"]["WorldCaptureIntent"];
+        };
+        CaptureProfile: (components["schemas"]["GridSpec"] & {
+            /** @enum {string} */
+            kind: "nadir";
+        }) | {
+            grid: components["schemas"]["GridSpec"];
+            headings: number[];
+            /** @enum {string} */
+            kind: "five_dir_oblique";
+            /** Format: double */
+            pitch_deg: number;
+        };
+        CaptureQuality: {
+            /** Format: int32 */
+            expected_photos: number;
+            /** @description Where the site is seen by fewer photos than the target, each the outer ring of one area. */
+            gaps: components["schemas"]["PlanPoint"][][];
+            /** @description No gap, and every overlap within 1 % of its target or above. */
+            meets_targets: boolean;
+            surfaces: components["schemas"]["SurfaceStat"][];
+        };
+        CaptureTargets: {
+            /**
+             * Format: double
+             * @description Forward overlap between consecutive photos, 0 to 1.
+             */
+            front_overlap: number;
+            /**
+             * Format: double
+             * @description Ground sample distance to reach, metres per pixel.
+             */
+            gsd_m_per_px: number;
+            /**
+             * Format: int32
+             * @description Photos that must see each surface point.
+             */
+            min_views: number;
+            /**
+             * Format: double
+             * @description Overlap between neighbouring strips, 0 to 1.
+             */
+            side_overlap: number;
+            /** @description The range of angles between two views of a point that counts toward stereo, degrees. */
+            stereo_angle_deg: [
+                number,
+                number
+            ];
+        };
+        CaptureTrigger: {
+            /** @enum {string} */
+            kind: "distance";
+            /** Format: double */
+            m: number;
+        } | {
+            /** @enum {string} */
+            kind: "time";
+            /** Format: double */
+            s: number;
         };
         /** @description One channel of the sortie, thinned to at most `max_points` samples. */
         ChannelAnswer: {
@@ -2815,6 +2952,16 @@ export interface components {
             photos: boolean;
             video: boolean;
         };
+        /** @description The exposure the camera is told to keep, recorded for Studio. */
+        ExposureHint: {
+            /** Format: int32 */
+            iso_max: number;
+            /**
+             * Format: double
+             * @description The longest shutter, seconds.
+             */
+            shutter_max_s: number;
+        };
         FeatureList: {
             features: components["schemas"]["FeatureView"][];
             /** Format: int32 */
@@ -3235,6 +3382,19 @@ export interface components {
             /** @enum {string} */
             state: "unavailable";
         };
+        FollowConfig: {
+            /**
+             * Format: double
+             * @description The share of the requested height above the ground a stretch may lose over the highest
+             *     ground under it.
+             */
+            clearance_ratio: number;
+            /**
+             * Format: double
+             * @description The longest gap between two path samples.
+             */
+            max_spacing_m: number;
+        };
         FollowPreview: {
             home: components["schemas"]["AssumedHome"];
             items: components["schemas"]["PreviewItem"][];
@@ -3347,6 +3507,13 @@ export interface components {
             south: number;
             /** Format: double */
             west: number;
+        };
+        GridSpec: {
+            /**
+             * Format: double
+             * @description Line heading, degrees clockwise from true north.
+             */
+            angle_deg: number;
         };
         /** @description Where a ground height came from. */
         GroundSource: {
@@ -3895,6 +4062,9 @@ export interface components {
         }) | (components["schemas"]["CorridorIntent"] & {
             /** @enum {string} */
             kind: "corridor";
+        }) | (components["schemas"]["WorldCaptureStep"] & {
+            /** @enum {string} */
+            kind: "world_capture";
         });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
@@ -4049,6 +4219,11 @@ export interface components {
             airspace: Record<string, unknown>;
             /** @description The altitude limit judgement as the audit keeps it. */
             altitude: Record<string, unknown>;
+            /**
+             * @description One capture manifest per world capture the lane flies, in flight order (MIS-34). The
+             *     sortie archive carries them to Studio.
+             */
+            capture: components["schemas"]["CaptureManifest"][];
             /**
              * Format: int64
              * @description Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the
@@ -4509,6 +4684,15 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        PassView: {
+            /** @enum {string} */
+            kind: "nadir";
+        } | {
+            /** Format: double */
+            heading_deg: number;
+            /** @enum {string} */
+            kind: "oblique";
+        };
         /** @description The stretch between two path points. */
         PathLeg: {
             /**
@@ -4562,6 +4746,11 @@ export interface components {
             kind: "distance";
             /** Format: double */
             m: number;
+        } | {
+            /** @enum {string} */
+            kind: "time";
+            /** Format: double */
+            s: number;
         };
         /** @description An altitude and what it is measured from. Every altitude names its frame. */
         PlanAltitude: {
@@ -4591,7 +4780,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit";
         /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
         PlanItem: {
             /** Format: int32 */
@@ -4700,6 +4889,16 @@ export interface components {
             /** @description Ready to put in a plan as `MissionIntent::Survey`. */
             intent: components["schemas"]["SurveyIntent"];
             lines: components["schemas"]["SurveyLines"];
+        };
+        PlannedWorldCapture: {
+            home?: components["schemas"]["PlanPoint"] | null;
+            /** @description Where each photo is taken, every pass in flight order. */
+            photos: components["schemas"]["PlanPoint"][];
+            /**
+             * @description Ready to put in a plan as `MissionIntent::WorldCapture`. Its manifest carries the quality
+             *     report.
+             */
+            step: components["schemas"]["WorldCaptureStep"];
         };
         PlannedWrite: {
             current: components["schemas"]["ExactValue"];
@@ -5706,6 +5905,35 @@ export interface components {
             /** @enum {string} */
             state: "too_large";
         };
+        /** @enum {string} */
+        SurfaceKind: "ground" | "roof" | "facade";
+        SurfaceStat: {
+            /**
+             * Format: double
+             * @description The lowest of the passes' front overlaps.
+             */
+            front_overlap: number;
+            /**
+             * @description The finest GSD at each sample seen at all: minimum, median and maximum. `null` when no
+             *     sample is seen.
+             */
+            gsd_m_per_px?: [
+                number,
+                number,
+                number
+            ] | null;
+            kind: components["schemas"]["SurfaceKind"];
+            /**
+             * Format: int32
+             * @description The fewest photos that see one sample.
+             */
+            min_views: number;
+            /**
+             * Format: double
+             * @description The lowest of the passes' side overlaps.
+             */
+            side_overlap: number;
+        };
         SurveyBasis: {
             camera?: components["schemas"]["SurveyCamera"] | null;
             /** Format: double */
@@ -6451,6 +6679,41 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
+        /** @description What the operator asks of one site. */
+        WorldCaptureIntent: {
+            altitude: components["schemas"]["AltitudeMode"];
+            camera: components["schemas"]["SurveyCamera"];
+            exposure: components["schemas"]["ExposureHint"];
+            /**
+             * @description Ground check points marked on the site, recorded with the sortie for Studio's accuracy
+             *     report.
+             */
+            ground_checks: components["schemas"]["PlanPoint"][];
+            /** @description Exactly one in this build. Combinations come with G4-33. */
+            profiles: components["schemas"]["CaptureProfile"][];
+            /** @description The site's polygon ring as drawn, not closed. */
+            site: components["schemas"]["PlanPoint"][];
+            targets: components["schemas"]["CaptureTargets"];
+            trigger: components["schemas"]["CaptureTrigger"];
+        };
+        /** @description `POST /missions/world-capture`. */
+        WorldCaptureRequest: {
+            home?: components["schemas"]["PlanPoint"] | null;
+            intent: components["schemas"]["WorldCaptureIntent"];
+        };
+        WorldCaptureResult: (components["schemas"]["PlannedWorldCapture"] & {
+            /** @enum {string} */
+            outcome: "planned";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
+        /** @description A world capture step of a plan: the intent, and the passes planned for it. */
+        WorldCaptureStep: {
+            intent: components["schemas"]["WorldCaptureIntent"];
+            path?: components["schemas"]["CapturePath"] | null;
+        };
         WorldPackageList: {
             /** @description Newest first, the order terrain reads them in. */
             packages: components["schemas"]["WorldPackageView"][];
@@ -8240,6 +8503,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanValidation"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    world_capture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorldCaptureRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldCaptureResult"];
                 };
             };
             /** @description ErrorEnvelope */

@@ -12,6 +12,7 @@ use crate::plan::{
     AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanPoint,
     PlanStep, SpeedType, StepRef, SurveyBasis, YawDirection,
 };
+use crate::survey::world_capture::CapturePass;
 use crate::validate::{self, Checks, PlanIssue};
 
 /// The radius sent with loiters whose radius the plan does not set. Multicopters ignore it.
@@ -283,61 +284,145 @@ fn step_items(
             MavCmd::MAV_CMD_DO_JUMP,
             [0.0, *repeat as f32, 0.0, 0.0],
         )],
-        MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![WireItem {
-            z: MOUNT_MODE_TARGETING,
-            ..command(
-                MavCmd::MAV_CMD_DO_MOUNT_CONTROL,
-                [*pitch_deg as f32, 0.0, *yaw_deg as f32, 0.0],
-            )
-        }],
+        MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![mount_control(*pitch_deg, *yaw_deg)],
         MissionItem::Intent { intent } => survey_items(intent, &mut nav),
     }
 }
 
 /// A survey's or corridor's waypoints, with capture switched on after the first and off after
-/// the last (PX4 SITL: a trigger before the first waypoint fires on the way there).
+/// the last (PX4 SITL: a trigger before the first waypoint fires on the way there). A world
+/// capture flies its passes this way, each with its own gimbal and trigger.
 fn survey_items(
     intent: &MissionIntent,
     nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
 ) -> Vec<WireItem> {
-    let alt = intent.alt();
-    let capture = intent.capture();
-    let waypoints: Vec<WireItem> = intent
-        .current_path()
-        .unwrap_or_default()
-        .iter()
-        .map(|point| {
-            nav(
-                MavCmd::MAV_CMD_NAV_WAYPOINT,
-                Some(*point),
-                alt,
-                [0.0, 0.0, 0.0, f32::NAN],
-            )
-        })
-        .collect();
-    let photo = match capture.photo {
-        PhotoTrigger::Off => None,
-        PhotoTrigger::Distance { m } => Some(m as f32),
+    let (path, alt, capture) = match intent {
+        MissionIntent::Survey(survey) => (
+            survey.current_path().unwrap_or_default(),
+            survey.geometry.alt,
+            survey.capture,
+        ),
+        MissionIntent::Corridor(corridor) => (
+            corridor.current_path().unwrap_or_default(),
+            corridor.geometry.alt,
+            corridor.capture,
+        ),
+        MissionIntent::WorldCapture(capture) => {
+            return capture
+                .current_passes()
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|pass| pass_items(pass, nav))
+                .collect();
+        }
     };
-    let video = capture.video;
+    let waypoints: Vec<WireItem> = path
+        .iter()
+        .map(|point| follow_path(nav, *point, alt))
+        .collect();
     let Some((first, rest)) = waypoints.split_first() else {
         return waypoints;
     };
-    if photo.is_none() && !video {
+    let photo = trigger_on(capture.photo);
+    if photo.is_none() && !capture.video {
         return waypoints;
     }
-    let trigger = |m: f32| command(MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST, [m, 0.0, 0.0, 0.0]);
     let mut items = vec![*first];
-    items.extend(photo.map(trigger));
-    if video {
+    items.extend(photo);
+    if capture.video {
         items.push(command(MavCmd::MAV_CMD_VIDEO_START_CAPTURE, [0.0; 4]));
     }
     items.extend_from_slice(rest);
-    items.extend(photo.map(|_| trigger(0.0)));
-    if video {
+    items.extend(trigger_off(capture.photo));
+    if capture.video {
         items.push(command(MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE, [0.0; 4]));
     }
     items
+}
+
+/// One world capture pass: its speed for a time trigger, the gimbal, then each line. Photos start
+/// at the first line's start and stop at the last line's end. The gimbal turns at the start of a
+/// line whose camera faces another way from the nose than the line before.
+fn pass_items(
+    pass: &CapturePass,
+    nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
+) -> Vec<WireItem> {
+    let mut items = Vec::new();
+    items.extend(pass.speed_mps.map(|speed| {
+        command(
+            MavCmd::MAV_CMD_DO_CHANGE_SPEED,
+            [1.0, speed as f32, -1.0, 0.0],
+        )
+    }));
+    let mut yaw = None;
+    for (n, line) in pass.lines.iter().enumerate() {
+        let gimbal = (yaw != Some(line.gimbal_yaw_deg))
+            .then(|| mount_control(pass.gimbal_pitch_deg, line.gimbal_yaw_deg));
+        yaw = Some(line.gimbal_yaw_deg);
+        if n == 0 {
+            items.extend(gimbal);
+            items.push(follow_path(nav, line.from, pass.alt));
+            items.extend(trigger_on(pass.photo));
+        } else {
+            items.push(follow_path(nav, line.from, pass.alt));
+            items.extend(gimbal);
+        }
+        items.push(follow_path(nav, line.to, pass.alt));
+    }
+    if !pass.lines.is_empty() {
+        items.extend(trigger_off(pass.photo));
+    }
+    items
+}
+
+/// A waypoint the vehicle flies through with its nose along the path.
+fn follow_path(
+    nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
+    at: PlanPoint,
+    alt: PlanAltitude,
+) -> WireItem {
+    nav(
+        MavCmd::MAV_CMD_NAV_WAYPOINT,
+        Some(at),
+        alt,
+        [0.0, 0.0, 0.0, f32::NAN],
+    )
+}
+
+fn trigger_on(photo: PhotoTrigger) -> Option<WireItem> {
+    match photo {
+        PhotoTrigger::Off => None,
+        PhotoTrigger::Distance { m } => Some(command(
+            MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST,
+            [m as f32, 0.0, 0.0, 0.0],
+        )),
+        // Every camera, every `s` seconds, until stopped.
+        PhotoTrigger::Time { s } => Some(command(
+            MavCmd::MAV_CMD_IMAGE_START_CAPTURE,
+            [0.0, s as f32, 0.0, 0.0],
+        )),
+    }
+}
+
+fn trigger_off(photo: PhotoTrigger) -> Option<WireItem> {
+    match photo {
+        PhotoTrigger::Off => None,
+        PhotoTrigger::Distance { .. } => {
+            Some(command(MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST, [0.0; 4]))
+        }
+        PhotoTrigger::Time { .. } => Some(command(MavCmd::MAV_CMD_IMAGE_STOP_CAPTURE, [0.0; 4])),
+    }
+}
+
+#[expect(deprecated, reason = "DO_MOUNT_CONTROL is what PX4 SITL verified")]
+fn mount_control(pitch_deg: f64, yaw_deg: f64) -> WireItem {
+    WireItem {
+        z: MOUNT_MODE_TARGETING,
+        ..command(
+            MavCmd::MAV_CMD_DO_MOUNT_CONTROL,
+            [pitch_deg as f32, 0.0, yaw_deg as f32, 0.0],
+        )
+    }
 }
 
 /// The survey basis travels with the mission only when the lane flies exactly one survey, area or
@@ -356,8 +441,8 @@ fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
         return None;
     }
     let basis = survey.basis()?;
-    survey.current_path()?;
-    let PhotoTrigger::Distance { m } = survey.capture().photo else {
+    survey.flown_points()?;
+    let PhotoTrigger::Distance { m } = survey.capture()?.photo else {
         return None;
     };
     if (m - basis.trigger_distance_m).abs() > TRIGGER_TOLERANCE_M {
