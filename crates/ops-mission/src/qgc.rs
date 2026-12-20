@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use simi_mavlink::WireItem;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
+use simi_mavlink::{Firmware, WireItem};
 use utoipa::ToSchema;
 
 use crate::expand::expand_order;
@@ -208,7 +208,7 @@ fn fence_polygon(fence: &PlanFence) -> QgcFencePolygon {
 }
 
 fn qgc_items(order: &[(StepRef, &PlanStep)], home: Option<PlanPoint>) -> Vec<QgcItem> {
-    expand_order(order, home)
+    expand_order(order, home, Some(Firmware::ArduPilot))
         .iter()
         .enumerate()
         .map(|(index, expanded)| qgc_item(&expanded.item, index))

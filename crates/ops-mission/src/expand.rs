@@ -8,15 +8,16 @@
 use simi_mavlink::mavlink::dialects::ardupilotmega::{MavCmd, MavFrame};
 use simi_mavlink::{Firmware, WireItem};
 
+use crate::patrol::{Form, PatrolIntent, PatrolTag};
 use crate::plan::{
     AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanPoint,
     PlanStep, SpeedType, StepRef, SurveyBasis, YawDirection,
 };
 use crate::survey::world_capture::CapturePass;
-use crate::validate::{self, Checks, PlanIssue};
+use crate::validate::{self, Checks, MAX_MISSION_ITEMS, PlanIssue};
 
 /// The radius sent with loiters whose radius the plan does not set. Multicopters ignore it.
-const LOITER_RADIUS_M: f32 = 50.0;
+pub(crate) const LOITER_RADIUS_M: f32 = 50.0;
 /// NAV_TAKEOFF pitch. Multicopters ignore it; PX4 stores 0.
 const TAKEOFF_PITCH_DEG: f32 = 15.0;
 /// DO_MOUNT_CONTROL param7: MAV_MOUNT_MODE_MAVLINK_TARGETING. 0 is RETRACT, and a retracted gimbal
@@ -40,11 +41,12 @@ pub struct OrderedMission {
     pub survey: Option<SurveyBasis>,
 }
 
-/// One logical item and the step it came from.
+/// One logical item, the step it came from, and for a patrol its point and lap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expanded {
     pub item: WireItem,
     pub from: StepRef,
+    pub patrol: Option<PatrolTag>,
 }
 
 impl OrderedMission {
@@ -75,24 +77,76 @@ pub fn expand(
     Ok(OrderedMission {
         firmware,
         lane: lane.map(|lane| lane.id.clone()),
-        items: expand_order(&order, Some(launch)),
+        items: expand_order(&order, Some(launch), Some(firmware)),
         survey: survey_basis(&order),
     })
 }
 
-/// The items a flight order becomes. Never fails: a step the check refuses (no position, a jump
-/// to nowhere) still yields its items with zeros, so the check can count and judge them.
+/// The items a flight order becomes for `firmware` (`None` when the check has none). Never fails:
+/// a step the check refuses (no position, a jump to nowhere) still yields its items with zeros, so
+/// the check can count and judge them.
 pub(crate) fn expand_order(
     order: &[(StepRef, &PlanStep)],
     launch: Option<PlanPoint>,
+    firmware: Option<Firmware>,
 ) -> Vec<Expanded> {
-    let groups: Vec<Vec<WireItem>> = {
+    expansion(order, launch, firmware).items
+}
+
+/// A flight order's items and how many the vehicle would be sent.
+pub(crate) struct Expansion {
+    pub items: Vec<Expanded>,
+    /// Equals `items.len()` unless the lane passes [`MAX_MISSION_ITEMS`]: then a patrol written
+    /// out lap by lap has one lap in `items`, so a huge lap count never builds its items. The
+    /// check refuses the lane, and one lap carries every command the others would send.
+    pub needed: usize,
+}
+
+pub(crate) fn expansion(
+    order: &[(StepRef, &PlanStep)],
+    launch: Option<PlanPoint>,
+    firmware: Option<Firmware>,
+) -> Expansion {
+    let mut groups: Vec<Vec<(WireItem, Option<PatrolTag>)>> = {
         let mut last: Option<(PlanPoint, PlanAltitude)> = None;
         order
             .iter()
-            .map(|(_, step)| step_items(&step.item, launch, &mut last))
+            .map(|(_, step)| {
+                step_items(&step.item, launch, &mut last)
+                    .into_iter()
+                    .map(|item| (item, None))
+                    .collect()
+            })
             .collect()
     };
+    let patrols: Vec<(usize, &PatrolIntent)> = order
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (_, step))| step.item.patrol().map(|patrol| (at, patrol)))
+        .collect();
+    let others: usize = groups
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !patrols.iter().any(|(patrol_at, _)| patrol_at == at))
+        .map(|(_, group)| group.len())
+        .sum();
+    let needed_with = |over_cap: bool| {
+        patrols.iter().fold(others, |sum, (_, patrol)| {
+            sum.saturating_add(patrol.len(patrol.form(firmware, over_cap)))
+        })
+    };
+    let over_cap = needed_with(false) > MAX_MISSION_ITEMS;
+    let needed = needed_with(over_cap);
+    for (at, patrol) in &patrols {
+        let form = match patrol.form(firmware, over_cap) {
+            Form::Unrolled { laps } if needed > MAX_MISSION_ITEMS => {
+                Form::Unrolled { laps: laps.min(1) }
+            }
+            form => form,
+        };
+        groups[*at] = patrol.items(form);
+    }
+
     let first_item: Vec<usize> = groups
         .iter()
         .scan(0, |next, group| {
@@ -102,22 +156,25 @@ pub(crate) fn expand_order(
         })
         .collect();
     let mut items = Vec::new();
-    for ((from, step), group) in order.iter().zip(groups) {
-        for mut item in group {
+    for (at, ((from, step), group)) in order.iter().zip(groups).enumerate() {
+        for (mut item, patrol) in group {
             if let MissionItem::Jump { target, .. } = &step.item {
                 let target = order
                     .iter()
                     .position(|(_, candidate)| &candidate.id == target)
-                    .map_or(0, |at| first_item[at]);
+                    .map_or(0, |to| first_item[to]);
                 item.params[0] = target as f32;
+            } else if step.item.patrol().is_some() && item.command == MavCmd::MAV_CMD_DO_JUMP {
+                item.params[0] += first_item[at] as f32;
             }
             items.push(Expanded {
                 item,
                 from: from.clone(),
+                patrol,
             });
         }
     }
-    items
+    Expansion { items, needed }
 }
 
 /// Where each `Land` of `items` lands, by index: the point and altitude of the positioned item
@@ -285,6 +342,20 @@ fn step_items(
             [0.0, *repeat as f32, 0.0, 0.0],
         )],
         MissionItem::Gimbal { pitch_deg, yaw_deg } => vec![mount_control(*pitch_deg, *yaw_deg)],
+        // One lap: where it leaves the vehicle is the same in every form, and [`expansion`] writes
+        // the form the firmware takes.
+        MissionItem::Intent {
+            intent: MissionIntent::Patrol(patrol),
+        } => {
+            if let Some(end) = patrol.last_point() {
+                *last = Some(end);
+            }
+            patrol
+                .items(Form::Unrolled { laps: 1 })
+                .into_iter()
+                .map(|(item, _)| item)
+                .collect()
+        }
         MissionItem::Intent { intent } => survey_items(intent, &mut nav),
     }
 }
@@ -315,6 +386,7 @@ fn survey_items(
                 .flat_map(|pass| pass_items(pass, nav))
                 .collect();
         }
+        MissionIntent::Patrol(_) => return Vec::new(),
     };
     let waypoints: Vec<WireItem> = path
         .iter()
@@ -415,7 +487,7 @@ fn trigger_off(photo: PhotoTrigger) -> Option<WireItem> {
 }
 
 #[expect(deprecated, reason = "DO_MOUNT_CONTROL is what PX4 SITL verified")]
-fn mount_control(pitch_deg: f64, yaw_deg: f64) -> WireItem {
+pub(crate) fn mount_control(pitch_deg: f64, yaw_deg: f64) -> WireItem {
     WireItem {
         z: MOUNT_MODE_TARGETING,
         ..command(
@@ -433,6 +505,9 @@ fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
         .iter()
         .enumerate()
         .filter_map(|(at, (_, step))| match &step.item {
+            MissionItem::Intent {
+                intent: MissionIntent::Patrol(_),
+            } => None,
             MissionItem::Intent { intent } => Some((at, intent)),
             _ => None,
         });
@@ -465,7 +540,12 @@ fn survey_basis(order: &[(StepRef, &PlanStep)]) -> Option<SurveyBasis> {
     (matches(at_start.1) && later_match).then(|| basis.clone())
 }
 
-fn positioned(command: MavCmd, at: PlanPoint, alt: PlanAltitude, params: [f32; 4]) -> WireItem {
+pub(crate) fn positioned(
+    command: MavCmd,
+    at: PlanPoint,
+    alt: PlanAltitude,
+    params: [f32; 4],
+) -> WireItem {
     WireItem {
         frame: frame_of(alt.frame),
         command,
@@ -478,7 +558,7 @@ fn positioned(command: MavCmd, at: PlanPoint, alt: PlanAltitude, params: [f32; 4
     }
 }
 
-fn command(command: MavCmd, params: [f32; 4]) -> WireItem {
+pub(crate) fn command(command: MavCmd, params: [f32; 4]) -> WireItem {
     WireItem {
         frame: MavFrame::MAV_FRAME_MISSION,
         command,
