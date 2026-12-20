@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use simi_geo::polygon::TOUCH_M;
 use simi_geo::{LonLat, Utmk, ValidPolygon, in_area, to_utmk};
 use simi_mavlink::Firmware;
+use simi_mavlink::mavlink::dialects::ardupilotmega::MavCmd;
 use utoipa::ToSchema;
 
 use crate::expand::expand_order;
@@ -83,7 +84,8 @@ pub enum PlanIssueCode {
     /// `params.tolerance_m` from the home the terrain gives (`params.home_amsl_m`). Only the
     /// terrain's is used.
     HomeAmslDisagrees,
-    /// `params.firmware` does not accept MAV_CMD `params.command`.
+    /// `params.firmware` does not accept MAV_CMD `params.command`, or with `params.param`
+    /// `yaw`, does not fly a waypoint's heading.
     FirmwareUnsupported,
     /// The plan names a fence that is not registered. `params.fence`.
     FenceUnknown,
@@ -122,6 +124,14 @@ pub enum PlanIssueCode {
     /// The pass `params.pass` needs a photo every `params.photo_distance_m`, closer than the
     /// camera's `params.min_distance_m`.
     CaptureTriggerTooFast,
+    /// A building ring, facade pass or transit of the building profile `params.capture` comes
+    /// too close (MIS-39). `params.reason`: `target` (`params.target`) or `neighbour`
+    /// (`params.neighbour`, its source) inside `params.standoff_m` of the outline below its roof
+    /// plus 10 m at `params.point`; `neighbour_height_unknown`, the same for a building the data
+    /// gives no height; `terrain`, `params.clearance_m` over the terrain ceiling at
+    /// `params.point`, under `params.min_m`; or `buildings_unknown`, the building data cannot
+    /// name every building around the capture (`params.source`).
+    StructureClearanceViolation,
     /// `params.count` vehicles cannot form a grid with at least two rows and two columns.
     ShareGridInvalid,
     /// A split piece is `params.width_m` wide, under the minimum.
@@ -744,6 +754,19 @@ fn lane_issues(
                     PlanIssueCode::FirmwareUnsupported,
                     &expanded.from,
                     json!({ "firmware": firmware_name(firmware), "command": expanded.item.command as u32 }),
+                );
+            } else if expanded.item.command == MavCmd::MAV_CMD_NAV_WAYPOINT
+                && expanded.item.params[3].is_finite()
+                && !support::flies_waypoint_yaw(firmware)
+            {
+                issues.at(
+                    PlanIssueCode::FirmwareUnsupported,
+                    &expanded.from,
+                    json!({
+                        "firmware": firmware_name(firmware),
+                        "command": expanded.item.command as u32,
+                        "param": "yaw",
+                    }),
                 );
             }
         }

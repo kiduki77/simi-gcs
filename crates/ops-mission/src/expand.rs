@@ -342,7 +342,9 @@ fn survey_items(
 
 /// One world capture pass: its speed for a time trigger, the gimbal, then each line. Photos start
 /// at the first line's start and stop at the last line's end. The gimbal turns at the start of a
-/// line whose camera faces another way from the nose than the line before.
+/// line whose camera faces another way from the nose than the line before. A line that starts
+/// where the one before ended, as a ring's do, adds no waypoint there; a line's end takes its
+/// nose heading, and so does its start when it adds one.
 fn pass_items(
     pass: &CapturePass,
     nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
@@ -355,19 +357,25 @@ fn pass_items(
         )
     }));
     let mut yaw = None;
+    let mut at = None;
     for (n, line) in pass.lines.iter().enumerate() {
         let gimbal = (yaw != Some(line.gimbal_yaw_deg))
             .then(|| mount_control(pass.gimbal_pitch_deg, line.gimbal_yaw_deg));
         yaw = Some(line.gimbal_yaw_deg);
+        let start =
+            (at != Some(line.from)).then(|| heading_to(nav, line.from, pass.alt, line.nose_deg));
         if n == 0 {
             items.extend(gimbal);
-            items.push(follow_path(nav, line.from, pass.alt));
+            items.extend(start);
             items.extend(trigger_on(pass.photo));
         } else {
-            items.push(follow_path(nav, line.from, pass.alt));
+            items.extend(start);
             items.extend(gimbal);
         }
-        items.push(follow_path(nav, line.to, pass.alt));
+        if line.to != line.from {
+            items.push(heading_to(nav, line.to, pass.alt, line.nose_deg));
+        }
+        at = Some(line.to);
     }
     if !pass.lines.is_empty() {
         items.extend(trigger_off(pass.photo));
@@ -381,11 +389,22 @@ fn follow_path(
     at: PlanPoint,
     alt: PlanAltitude,
 ) -> WireItem {
+    heading_to(nav, at, alt, None)
+}
+
+/// A waypoint the vehicle flies to with its nose at `nose_deg`, or along the path for `None`.
+fn heading_to(
+    nav: &mut impl FnMut(MavCmd, Option<PlanPoint>, PlanAltitude, [f32; 4]) -> WireItem,
+    at: PlanPoint,
+    alt: PlanAltitude,
+    nose_deg: Option<f64>,
+) -> WireItem {
+    let yaw = nose_deg.map_or(f32::NAN, |deg| deg as f32);
     nav(
         MavCmd::MAV_CMD_NAV_WAYPOINT,
         Some(at),
         alt,
-        [0.0, 0.0, 0.0, f32::NAN],
+        [0.0, 0.0, 0.0, yaw],
     )
 }
 
