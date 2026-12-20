@@ -530,7 +530,9 @@ async fn software_refusals_fail() {
         );
         let events = sw.world.events(&job.id).await;
         assert!(
-            !events.iter().any(|(_, to)| to == "queued"),
+            !events
+                .iter()
+                .any(|(from, to)| from.is_some() && to == "queued"),
             "{answer:?}: never requeued: {events:?}"
         );
     }
