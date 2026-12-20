@@ -31,12 +31,15 @@
 //!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
 //!   `/api/ops/v1/spatial`.
+//! - [`buildings`]: building outlines and heights from world packages and V-World layers, for
+//!   world capture rings, under `/api/ops/v1/missions/world-capture/buildings`.
 //! - [`world_import`] and [`world_import_http`]: imported world packages, under
 //!   `/api/ops/v1/world-packages`. Terrain reads their layers first.
 
 pub mod airspace;
 pub mod altitude;
 pub mod basemap;
+pub mod buildings;
 pub mod expand;
 pub mod file;
 mod flight;
