@@ -439,7 +439,8 @@ fn envelope(body: &[u8]) -> Option<(String, String)> {
     Some((code, text))
 }
 
-/// What an agent job state means for the GCS job. Only `committed` succeeds (I5).
+/// What an agent job state means for the GCS job. Only `committed` succeeds (I5). A job holds
+/// its slot until it ends, so the next vehicle of a wave waits for it (DEP-22, O25).
 fn progress(word: &str, reason: Option<String>, detail: &str) -> Progress {
     let done = |finish, reason| Progress::Done {
         finish,
@@ -453,7 +454,7 @@ fn progress(word: &str, reason: Option<String>, detail: &str) -> Progress {
         "canceled" => done(Finish::Canceled, reason),
         _ => Progress::Working {
             word: word.to_owned(),
-            holds_slot: word == "downloading",
+            holds_slot: true,
         },
     }
 }
