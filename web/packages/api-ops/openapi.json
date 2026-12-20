@@ -4226,6 +4226,23 @@
         ],
         "type": "string"
       },
+      "FileTicket": {
+        "description": "A URL that opens one file without a session, until `expires_at_ms`.",
+        "properties": {
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at_ms"
+        ],
+        "type": "object"
+      },
       "FillState": {
         "description": "Where the filler is, for `GET /archive/cache` and the stream.",
         "enum": [
@@ -17819,6 +17836,77 @@
         "summary": "Creates or replaces a fence. A polygon outside the UTM-K area around Korea, one that crosses\nitself or has holes, one under 1 m2 or 1 m in clearance, over 100 km across, a sliver, or a\nline as drawn on the map is refused as `invalid_fence`. Nothing is stored then."
       }
     },
+    "/api/ops/v1/files/{ticket}": {
+      "get": {
+        "operationId": "serve_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The archived bytes as an attachment, never spliced.",
+            "in": "query",
+            "name": "download",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "The file"
+          },
+          "206": {
+            "description": "One range of the file"
+          },
+          "400": {
+            "description": "bad_request: download is not true or false"
+          },
+          "404": {
+            "description": "unknown_file_ticket"
+          },
+          "409": {
+            "description": "sortie_file_damaged with path and problem"
+          },
+          "416": {
+            "description": "The range is past the end"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "The ticket's file, with byte ranges. Play splices a segment index into a fragmented MP4;\n`download=true` is the archived file as an attachment."
+      }
+    },
     "/api/ops/v1/internal/media-auth": {
       "post": {
         "operationId": "media_auth",
@@ -20760,6 +20848,83 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/files/{name}/ticket": {
+      "post": {
+        "operationId": "issue_ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileTicket"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held, or sortie_file_not_held with path"
+          },
+          "409": {
+            "description": "sortie_file_damaged with path and problem"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "A read ticket for one file the held sortie indexes. `name` is the indexed path as one segment."
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/flown-plan": {

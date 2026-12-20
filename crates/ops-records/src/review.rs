@@ -57,7 +57,7 @@ pub(crate) struct Review {
     pub(crate) terrain: Arc<dyn SortieTerrain>,
 }
 
-fn key_of(device_id: &str, sortie_id: &str) -> Result<SortieKey, RecordsError> {
+pub(crate) fn key_of(device_id: &str, sortie_id: &str) -> Result<SortieKey, RecordsError> {
     DeviceId::parse(device_id)
         .zip(SortieId::parse(sortie_id))
         .map(|(device, sortie)| SortieKey { device, sortie })
