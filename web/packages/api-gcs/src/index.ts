@@ -50,6 +50,8 @@ export interface components {
             by: string;
         };
         /** @enum {string} */
+        AirspaceCoverage: "verified" | "unverified";
+        /** @enum {string} */
         AlertKindName: "identity_conflict" | "link_loss" | "low_battery" | "gps_loss" | "source_fallback" | "device_identity" | "signing";
         /** @description One standing alert. It stays listed until its condition clears, acknowledged or not. */
         AlertView: {
@@ -302,6 +304,8 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /** @enum {string} */
+        FailReason: "incomplete" | "fence_breach" | "airspace_hit" | "terrain_clearance" | "structure_clearance";
         /**
          * @description The vehicle is outside a keep-in fence or inside a keep-out fence. Raised at the boundary,
          *     cleared 3 m back inside the legal side (spec A-6).
@@ -631,6 +635,13 @@ export interface components {
             data: components["schemas"]["PlatformMessage"];
             /** @enum {string} */
             type: "platform";
+        };
+        /** @description WGS84 degrees. */
+        GeoPoint: {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
         };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
@@ -1128,6 +1139,11 @@ export interface components {
             data: components["schemas"]["CalibrationView"];
             /** @enum {string} */
             type: "calibration";
+        } | {
+            /** @description One rehearsal, after it moved. */
+            data: components["schemas"]["RehearsalView"];
+            /** @enum {string} */
+            type: "rehearsal";
         };
         /** @description `unknown` is never a pass. */
         OutcomeView: {
@@ -1341,6 +1357,113 @@ export interface components {
             /** @enum {string} */
             type: "cache_fill";
         };
+        RehearsalFenceBreach: {
+            at: components["schemas"]["GeoPoint"];
+            /** @description A [`RehearsalFence::name`] the request carried. */
+            fence: string;
+        };
+        /**
+         * @description 32 lowercase hex digits, 128 random bits. Studio's idempotency key: a `start` sent again with
+         *     the same id answers the rehearsal it began.
+         */
+        RehearsalId: string;
+        RehearsalOutcome: {
+            /** @enum {string} */
+            kind: "completed";
+        } | {
+            event: components["schemas"]["SimEvent"];
+            /** @enum {string} */
+            kind: "failed";
+        };
+        RehearsalResult: {
+            airspace_hits: components["schemas"]["RehearsalZoneHit"][];
+            /** Format: double */
+            duration_s: number;
+            fence_breaches: components["schemas"]["RehearsalFenceBreach"][];
+            /**
+             * Format: double
+             * @description 0 to 100. `null` when the vehicle did not land.
+             */
+            landing_battery_pct?: number | null;
+            /**
+             * Format: double
+             * @description `null` when the world has no structures.
+             */
+            min_structure_clearance_m?: number | null;
+            /** Format: double */
+            min_terrain_clearance_m: number;
+            outcome: components["schemas"]["RehearsalOutcome"];
+            run_id: string;
+        };
+        RehearsalStatus: {
+            /** Format: double */
+            elapsed_s?: number | null;
+            phase: components["schemas"]["RunningPhase"];
+            /** @enum {string} */
+            state: "running";
+        } | {
+            result: components["schemas"]["RehearsalResult"];
+            /** @enum {string} */
+            state: "passed";
+        } | {
+            reasons: components["schemas"]["FailReason"][];
+            result: components["schemas"]["RehearsalResult"];
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            code: string;
+            detail?: string | null;
+            /** @enum {string} */
+            state: "error";
+            /**
+             * Format: int32
+             * @description `studio_refused`: Studio's HTTP status.
+             */
+            status?: number | null;
+            /** @description `studio_refused`: Studio's own code. */
+            studio_code?: string | null;
+        } | {
+            /** @enum {string} */
+            state: "interrupted";
+        };
+        /**
+         * @description One rehearsal as `GET /missions/{key}/rehearsals` lists it, `POST` answers it, and the stream
+         *     sends it as `ops` `rehearsal`.
+         */
+        RehearsalView: {
+            /**
+             * @description `unverified`: Studio got no zone the GCS could not check, so a pass says nothing about the
+             *     airspace.
+             */
+            airspace_coverage: components["schemas"]["AirspaceCoverage"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds. `null` while `running` or `interrupted`.
+             */
+            finished_at_ms?: number | null;
+            id: components["schemas"]["RehearsalId"];
+            lane_id?: string | null;
+            library_key: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            requested_at_ms: number;
+            /** @description The user name of who asked. */
+            requested_by: string;
+            /** Format: int32 */
+            revision: number;
+            status: components["schemas"]["RehearsalStatus"];
+            /** @description The paired Studio's name. */
+            studio: string;
+            /** Format: int32 */
+            sysid: number;
+        };
+        RehearsalZoneHit: {
+            at: components["schemas"]["GeoPoint"];
+            /** @description A [`RehearsalZone::id`] the request carried. */
+            zone: string;
+        };
         /** @description A retrieval job as the routes and the stream show it. */
         RetrievalJob: {
             /** Format: int64 */
@@ -1448,6 +1571,8 @@ export interface components {
             updated_at: number;
         };
         /** @enum {string} */
+        RunningPhase: "sending" | "queued" | "flying";
+        /** @enum {string} */
         ServerProblem: "starting" | "executable_missing" | "executable_mismatch" | "start_failed" | "exited" | "api_unreachable";
         /** @enum {string} */
         ServerState: "off" | "unreachable" | "ready";
@@ -1458,6 +1583,10 @@ export interface components {
          * @enum {string}
          */
         SigningAction: "stage" | "enforce" | "relax" | "rotate" | "rotate_compromised";
+        SimEvent: {
+            code: string;
+            message: string;
+        };
         /** @description A random UUID, so an id is never reused after a delete. */
         SiteProfileId: string;
         /** @description A deleted sortie, as the app stream sends it. */

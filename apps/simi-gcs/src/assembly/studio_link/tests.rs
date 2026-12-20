@@ -35,10 +35,12 @@ pub(crate) struct Gcs {
     pub link: StudioLink,
     pub ctx: ApiContext,
     pub store: Store,
+    pub accounts: Accounts,
+    pub identity: Arc<GcsIdentity>,
     _dir: tempfile::TempDir,
 }
 
-async fn start() -> Gcs {
+pub(crate) async fn start() -> Gcs {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store
@@ -86,6 +88,7 @@ pub(crate) async fn serve_gcs(
         listener,
         std::future::pending(),
     ));
+    let identity = Arc::new(identity);
     let token = std::fs::read_to_string(&install_token).unwrap();
     let (status, cookie, _) = admin_call(
         &http,
@@ -104,6 +107,8 @@ pub(crate) async fn serve_gcs(
         link,
         ctx,
         store,
+        accounts,
+        identity,
         _dir: dir,
     }
 }
@@ -154,6 +159,7 @@ async fn admin_call(
 pub(crate) struct Studio {
     certificate: CertificateDer<'static>,
     seed: [u8; 32],
+    identity: GcsIdentity,
     _dir: tempfile::TempDir,
 }
 
@@ -170,11 +176,12 @@ impl Studio {
         Studio {
             certificate: identity.tls_certificate(),
             seed,
+            identity,
             _dir: dir,
         }
     }
 
-    fn fingerprint(&self) -> Fingerprint {
+    pub(crate) fn fingerprint(&self) -> Fingerprint {
         Fingerprint::of(&self.certificate)
     }
 
@@ -294,6 +301,43 @@ impl Studio {
             )
             .await;
         (status, body)
+    }
+
+    /// Pairs through the studio-link listener at `via` with a fresh code, announcing
+    /// `studio_port` as its rehearsal listener when given.
+    pub(crate) async fn pair_announcing(
+        &self,
+        gcs: &Gcs,
+        via: SocketAddr,
+        name: &str,
+        studio_port: Option<u16>,
+    ) {
+        let code = open_code(gcs).await;
+        let proof = self.proof(code["code"].as_str().unwrap(), gcs.fingerprint);
+        let mut body = json!({ "studio_name": name, "proof": proof });
+        if let Some(port) = studio_port {
+            body["studio_port"] = json!(port);
+        }
+        let (status, answer, _) = self
+            .send(
+                via,
+                "POST",
+                "/api/studio-link/v1/pair",
+                &[],
+                Some(body.to_string().into_bytes()),
+            )
+            .await;
+        assert_eq!(status, 201, "{}", String::from_utf8_lossy(&answer));
+    }
+
+    /// Serves `router` on loopback as this Studio's own listener: TLS 1.3 with its certificate,
+    /// a client certificate required, each request's peer as `ConnectInfo<StudioPeer>`.
+    pub(crate) async fn serve(&self, router: Router) -> SocketAddr {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = StudioListener::new(tcp, super::tls::server_config(&self.identity)).unwrap();
+        let addr = listener.bound_to();
+        tokio::spawn(serve(router, listener, std::future::pending()));
+        addr
     }
 
     fn proof(&self, code: &str, gcs: Fingerprint) -> String {

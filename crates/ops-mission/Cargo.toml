@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
+design-api = { path = "../design-api" }
 encoding_rs = "0.8.44"
 fs4 = { version = "1.1.1", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -24,6 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+sim-api = { path = "../sim-api" }
 simi-geo = { path = "../simi-geo" }
 simi-http = { path = "../simi-http" }
 simi-mavlink = { path = "../simi-mavlink" }
@@ -36,6 +38,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+sim-api = { path = "../sim-api", features = ["client"] }
 tempfile = "3.27.0"
 tiff = { version = "0.11.3", default-features = false }
 tokio = { version = "1.54.1", features = ["macros", "net", "rt", "rt-multi-thread", "test-util"] }

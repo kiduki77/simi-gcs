@@ -26,7 +26,7 @@ getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "native-tokio", "http1", "tls12"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
 if-addrs = "0.15.0"
@@ -43,7 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1.20"
 sha2 = "0.11"
-sim-api = { path = "../../crates/sim-api" }
+sim-api = { path = "../../crates/sim-api", features = ["client"] }
 # The terrain service takes simi-geo points and bounds; the sortie clearance adapter builds them.
 simi-geo = { path = "../../crates/simi-geo" }
 simi-http = { path = "../../crates/simi-http" }
@@ -67,7 +67,6 @@ zeroize = "1"
 [dev-dependencies]
 ed25519-dalek = "3"
 record-api = { path = "../../crates/record-api" }
-sim-api = { path = "../../crates/sim-api", features = ["client"] }
 simi-mavlink = { path = "../../crates/simi-mavlink" }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 tokio = { version = "1.54.1", features = ["test-util"] }

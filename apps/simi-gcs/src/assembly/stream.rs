@@ -46,6 +46,7 @@ use futures_util::stream::{self, BoxStream, PollNext};
 use futures_util::{Stream, StreamExt as _};
 use ops_api::{FleetSnapshot, VehicleStates};
 use ops_mission::basemap::BasemapDownload;
+use ops_mission::rehearsal::{RehearsalBook, RehearsalView};
 use ops_mission::survey::fleet_run::SurveyRun;
 use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
@@ -137,6 +138,8 @@ pub enum OpsMessage {
     ParamFetch(ParamFetchView),
     /// One vehicle's newest calibration session, after it moved, at most 4 times a second.
     Calibration(CalibrationView),
+    /// One rehearsal, after it moved.
+    Rehearsal(RehearsalView),
 }
 
 /// Every vehicle's readiness, by sysid.
@@ -225,6 +228,7 @@ struct Frames {
     deletions: watch::Receiver<DeletionBook>,
     archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     cache_fill: watch::Receiver<CacheFill>,
+    rehearsals: watch::Receiver<RehearsalBook>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -245,6 +249,7 @@ pub struct Feeds {
     pub deletions: watch::Receiver<DeletionBook>,
     pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     pub cache_fill: watch::Receiver<CacheFill>,
+    pub rehearsals: watch::Receiver<RehearsalBook>,
     /// The inbox's published notices, filtered per connection by its user's role and
     /// preferences.
     pub notices: watch::Receiver<NoticeBook>,
@@ -293,6 +298,7 @@ pub fn routes(
         deletions: feeds.deletions,
         archive_check: feeds.archive_check,
         cache_fill: feeds.cache_fill,
+        rehearsals: feeds.rehearsals,
     };
     let state = StreamState {
         frames,
@@ -534,6 +540,31 @@ fn param_fetch_messages(
             }
         }
         Some((stream::iter(batch), (fetches, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
+/// Each rehearsal that differs from the one this connection last sent for it, as `ops`
+/// `rehearsal`, and every one this process moved on connect.
+pub(crate) fn rehearsal_messages(
+    mut book: watch::Receiver<RehearsalBook>,
+) -> BoxStream<'static, Message> {
+    book.mark_changed();
+    let sent: BTreeMap<String, RehearsalView> = BTreeMap::new();
+    let batches = stream::unfold((book, sent), |(mut book, mut sent)| async move {
+        book.changed().await.ok()?;
+        let mut batch = Vec::new();
+        for view in book.borrow_and_update().views() {
+            if sent.get(view.id.as_str()) != Some(view) {
+                sent.insert(view.id.as_str().to_owned(), view.clone());
+                let text = serde_json::to_string(&GcsStreamMessage::Ops(OpsMessage::Rehearsal(
+                    view.clone(),
+                )))
+                .expect("a rehearsal serializes");
+                batch.push(Message::Text(text.into()));
+            }
+        }
+        Some((stream::iter(batch), (book, sent)))
     });
     Box::pin(batches.flatten())
 }
@@ -808,6 +839,7 @@ fn connection(
         deletions,
         archive_check,
         cache_fill,
+        rehearsals,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -883,7 +915,12 @@ fn connection(
                                                                             cache_fill,
                                                                             cache_fill_message,
                                                                         ),
-                                                                        notices,
+                                                                        stream::select(
+                                                                            rehearsal_messages(
+                                                                                rehearsals,
+                                                                            ),
+                                                                            notices,
+                                                                        ),
                                                                     ),
                                                                 ),
                                                             ),
@@ -1079,6 +1116,8 @@ pub(crate) mod tests {
         std::mem::forget(check_tx);
         let (fill_tx, cache_fill) = watch::channel(idle_fill());
         std::mem::forget(fill_tx);
+        let (rehearsals_tx, rehearsals) = watch::channel(RehearsalBook::default());
+        std::mem::forget(rehearsals_tx);
         Frames {
             snapshot,
             fences,
@@ -1097,6 +1136,7 @@ pub(crate) mod tests {
             deletions,
             archive_check,
             cache_fill,
+            rehearsals,
         }
     }
 
@@ -1983,6 +2023,7 @@ pub(crate) mod tests {
         let (identity, _) =
             simi_identity::GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))
                 .unwrap();
+        let identity = Arc::new(identity);
         let assistant = assistant(store.clone(), secrets.clone());
         let host =
             super::super::platform::Host::new(store.clone(), dir.path(), Vec::new(), secrets);
@@ -2147,6 +2188,7 @@ pub(crate) mod tests {
                     &identity,
                     accounts.clone(),
                 ),
+                identity: &identity,
                 health: &health,
                 retention: &crate::assembly::platform::retention::Retention::open(
                     crate::assembly::platform::retention::RetentionParts::product(

@@ -1083,6 +1083,62 @@ pub async fn prepare_safety(
     })
 }
 
+/// Every value an upload's push of `profile` would leave on the vehicle, read and judged as its
+/// prepare does, on a preview turn and without a write. A rehearsal flies with these (G4-27).
+pub(crate) struct LeftByPush {
+    /// Each row's value as it lands on what the vehicle holds, then each name the push records
+    /// without writing, as the vehicle holds it.
+    pub params: Vec<(ParamName, ParamValue)>,
+    /// The rally points the vehicle holds once the push lands.
+    pub rally: Vec<RallyPoint>,
+    /// The fences the upload puts on board. Empty when the plan sets no breach action.
+    pub onboard_fences: Vec<FenceName>,
+}
+
+/// [`LeftByPush`] of an upload of `mission` with the plan's own link-loss suggestion.
+pub(crate) async fn left_by_push(
+    vehicle: &dyn SafetyVehicle,
+    turns: &VehicleTurns,
+    sysid: Sysid,
+    profile: &SafetyProfile,
+    mission: &[MissionItem],
+    fences: &[FenceName],
+) -> Result<LeftByPush, SafetyError> {
+    let _turn = turns
+        .take(sysid, Holder::Preview, TURN_WAIT)
+        .await
+        .map_err(|busy| SafetyError::Busy {
+            holder: busy.holder,
+        })?;
+    let choice = LinkLossChoice::from_prefill(profile.link_loss.unwrap_or(BUILTIN_SUGGESTION));
+    let survey = survey(vehicle, sysid, profile, choice, Some(mission), fences, true).await?;
+    let comparisons = judge::comparisons(&survey.layout, &survey.read, profile, choice);
+    let firmware = survey.identity.firmware;
+    let mut params = Vec::new();
+    for row in &survey.rows {
+        let Some(current) = survey.read.value(row.name.as_str()) else {
+            continue;
+        };
+        params.push((
+            row.name.clone(),
+            landed(firmware, &survey.types, row, current)?,
+        ));
+    }
+    for name in comparisons.recorded.keys() {
+        if survey.rows.iter().any(|row| &row.name == name) {
+            continue;
+        }
+        if let Some(value) = survey.read.value(name.as_str()) {
+            params.push((name.clone(), value));
+        }
+    }
+    Ok(LeftByPush {
+        params,
+        rally: survey.effective.rally,
+        onboard_fences: survey.fence.map(|stage| stage.names).unwrap_or_default(),
+    })
+}
+
 /// The same reads and judgment as [`prepare_safety`], as a response. `choice` is the request's;
 /// without one the suggestion is planned.
 #[expect(

@@ -165,6 +165,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         ])
         .await?;
     ops_mission::upload::mark_interrupted(&store).await?;
+    ops_mission::rehearsal::mark_interrupted(&store).await?;
     let catalog = Catalog::new(store.clone());
     catalog.seed_shipped().await?;
     let registry = Registry::open(store.clone()).await?;
@@ -226,6 +227,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         &var,
     );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
+    let identity = Arc::new(identity);
     let transfer = fleet_deploy::Transfer::new(
         store.clone(),
         Arc::new(ops_api::SystemClock),
@@ -372,6 +374,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             discovery: &discovery,
             ops: &ops,
             studio_link: &link,
+            identity: &identity,
             health: &health,
             retention: &retention,
             backups: &backups,
@@ -716,6 +719,7 @@ async fn print_openapi() -> Result<(), Error> {
     )?;
     let discovery = Arc::new(Discovery::default());
     let (identity, _) = GcsIdentity::load_or_create(&dir.path().join("gcs-identity.key"))?;
+    let identity = Arc::new(identity);
     let configs = vehicle_configs(&store, &profiles, &registry, &agent, &identity, &ops).await?;
     let signings = vehicle_signings(&store, &profiles, &configs, &ops).await?;
     let runs = fleet_config::Runs::open(
@@ -838,6 +842,7 @@ async fn print_openapi() -> Result<(), Error> {
             discovery: &discovery,
             ops: &ops,
             studio_link: &StudioLink::new(&identity, accounts.clone()),
+            identity: &identity,
             health: &Health::new(
                 store.clone(),
                 &ops,

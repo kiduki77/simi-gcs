@@ -12,6 +12,7 @@ pub mod models;
 pub mod ops;
 pub mod platform;
 pub mod records;
+mod rehearsal;
 pub mod roi_preview;
 mod safety;
 pub mod sim_host;
@@ -47,6 +48,7 @@ use serde_json::Value;
 use simi_http::{
     Api, ApiContext, ApiError, AssistantClass, Audit, Auth, DomainError, RouteSpec, Routes,
 };
+use simi_identity::GcsIdentity;
 use simi_store::Store;
 use studio_link::StudioLink;
 use tower::ServiceExt;
@@ -91,6 +93,8 @@ pub struct Domains<'a> {
     pub discovery: &'a Arc<Discovery>,
     pub ops: &'a Ops,
     pub studio_link: &'a StudioLink,
+    /// The GCS identity. A rehearsal presents its certificate to the paired Studio.
+    pub identity: &'a Arc<GcsIdentity>,
     pub health: &'a platform::health::Health,
     /// Retention runs, storage usage and the disk-low notice.
     pub retention: &'a platform::retention::Retention,
@@ -150,6 +154,7 @@ pub fn assemble(
         discovery,
         ops,
         studio_link,
+        identity,
         health,
         retention,
         backups,
@@ -226,7 +231,7 @@ pub fn assemble(
         params.clone(),
         param_writes.clone(),
     );
-    let uploads = upload::routes(
+    let upload_api = upload::api(
         ops,
         upload::UploadParts {
             store: store.clone(),
@@ -239,6 +244,14 @@ pub fn assemble(
             spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
             limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
         },
+    );
+    let uploads = ops_mission::upload::http::routes(upload_api.clone());
+    let rehearsals = rehearsal::rehearsals(
+        upload_api,
+        accounts.clone(),
+        Arc::clone(identity),
+        registry.clone(),
+        world_packages.clone(),
     );
     let calibrations = fleet_setup::calibration::Calibrations::new(
         param_writes.clone(),
@@ -280,6 +293,7 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    rehearsals: rehearsals.subscribe(),
                     notices: inbox.notices(),
                     accounts: accounts.clone(),
                 },
@@ -364,6 +378,7 @@ pub fn assemble(
         )
         .nest(OPS_API, safety)
         .nest(OPS_API, uploads)
+        .nest(OPS_API, rehearsals.routes())
         .nest(
             OPS_API,
             ops_vehicle::alerts::http::routes(ops.alerts.clone(), reader.clone()),

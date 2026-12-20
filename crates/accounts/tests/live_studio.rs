@@ -28,6 +28,7 @@ async fn pair(server: &TestServer, name: &str, peer: &str) -> ServiceToken {
                 name: name.to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: peer.to_owned(),
+                studio_addr: None,
             },
         )
         .await

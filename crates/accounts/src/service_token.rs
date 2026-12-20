@@ -12,6 +12,8 @@
 //! that paired. The listener checks that pin with [`Accounts::bearer_peer`];
 //! this crate stores it.
 
+use std::net::SocketAddr;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
@@ -81,6 +83,20 @@ pub struct NewServiceToken {
     pub name: String,
     pub scope: TokenScope,
     pub peer_fingerprint: String,
+    /// Where the Studio takes rehearsals: the pairing connection's IP with the port the Studio
+    /// announced. `None` when it announced none.
+    pub studio_addr: Option<SocketAddr>,
+}
+
+/// The Studio a rehearsal goes to: the newest live `sim_attach` pairing whose Studio announced
+/// its rehearsal listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedStudio {
+    pub name: String,
+    /// Hex SHA-256 of the Studio's certificate.
+    pub peer_fingerprint: String,
+    /// The pairing connection's address with the announced port. IPv6 is `[::1]:port`.
+    pub addr: SocketAddr,
 }
 
 /// The bearer value. Exists only between issue and the pairing response.
@@ -252,6 +268,61 @@ impl Accounts {
         Ok(token.filter(|token| {
             token.revoked_at_ms.is_none() && token.expires_at_ms.is_none_or(|at| at > now_ms)
         }))
+    }
+
+    /// The newest live pairing with an address, or `None` when no live pairing has one.
+    pub async fn paired_studio(&self) -> Result<Option<PairedStudio>, AuthError> {
+        let now_ms = unix_ms(self.inner.clock.wall());
+        let row: Option<(String, String, String)> = self
+            .inner
+            .store
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT name, peer_fingerprint, studio_addr FROM service_tokens
+                     WHERE scope = 'sim_attach' AND revoked_at IS NULL
+                       AND (expires_at IS NULL OR expires_at > ?1) AND studio_addr IS NOT NULL
+                     ORDER BY created_at DESC, id DESC LIMIT 1",
+                    [now_ms],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)
+            })
+            .await?;
+        let Some((name, peer_fingerprint, addr)) = row else {
+            return Ok(None);
+        };
+        let addr = addr.parse().map_err(|_| {
+            StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Text,
+                format!("studio_addr {addr:?} is not an address").into(),
+            ))
+        })?;
+        Ok(Some(PairedStudio {
+            name,
+            peer_fingerprint,
+            addr,
+        }))
+    }
+
+    /// Whether any `sim_attach` pairing is live, with an address or without.
+    pub async fn studio_paired(&self) -> Result<bool, AuthError> {
+        let now_ms = unix_ms(self.inner.clock.wall());
+        Ok(self
+            .inner
+            .store
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM service_tokens
+                     WHERE scope = 'sim_attach' AND revoked_at IS NULL
+                       AND (expires_at IS NULL OR expires_at > ?1))",
+                    [now_ms],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::from)
+            })
+            .await?)
     }
 
     /// Admin routes, nested by the assembly under `/api/platform/v1`.
@@ -436,8 +507,9 @@ fn insert(
         Actor::Service { name, .. } => format!("service:{name}"),
     };
     tx.execute(
-        "INSERT INTO service_tokens (name, hash, scope, peer_fingerprint, created_by, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO service_tokens
+         (name, hash, scope, peer_fingerprint, created_by, created_at, studio_addr)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         (
             name,
             &hash.0,
@@ -445,6 +517,7 @@ fn insert(
             &new.peer_fingerprint,
             &created_by,
             now_ms,
+            new.studio_addr.map(|addr| addr.to_string()),
         ),
     )
     .map_err(|error| match StoreError::from(error) {

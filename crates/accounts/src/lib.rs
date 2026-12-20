@@ -83,7 +83,8 @@ pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
         "0002_sessions",
         "0003_signup_requests",
         "0004_service_tokens",
-        "0005_user_preferences"
+        "0005_user_preferences",
+        "0006_studio_address"
     ]
 );
 
