@@ -17,6 +17,7 @@ mod routes;
 mod saved;
 pub mod signing;
 mod stream;
+mod timesync;
 pub mod transport;
 
 pub use ack::{ACK_QUARANTINE, ACK_TIMEOUT, RESEND_AFTER};
@@ -45,6 +46,7 @@ pub use signing::{
 /// What [`LinkManager::upload_rally`] and [`LinkManager::download_rally`] carry.
 pub use simi_mavlink::RallyItem;
 pub use stream::{StreamGroup, StreamRate, StreamRates};
+pub use timesync::{MAX_TIMESYNC_RTT, TIMESYNC_EVERY_BEATS};
 pub use transport::{
     Connect, Destination, EndpointConnector, EndpointTransport, Inbound, SerialPortInfo, Transport,
     serial_ports,

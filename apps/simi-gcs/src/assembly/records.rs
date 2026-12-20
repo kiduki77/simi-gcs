@@ -17,7 +17,7 @@ use fleet_agent::sorties::{
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Payloads;
 use fleet_registry::Registry;
-use ops_api::Sysid;
+use ops_api::{AnchorFeed, ClockAnchor, Sysid, VehicleOrigin, VehicleStates};
 use ops_mission::safety::FirmwareName;
 use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm};
 use ops_records::archive_io::{
@@ -28,6 +28,7 @@ use ops_records::auto::{ArmedSignal, AutoParts, AutoRetrieval};
 use ops_records::cache::{
     CACHE_FILE, DEFER_RECHECK, DerivedStep, Filler, FillerTask, Registered, SortieCache,
 };
+use ops_records::capture_join::AnchorLog;
 use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
 use ops_records::clearance::ClearanceStep;
 use ops_records::delete::{DeletionParts, Deletions};
@@ -45,11 +46,12 @@ use ops_records::retrieval::{
 use ops_records::series::SeriesStep;
 use ops_records::tracks::MapTrackStep;
 use ops_records::yield_port::{FlightLogYieldPort, YieldAnswer, YieldError};
+use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
 use simi_identity::{GcsIdentity, RecordDomain};
 use simi_store::{Store, StoreError};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use super::ops::Ops;
 
@@ -357,6 +359,11 @@ impl RecordsTasks {
         }
         let (signals, receiver) = mpsc::channel(SIGNALS);
         tokio::spawn(forward_armed(ops.fleet.clone(), signals));
+        tokio::spawn(log_clock_anchors(
+            ops.manager.clock_anchors(),
+            ops.fleet.clone(),
+            ops.recorder.clone(),
+        ));
         let auto = AutoRetrieval::spawn(AutoParts {
             retrievals: retrievals.clone(),
             vehicles: Arc::clone(&ops.vehicles),
@@ -424,6 +431,61 @@ async fn forward_armed(fleet: Fleet, signals: mpsc::Sender<ArmedSignal>) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => missed += 1,
             Err(mpsc::error::TrySendError::Closed(_)) => return,
+        }
+    }
+}
+
+/// Records the best TIMESYNC anchor of each vehicle and minute as a `clock_anchor` event at its
+/// receipt, so an export can place FC boot times (design G6-18). A lag in the feed may have hidden
+/// a reset, so it drops every open window.
+async fn log_clock_anchors(
+    mut feed: broadcast::Receiver<AnchorFeed>,
+    fleet: Fleet,
+    recorder: Recorder,
+) {
+    let snapshots = fleet.subscribe();
+    drop(fleet);
+    let record = |anchors: Vec<ClockAnchor>| {
+        for anchor in anchors {
+            let origin = match snapshots
+                .borrow()
+                .get(&anchor.sysid)
+                .map(|vehicle| &vehicle.origin)
+            {
+                Some(VehicleOrigin::Sim { .. }) => RecordOrigin::Sim,
+                Some(VehicleOrigin::Real) | None => RecordOrigin::Real,
+            };
+            recorder.record(GcsEvent {
+                at: anchor.received,
+                sysid: Some(anchor.sysid),
+                origin,
+                kind: EventKind::ClockAnchor {
+                    fc_boot_ns: anchor.fc_boot_ns,
+                    utc_ns: anchor.utc_ns,
+                    sigma_ns: anchor.sigma_ns,
+                },
+            });
+        }
+    };
+    let mut log = AnchorLog::new();
+    loop {
+        let due = log.next_due();
+        let wake = async {
+            match due {
+                Some(due) => tokio::time::sleep_until(due.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            item = feed.recv() => match item {
+                Ok(item) => record(log.push(item)),
+                Err(broadcast::error::RecvError::Lagged(_)) => log.reset_all(),
+                Err(broadcast::error::RecvError::Closed) => {
+                    record(log.close_all());
+                    return;
+                }
+            },
+            () = wake => record(log.close_due(tokio::time::Instant::now().into_std())),
         }
     }
 }

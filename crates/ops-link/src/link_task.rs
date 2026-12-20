@@ -11,6 +11,10 @@
 //! until the event channel has room; frames that find the channel full are dropped and counted. A
 //! stalled manager therefore cannot stop the GCS HEARTBEAT, delay a death, or cause a false one.
 //!
+//! On every [`TIMESYNC_EVERY_BEATS`]th autopilot HEARTBEAT of a vehicle, from the first, it asks
+//! that autopilot for its boot time with a targeted TIMESYNC, and reports each quick answer to a
+//! request it still holds (design G6-18).
+//!
 //! All timing reads tokio's clock, so a test with paused time drives every deadline exactly.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -39,6 +43,7 @@ use crate::codec::{FrameParser, autopilot_heartbeat, encode};
 use crate::route_expiry::VehicleRoutes;
 use crate::signing::{Checked, SharedSigning, Signing, SigningPhase};
 use crate::stream::StreamRate;
+use crate::timesync::Pending;
 use crate::transport::{Connect, Destination, Inbound, Transport};
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -132,6 +137,16 @@ pub enum LinkEvent {
         link: LinkId,
         sysid: Sysid,
         phase: SigningPhase,
+    },
+    /// The vehicle's autopilot answered one of this link's TIMESYNC requests within the round
+    /// trip bound: its boot time `tc1`, the GCS wall time it maps to, and half the round trip.
+    TimeSync {
+        link: LinkId,
+        sysid: Sysid,
+        fc_boot_ns: u64,
+        utc_ns: i64,
+        sigma_ns: u64,
+        received: Stamp,
     },
 }
 
@@ -322,6 +337,7 @@ pub fn spawn_link<C: Connect>(
         sequence: 0,
         heartbeat_due: start.mono,
         streams_due: start.mono + STREAM_REQUEST_INTERVAL,
+        timesync: Pending::default(),
     };
     let task = tokio::spawn(task.run(outbound_rx, signing_rx));
     LinkHandle {
@@ -399,6 +415,7 @@ struct LinkTask<C: Connect> {
     sequence: u8,
     heartbeat_due: Instant,
     streams_due: Instant,
+    timesync: Pending,
 }
 
 pub(crate) fn clock() -> Instant {
@@ -585,6 +602,7 @@ impl<C: Connect> LinkTask<C> {
         }
         let link = self.id;
         for (sysid, seen) in self.routes.expire(at.mono) {
+            self.timesync.forget(sysid);
             self.report(LinkEvent::VehicleExpired {
                 link,
                 sysid,
@@ -704,6 +722,26 @@ impl<C: Connect> LinkTask<C> {
                     });
                     self.request_streams(sysid).await;
                 }
+                if self.timesync.heartbeat(sysid, first) {
+                    self.request_time(sysid).await;
+                }
+            }
+            if let MavMessage::TIMESYNC(sync) = &frame.message
+                && let Some(sysid) = u8::try_from(frame.header.system_id)
+                    .ok()
+                    .and_then(Sysid::new)
+            {
+                let from_autopilot = matches!(frame.header.component_id, 0 | AUTOPILOT_COMPONENT);
+                if let Some(answer) = self.timesync.reply(sysid, from_autopilot, sync, at.mono) {
+                    self.report(LinkEvent::TimeSync {
+                        link: self.id,
+                        sysid,
+                        fc_boot_ns: answer.fc_boot_ns,
+                        utc_ns: answer.utc_ns,
+                        sigma_ns: answer.sigma_ns,
+                        received: at,
+                    });
+                }
             }
             self.frame(MavlinkFrame {
                 link: self.id,
@@ -820,21 +858,31 @@ impl<C: Connect> LinkTask<C> {
         }
     }
 
+    /// Asks the vehicle's autopilot for its boot time, past no mute (spec A-15).
+    async fn request_time(&mut self, sysid: Sysid) {
+        let (request, ts1) = Pending::request(sysid, AUTOPILOT_COMPONENT, SystemTime::now());
+        if self.transmit(&request, LINK_TASK_COMPONENT_ID, false).await {
+            self.timesync.sent(sysid, ts1, clock());
+        }
+    }
+
     /// Sends `message` once per key its receivers sign with, unsigned for unsigned vehicles.
-    async fn transmit(&mut self, message: &MavMessage, component: u8, past_mute: bool) {
+    /// True when at least one copy went to the transport.
+    async fn transmit(&mut self, message: &MavMessage, component: u8, past_mute: bool) -> bool {
         let to = destination(message);
         if let Destination::Vehicle(sysid) = to
             && !past_mute
             && self.muted.borrow().contains(&sysid)
         {
             tracing::debug!(link = self.id.get(), sysid = sysid.get(), "muted, not sent");
-            return;
+            return false;
         }
         let heard = self.routes.iter().map(|(sysid, _)| sysid);
         let keys = self.signing.keys_for(to, heard, clock());
+        let mut sent = false;
         for key in keys {
             let Slot::Up { transport, .. } = &mut self.slot else {
-                return;
+                return sent;
             };
             let header = MavHeader {
                 system_id: u32::from(GCS_SYSTEM_ID),
@@ -847,7 +895,7 @@ impl<C: Connect> LinkTask<C> {
                 .map(|(sysid, key)| (self.signing.shared(), *sysid, key));
             let bytes = encode(header, message, signing, SystemTime::now(), clock());
             match timeout(SEND_TIMEOUT, transport.send(&bytes, to)).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => sent = true,
                 Ok(Err(error)) => {
                     tracing::debug!(link = self.id.get(), %error, "send failed");
                 }
@@ -857,6 +905,7 @@ impl<C: Connect> LinkTask<C> {
                 }
             }
         }
+        sent
     }
 }
 

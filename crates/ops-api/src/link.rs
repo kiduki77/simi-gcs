@@ -858,3 +858,26 @@ mod tests {
         assert!(ParamName::new("FS_THR_ENABLE").is_some());
     }
 }
+
+/// One TIMESYNC round trip to a vehicle's autopilot: the FC boot time it answered and the GCS
+/// wall time that boot time maps to, half the round trip either side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockAnchor {
+    pub sysid: Sysid,
+    pub link: LinkId,
+    /// The reply's `tc1`.
+    pub fc_boot_ns: u64,
+    /// The request's wall send time plus half the round trip.
+    pub utc_ns: i64,
+    /// Half the monotonic round trip.
+    pub sigma_ns: u64,
+    pub received: Stamp,
+}
+
+/// What `LinkManager::clock_anchors` publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorFeed {
+    Anchor(ClockAnchor),
+    /// The identity gate of the sysid changed: anchors gathered before it are not to be trusted.
+    Reset(Sysid),
+}

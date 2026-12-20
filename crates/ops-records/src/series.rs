@@ -475,7 +475,7 @@ fn boot_epoch(file: File) -> std::io::Result<Option<i64>> {
 
 /// Calls `line` with each JSON object line of `reader`, skipping blank, malformed and overlong
 /// lines.
-fn each_line(
+pub(crate) fn each_line(
     mut reader: impl BufRead,
     mut line: impl FnMut(Map<String, Value>),
 ) -> std::io::Result<()> {
