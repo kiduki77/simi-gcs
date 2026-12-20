@@ -1,4 +1,5 @@
-//! `POST /vehicles/{sysid}/mission`, `DELETE /vehicles/{sysid}/mission` and
+//! `POST /vehicles/{sysid}/mission`, `DELETE /vehicles/{sysid}/mission`,
+//! `POST /vehicles/{sysid}/mission/verify` and
 //! `GET /vehicles/{sysid}/mission/uploads` under `/api/ops/v1`.
 
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, R
 use simi_store::Store;
 use utoipa::{IntoParams, ToSchema};
 
+use super::verify::{MissionVerification, VerifyError, verify};
 use super::{
     MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, clear,
     list, upload,
@@ -59,6 +61,11 @@ pub fn routes(api: UploadApi) -> Routes {
         audit: Audit::NotAudited("the upload writes its own rows with the sysid"),
         assistant: AssistantClass::Forbidden,
     };
+    let verify = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("audited in the transaction that writes last_verify"),
+        assistant: AssistantClass::Forbidden,
+    };
     let clear = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("the clear writes its own row with the sysid"),
@@ -71,6 +78,7 @@ pub fn routes(api: UploadApi) -> Routes {
     };
     Routes::new()
         .route(simi_http::handler!(upload_vehicle_mission), upload)
+        .route(simi_http::handler!(verify_vehicle_mission), verify)
         .route(simi_http::handler!(clear_vehicle_mission), clear)
         .route(simi_http::handler!(list_vehicle_uploads), list)
         .with_state(Uploads {
@@ -180,6 +188,30 @@ async fn upload_vehicle_mission(
     };
     match tokio::spawn(work).await {
         Ok(record) => Ok(Json(record?)),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// Reads the vehicle's mission and compares it with the newest upload it may hold. Holds the
+/// vehicle's upload slot, so an upload and a verify of one vehicle never overlap. The verify runs
+/// to its end even when the caller goes away.
+#[utoipa::path(post, path = "/vehicles/{sysid}/mission/verify",
+    params(("sysid" = u8, Path)),
+    responses((status = 200, body = MissionVerification)))]
+async fn verify_vehicle_mission(
+    actor: Actor,
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+) -> Result<Json<MissionVerification>, ApiError> {
+    let sysid = Sysid::new(sysid).ok_or(VerifyError::UnknownVehicle)?;
+    let slot = uploads.slots.take(sysid).ok_or(VerifyError::Busy)?;
+    let work = async move {
+        let verified = verify(&uploads.api, sysid, actor).await;
+        drop(slot);
+        verified
+    };
+    match tokio::spawn(work).await {
+        Ok(verified) => Ok(Json(verified?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }
