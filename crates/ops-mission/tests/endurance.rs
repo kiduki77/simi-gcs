@@ -161,6 +161,22 @@ fn route_counts_acceleration_and_the_way_home() {
 }
 
 #[test]
+fn waypoints_on_a_line_are_flown_through_without_stopping() {
+    let through = [
+        takeoff(),
+        speed(10.0),
+        waypoint("half", east(500.0)),
+        waypoint("far", east(1000.0)),
+        rtl(),
+    ];
+    close(
+        estimate_with(&through, None),
+        10.0 + 105.0 + 105.0 + 20.0,
+        0.001,
+    );
+}
+
+#[test]
 fn wind_slows_the_headwind_leg_more_than_it_speeds_the_other() {
     let from_east = Wind::new(5.0, 90.0).unwrap();
     let estimate = estimate(&mission(&route()), &design(), Some(from_east)).unwrap();

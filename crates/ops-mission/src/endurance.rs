@@ -437,9 +437,10 @@ impl Flight {
         self.here = to;
     }
 
+    /// A hold of 0 flies on without stopping.
     fn hold(&mut self, s: f64) -> Result<(), NotJudged> {
-        self.stop()?;
         if s > 0.0 {
+            self.stop()?;
             self.flight_s += s;
         }
         Ok(())
