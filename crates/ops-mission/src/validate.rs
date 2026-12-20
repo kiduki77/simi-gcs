@@ -157,6 +157,13 @@ pub enum PlanIssueCode {
     /// is `params.agl_m` above the ground, over the limit `params.limit_m` (spec C-9). Upload
     /// needs an approval number.
     AboveAltitudeLimit,
+    /// Warning. The flight has a world capture and the vehicle's GPS fix is `params.fix`
+    /// (`unknown` when never observed or stale), not RTK fixed. The photos get metre-level
+    /// positions, so the world built from them is less accurate (MIS-34).
+    WorldAccuracyLow,
+    /// Warning. The flight has a world capture, and the vehicle's camera and gimbal were not
+    /// checked against it: this build decodes neither CAMERA_INFORMATION nor the gimbal manager.
+    CaptureCapabilityUnchecked,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.
@@ -172,7 +179,10 @@ pub enum IssueSeverity {
 impl PlanIssueCode {
     pub fn severity(self) -> IssueSeverity {
         match self {
-            Self::HomeAmslDisagrees | Self::AirspaceAdvisory => IssueSeverity::Warning,
+            Self::HomeAmslDisagrees
+            | Self::AirspaceAdvisory
+            | Self::WorldAccuracyLow
+            | Self::CaptureCapabilityUnchecked => IssueSeverity::Warning,
             _ => IssueSeverity::Error,
         }
     }

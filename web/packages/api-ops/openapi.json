@@ -9759,7 +9759,9 @@
           "rtl_leaves_fence",
           "too_many_rally_points",
           "rally_alt_not_whole",
-          "above_altitude_limit"
+          "above_altitude_limit",
+          "world_accuracy_low",
+          "capture_capability_unchecked"
         ],
         "type": "string"
       },

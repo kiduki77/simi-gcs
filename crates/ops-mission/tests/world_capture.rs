@@ -4,6 +4,7 @@
 mod safety_support;
 mod upload_support;
 
+use ops_api::FixType;
 use ops_mission::plan::MissionPlan;
 use ops_mission::qgc;
 use ops_mission::survey::world_capture::{
@@ -292,6 +293,46 @@ async fn capture_without_rtk_fix_uploads_with_world_accuracy_low() {
         warning_codes(&record).contains(&"capture_capability_unchecked"),
         "{record}"
     );
+}
+
+#[tokio::test]
+async fn rtk_fixed_capture_uploads_without_world_accuracy_low() {
+    let planned = plan_site(flat, intent(&five_dir(), &distance(), &fixed()))
+        .await
+        .expect("planned");
+    let up = UploadRig::new(Vehicle::px4(), ground(flat)).await;
+    up.uploads.set_gps_fix(Some(FixType::RtkFixed));
+    let key = up.save(capture_plan(&planned)).await;
+
+    let (status, record) = up.upload(&request(&key, 1)).await;
+
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record["outcome"]["state"], "uploaded", "{record}");
+    let codes = warning_codes(&record);
+    assert!(!codes.contains(&"world_accuracy_low"), "{record}");
+    assert!(codes.contains(&"capture_capability_unchecked"), "{record}");
+}
+
+#[tokio::test]
+async fn rtk_float_names_the_fix() {
+    let planned = plan_site(flat, intent(&nadir(), &distance(), &fixed()))
+        .await
+        .expect("planned");
+    let up = UploadRig::new(Vehicle::px4(), ground(flat)).await;
+    up.uploads.set_gps_fix(Some(FixType::RtkFloat));
+    let key = up.save(capture_plan(&planned)).await;
+
+    let (status, record) = up.upload(&request(&key, 1)).await;
+
+    assert_eq!(status, 200, "{record}");
+    let low: Vec<&Value> = record["warnings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|warning| warning["code"] == "world_accuracy_low")
+        .collect();
+    assert_eq!(low.len(), 1, "{record}");
+    assert_eq!(low[0]["params"], json!({ "fix": "rtk_float" }), "{record}");
 }
 
 /// A plan flying `planned` between a takeoff and a return.

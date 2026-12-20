@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Airborne, Downloaded, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit,
-    Stamp, Sysid,
+    Airborne, Downloaded, FenceName, FixType, LinkEpoch, LinkUnavailable, MissionError, Onboard,
+    Permit, Stamp, Sysid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -61,6 +61,8 @@ pub struct UploadState {
     /// `ops_vehicle::status::airborne` at the caller's `now`; `Unknown` while the identity is not
     /// trusted.
     pub airborne: Airborne,
+    /// The GPS fix while fresh at the caller's `now`. `None` when never observed or stale.
+    pub gps_fix: Option<FixType>,
 }
 
 /// Why the vehicle cannot be read, in the spec A-15 order.
@@ -851,6 +853,8 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .await
         .map_err(UploadError::Judged)?;
     warnings.extend(found);
+    let capture = world_capture::manifests(&flight);
+    warnings.extend(world_capture::upload_warnings(&capture, state.gps_fix));
     judge_return_fences(&followed, &mut safety).map_err(UploadError::Judged)?;
 
     let limit = api
@@ -907,7 +911,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         safety: applied,
         warnings,
         cleared_at_ms: None,
-        capture: world_capture::manifests(&flight),
+        capture,
         last_verify: None,
     };
     let audits = Audits {

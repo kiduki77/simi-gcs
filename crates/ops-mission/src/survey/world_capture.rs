@@ -26,6 +26,7 @@ use std::ops::RangeInclusive;
 
 use axum::Json;
 use axum::extract::State;
+use ops_api::FixType;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use simi_geo::{LonLat, Utmk, ValidPolygon, to_utmk};
@@ -842,6 +843,48 @@ pub(crate) fn manifests(order: &[(StepRef, &PlanStep)]) -> Vec<CaptureManifest> 
         .filter_map(|capture| capture.current_path())
         .map(|path| path.manifest.clone())
         .collect()
+}
+
+/// The warnings an upload of a flight carrying `capture` gives on a vehicle whose fix is
+/// `gps_fix` (MIS-34). They never refuse: without RTK the world is less accurate, not unsafe.
+pub(crate) fn upload_warnings(
+    capture: &[CaptureManifest],
+    gps_fix: Option<FixType>,
+) -> Vec<PlanIssue> {
+    let mut warnings = Vec::new();
+    if capture.iter().any(|manifest| manifest.rtk_expected) && gps_fix != Some(FixType::RtkFixed) {
+        warnings.push(PlanIssue::new(
+            PlanIssueCode::WorldAccuracyLow,
+            None,
+            None,
+            json!({ "fix": fix_name(gps_fix) }),
+        ));
+    }
+    if !capture.is_empty() {
+        warnings.push(PlanIssue::new(
+            PlanIssueCode::CaptureCapabilityUnchecked,
+            None,
+            None,
+            json!({}),
+        ));
+    }
+    warnings
+}
+
+fn fix_name(fix: Option<FixType>) -> &'static str {
+    match fix {
+        None => "unknown",
+        Some(FixType::NoGps) => "no_gps",
+        Some(FixType::NoFix) => "no_fix",
+        Some(FixType::Fix2d) => "fix_2d",
+        Some(FixType::Fix3d) => "fix_3d",
+        Some(FixType::Dgps) => "dgps",
+        Some(FixType::RtkFloat) => "rtk_float",
+        Some(FixType::RtkFixed) => "rtk_fixed",
+        Some(FixType::Static) => "static",
+        Some(FixType::Ppp) => "ppp",
+        Some(FixType::Other(_)) => "other",
+    }
 }
 
 /// How terrain following treats a flight: the default, or the strictest a terrain-following world

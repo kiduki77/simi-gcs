@@ -152,3 +152,8 @@ fn every_line_sees_the_site_from_end_to_end() {
         assert!(lo + pass.band.far_m <= south && hi + pass.band.near_m >= north);
     }
 }
+
+#[test]
+fn flight_without_capture_gets_no_upload_warning() {
+    assert_eq!(upload_warnings(&[], None), Vec::new());
+}
