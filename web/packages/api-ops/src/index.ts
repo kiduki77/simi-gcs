@@ -2272,7 +2272,7 @@ export interface components {
             kind: "manual";
         };
         /**
-         * @description Which data the buildings came from.
+         * @description Which data the buildings came from first. Each building names its own source.
          * @enum {string}
          */
         BuildingsFrom: "world_package" | "vworld" | "none";
