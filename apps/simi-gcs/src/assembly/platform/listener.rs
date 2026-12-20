@@ -18,7 +18,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ops_api::{ArmedGuard, Blocker, GuardDecision, GuardScope, GuardSite};
 use ops_link::{FIRST_HEARTBEAT_TIMEOUT, VehicleLinks};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
@@ -51,6 +51,10 @@ pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// After a stop, a request body that delivers no frame for this long, counted from the later of
 /// the stop and its last frame, ends with an error.
 pub const UPLOAD_STALL_AFTER_STOP: Duration = Duration::from_secs(10);
+
+/// After a connection closes, how long the main listener still reads and discards what the client
+/// sends, until the client closes too.
+pub const LINGER: Duration = Duration::from_secs(5);
 
 /// What the main API listener is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,9 +230,65 @@ pub async fn serve<A: Accept>(
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
         };
-        connections.spawn(io, addr, router.clone());
+        connections.spawn(Lingering(Some(io)), addr, router.clone());
     }
     connections.drain().await;
+}
+
+/// A connection that, once dropped, still reads and discards for up to [`LINGER`]. A handler may
+/// refuse a request before it reads the body, and a socket closed with bytes still unread is
+/// reset, so a client that sends its whole body before it reads would lose the refusal.
+struct Lingering<Io: AsyncRead + AsyncWrite + Send + Unpin + 'static>(Option<Io>);
+
+impl<Io: AsyncRead + AsyncWrite + Send + Unpin + 'static> Lingering<Io> {
+    fn io(&mut self) -> Pin<&mut Io> {
+        Pin::new(self.0.as_mut().expect("present until dropped"))
+    }
+}
+
+impl<Io: AsyncRead + AsyncWrite + Send + Unpin + 'static> Drop for Lingering<Io> {
+    fn drop(&mut self) {
+        let (Some(mut io), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        runtime.spawn(async move {
+            let _ = io.shutdown().await;
+            let mut sink = vec![0; 16 * 1024];
+            let _ = tokio::time::timeout(LINGER, async {
+                while matches!(io.read(&mut sink).await, Ok(1..)) {}
+            })
+            .await;
+        });
+    }
+}
+
+impl<Io: AsyncRead + AsyncWrite + Send + Unpin + 'static> AsyncRead for Lingering<Io> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.get_mut().io().poll_read(cx, buf)
+    }
+}
+
+impl<Io: AsyncRead + AsyncWrite + Send + Unpin + 'static> AsyncWrite for Lingering<Io> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.get_mut().io().poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().io().poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().io().poll_shutdown(cx)
+    }
 }
 
 /// Where a listener's connections are in a stop.
@@ -449,8 +509,13 @@ impl LinksHeard {
         LinksHeard { manager, since }
     }
 
-    fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         self.manager.has_changed().is_ok() && self.since.elapsed() >= FIRST_HEARTBEAT_TIMEOUT
+    }
+
+    /// How long until [`LinksHeard::settled`] can turn true.
+    pub(crate) fn settles_in(&self) -> Duration {
+        FIRST_HEARTBEAT_TIMEOUT.saturating_sub(self.since.elapsed())
     }
 }
 
@@ -533,7 +598,7 @@ mod tests {
         IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
         VehicleOrigin, VehicleSnapshot, VehicleStates,
     };
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+    use tokio::io::DuplexStream;
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
@@ -912,6 +977,32 @@ mod tests {
                 }
             }),
         )
+    }
+
+    /// A client that sends its whole body before it reads still gets a refusal the handler gave
+    /// before it read the body.
+    #[tokio::test]
+    async fn a_refusal_before_the_body_reaches_a_client_still_sending() {
+        let router = Router::new().route(
+            "/upload",
+            axum::routing::post(|| async { (axum::http::StatusCode::CONFLICT, "busy") }),
+        );
+        let server = InMemory::start(router);
+        let mut client = server.connect(64 * 1024);
+        let body = vec![b'x'; LARGE_BODY];
+        let head = format!(
+            "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client
+            .write_all(&body)
+            .await
+            .expect("the server reads what it was sent");
+        let head = response_head(&mut client).await.expect("a response");
+        assert!(head.starts_with("HTTP/1.1 409"), "{head}");
+        assert_eq!(rest_of(&mut client).await, b"busy");
     }
 
     #[tokio::test(start_paused = true)]

@@ -106,7 +106,7 @@ impl RestartRequest {
         (RestartRequest(Arc::new(sender)), receiver)
     }
 
-    fn request(&self) {
+    pub(crate) fn request(&self) {
         self.0.send_replace(true);
     }
 }
