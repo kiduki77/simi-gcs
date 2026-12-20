@@ -72,7 +72,7 @@ pub enum Repeat {
 /// The most characters of a point id.
 pub const MAX_POINT_ID_CHARS: usize = 64;
 
-/// A patrol point's id: 1 to [`MAX_POINT_ID_CHARS`] characters.
+/// A patrol point's id, 1 to 64 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 #[schema(value_type = String, min_length = 1, max_length = 64)]
 pub struct PointId(String);
