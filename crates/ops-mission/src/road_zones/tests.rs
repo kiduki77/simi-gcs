@@ -84,6 +84,7 @@ fn layer(id: &str, schema: u32, epsg: u32) -> LayerFile {
             to_frame: None,
         }),
         path: id.into(),
+        extent: Vec::new(),
     }
 }
 

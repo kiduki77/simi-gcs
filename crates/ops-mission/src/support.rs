@@ -58,3 +58,13 @@ pub fn supported_commands(firmware: Firmware) -> &'static [MavCmd] {
 pub fn supports(firmware: Firmware, command: MavCmd) -> bool {
     supported_commands(firmware).contains(&command)
 }
+
+/// Whether the firmware turns the nose to a mission waypoint's yaw (param 4). PX4 multicopters
+/// do. ArduPilot Copter ignores it and points the nose by `WP_YAW_BEHAVIOR`, so a waypoint that
+/// names a heading is refused there.
+pub fn flies_waypoint_yaw(firmware: Firmware) -> bool {
+    match firmware {
+        Firmware::ArduPilot => false,
+        Firmware::Px4 => true,
+    }
+}

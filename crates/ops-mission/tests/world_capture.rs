@@ -1,6 +1,7 @@
 //! G4-08 world capture (MIS-34): the plan of one site over a terrain world, its quality report,
 //! and the capture manifest an upload records.
 
+mod building_support;
 mod safety_support;
 mod upload_support;
 
@@ -80,7 +81,8 @@ async fn plan_site(
         intent: serde_json::from_value(intent).expect("an intent"),
         home: Some(upload_support::HOME),
     };
-    plan_world_capture(&world.terrain, request).await
+    let buildings = building_support::FakeBuildings::none_around();
+    plan_world_capture(&buildings.world(&world.terrain), request).await
 }
 
 fn within(what: &str, got: f64, want: f64) {
@@ -130,7 +132,7 @@ async fn five_dir_has_four_obliques_and_nadir() {
         .iter()
         .map(|pass| match pass.view {
             PassView::Oblique { heading_deg } => heading_deg,
-            PassView::Nadir => panic!("a second nadir pass"),
+            other => panic!("a pass that is not oblique: {other:?}"),
         })
         .collect();
     assert_eq!(headings, [0.0, 90.0, 180.0, 270.0]);

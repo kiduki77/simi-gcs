@@ -27,7 +27,7 @@ pub struct KnownProperties {
     pub lower_limit: Option<&'static str>,
     /// The zone's upper altitude limit label, such as `UNL`, for airspace layers.
     pub upper_limit: Option<&'static str>,
-    /// Building height in metres.
+    /// Building height in metres. `0` means unknown, never 0 m.
     pub height_m: Option<&'static str>,
     /// Building floors above ground.
     pub floors: Option<&'static str>,
@@ -86,6 +86,23 @@ const fn zone_layer(
     }
 }
 
+/// A building layer whose height and floor property names a live answer showed (2026-12-09).
+const fn building_layer(
+    id: &'static str,
+    name: &'static str,
+    height_m: Option<&'static str>,
+    floors: &'static str,
+) -> VworldLayer {
+    VworldLayer {
+        properties: KnownProperties {
+            height_m,
+            floors: Some(floors),
+            ..UNCONFIRMED
+        },
+        ..layer(id, name, LayerKind::Building)
+    }
+}
+
 /// Every ID here answered a live probe on 2026-12-09 with features or `NOT_FOUND`. V-World
 /// answers a valid ID with nothing in the box `NOT_FOUND` and an unknown ID `ERROR`
 /// `INVALID_RANGE`, so `NOT_FOUND` for these IDs means the box is empty.
@@ -127,8 +144,8 @@ pub const LAYERS: [VworldLayer; 15] = [
         LayerKind::AirspaceAdvisory,
     ),
     layer("LT_P_AISHCSTRIP", "헬기장", LayerKind::AirspaceAdvisory),
-    layer("LT_C_SPBD", "도로명주소 건물", LayerKind::Building),
-    layer("LT_C_BLDGINFO", "건축물정보", LayerKind::Building),
+    building_layer("LT_C_SPBD", "도로명주소 건물", None, "gro_flo_co"),
+    building_layer("LT_C_BLDGINFO", "건축물정보", Some("height"), "grnd_flr"),
     layer("LT_C_UPISUQ151", "도시계획 도로", LayerKind::Road),
     layer("LT_L_MOCTLINK", "교통 링크", LayerKind::Road),
 ];

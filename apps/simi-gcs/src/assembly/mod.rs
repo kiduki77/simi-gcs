@@ -231,6 +231,11 @@ pub fn assemble(
             packages: world_packages.clone(),
             spatial: spatial.clone(),
         });
+    let buildings: Arc<dyn ops_mission::buildings::BuildingData> =
+        Arc::new(ops_mission::buildings::KeptBuildings {
+            packages: world_packages.clone(),
+            spatial: spatial.clone(),
+        });
     let audit = platform::audit::routes(store.clone());
     let history = platform::audit::vehicle_history_routes(store.clone());
     let payloads = fleet_registry::Payloads::new(registry.clone(), Arc::new(catalog.clone()));
@@ -391,7 +396,11 @@ pub fn assemble(
         .nest(OPS_API, terrain::routes(terrain))
         .nest(OPS_API, terrain::world_package_routes(world_packages))
         .nest(OPS_API, terrain::follow_routes(terrain))
-        .nest(OPS_API, terrain::world_capture_routes(terrain))
+        .nest(
+            OPS_API,
+            terrain::world_capture_routes(terrain, Arc::clone(&buildings)),
+        )
+        .nest(OPS_API, ops_mission::buildings::routes(buildings))
         .nest(OPS_API, spatial::routes(&spatial))
         .nest(OPS_API, basemap::routes(basemap))
         .nest(OPS_API, ops_mission::survey::fleet_run::routes(survey_runs))

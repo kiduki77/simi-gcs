@@ -314,8 +314,14 @@ pub fn follow_routes(terrain: &Terrain) -> Routes {
     ops_mission::terrain_follow::routes(terrain.clone())
 }
 
-pub fn world_capture_routes(terrain: &Terrain) -> Routes {
-    ops_mission::survey::world_capture::routes(terrain.clone())
+pub fn world_capture_routes(
+    terrain: &Terrain,
+    buildings: Arc<dyn ops_mission::buildings::BuildingData>,
+) -> Routes {
+    ops_mission::survey::world_capture::routes(ops_mission::survey::world_capture::CaptureWorld {
+        terrain: terrain.clone(),
+        buildings,
+    })
 }
 
 #[cfg(test)]

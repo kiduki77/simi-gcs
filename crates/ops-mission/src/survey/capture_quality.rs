@@ -7,7 +7,8 @@
 //!
 //! Overlaps are measured on the planned photos: front overlap from the distance between
 //! consecutive photos on a line, side overlap from the distance between lines, each against the
-//! band a photo counts. `Roof` and `Facade` come with structure capture (G4-23).
+//! band a photo counts. `Roof` and `Facade` come with structure capture ([`super::structure`]):
+//! walls are sampled ring by ring, and a wall sample counts a photo only from in front of it.
 
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -31,12 +32,38 @@ pub const OVERLAP_TOLERANCE: f64 = 0.01;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureQuality {
+    /// `ground` when a grid profile flies, `roof` and `facade` when building rings fly.
     pub surfaces: Vec<SurfaceStat>,
-    /// Where the site is seen by fewer photos than the target, each the outer ring of one area.
+    /// Where the site's ground is seen by fewer photos than the target, each the outer ring of
+    /// one area.
     pub gaps: Vec<Vec<PlanPoint>>,
     pub expected_photos: u32,
-    /// No gap, and every overlap within 1 % of its target or above.
+    /// No gap, every overlap within 1 % of its target or above, and for building rings every wall
+    /// sample seen by `min_views` photos and every ring's median GSD at the target or finer.
     pub meets_targets: bool,
+    /// The wall rings, each judged on the band of wall it is planned for.
+    #[serde(default)]
+    pub rings: Vec<RingStat>,
+}
+
+/// One wall ring of one building, sampled on its band of wall.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RingStat {
+    /// The building's place among the capture's building profiles, from 0.
+    pub building: u32,
+    /// From the lowest, from 0.
+    pub ring: u32,
+    /// The finest GSD this ring's photos give each sample of its band: minimum, median and
+    /// maximum. `null` when they see none.
+    pub gsd_m_per_px: Option<(f64, f64, f64)>,
+    /// Along the ring, from the photo distance against one photo's width on the wall.
+    pub front_overlap: f64,
+    /// With the ring above it, or below it for the top ring. `null` when one ring covers the
+    /// wall.
+    pub vertical_overlap: Option<f64>,
+    /// The fewest photos, of every pass, that see one sample of its band.
+    pub min_views: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -46,9 +73,10 @@ pub struct SurfaceStat {
     /// The finest GSD at each sample seen at all: minimum, median and maximum. `null` when no
     /// sample is seen.
     pub gsd_m_per_px: Option<(f64, f64, f64)>,
-    /// The lowest of the passes' front overlaps.
+    /// The lowest of the passes' front overlaps. For walls and roofs, along the rings and rows.
     pub front_overlap: f64,
-    /// The lowest of the passes' side overlaps.
+    /// The lowest of the passes' side overlaps. For walls, between rings and rows one above the
+    /// other, 1 when one band covers the wall. For roofs 0: one ring per building sees a roof.
     pub side_overlap: f64,
     /// The fewest photos that see one sample.
     pub min_views: u32,
@@ -175,26 +203,34 @@ fn median(values: &mut [f64]) -> Option<f64> {
     values.get(values.len() / 2).copied()
 }
 
-/// The report of `photos` over the grid's ground. `overlaps` are the passes' front and side
-/// overlaps.
-pub(crate) fn assess(
-    grid: &QualityGrid,
-    photos: &[Photo],
-    camera: &SurveyCamera,
-    targets: &CaptureTargets,
-    overlaps: &[(f64, f64)],
-) -> CaptureQuality {
-    let focal = camera.focal_length_mm;
-    let half_w = camera.sensor_width_mm / (2.0 * focal);
-    let half_h = camera.sensor_height_mm / (2.0 * focal);
-    // Metres per pixel per metre of range.
-    let gsd_per_m = camera.sensor_width_mm / f64::from(camera.image_width_px) / focal;
-    let gsd_max = targets.gsd_m_per_px * (1.0 + half_w * half_w + half_h * half_h).sqrt();
-    let range_max = gsd_max / gsd_per_m;
+/// The pinhole camera every photo is, and how far from a sample it may be and still count it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lens {
+    half_w: f64,
+    half_h: f64,
+    /// Metres per pixel per metre of range.
+    gsd_per_m: f64,
+    pub range_max: f64,
+}
 
-    let mut views = vec![0u32; grid.len()];
-    let mut finest = vec![f64::INFINITY; grid.len()];
-    for photo in photos {
+impl Lens {
+    pub(crate) fn new(camera: &SurveyCamera, targets: &CaptureTargets) -> Lens {
+        let focal = camera.focal_length_mm;
+        let half_w = camera.sensor_width_mm / (2.0 * focal);
+        let half_h = camera.sensor_height_mm / (2.0 * focal);
+        let gsd_per_m = camera.sensor_width_mm / f64::from(camera.image_width_px) / focal;
+        let gsd_max = targets.gsd_m_per_px * (1.0 + half_w * half_w + half_h * half_h).sqrt();
+        Lens {
+            half_w,
+            half_h,
+            gsd_per_m,
+            range_max: gsd_max / gsd_per_m,
+        }
+    }
+
+    /// The photo's GSD at the point `d` from it (east, north, up), when the point is in the image
+    /// and close enough to count.
+    pub(crate) fn gsd_at(&self, photo: &Photo, d: [f64; 3]) -> Option<f64> {
         let (psi, theta) = (photo.heading_deg.to_radians(), photo.pitch_deg.to_radians());
         let forward = [
             psi.sin() * theta.cos(),
@@ -207,7 +243,38 @@ pub(crate) fn assess(
             -psi.cos() * theta.sin(),
             theta.cos(),
         ];
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let range = dot(d, d).sqrt();
+        let depth = dot(d, forward);
+        if range > self.range_max || depth <= 0.0 {
+            return None;
+        }
+        if (dot(d, right) / depth).abs() > self.half_w || (dot(d, up) / depth).abs() > self.half_h {
+            return None;
+        }
+        Some(range * self.gsd_per_m)
+    }
+}
+
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The minimum, median and maximum of the finite values.
+pub(crate) fn spread(values: &[f64]) -> Option<(f64, f64, f64)> {
+    let mut seen: Vec<f64> = values.iter().copied().filter(|g| g.is_finite()).collect();
+    seen.sort_by(f64::total_cmp);
+    match (seen.first(), seen.last()) {
+        (Some(min), Some(max)) => Some((*min, seen[seen.len() / 2], *max)),
+        _ => None,
+    }
+}
+
+/// How many photos see each sample of the grid's ground, and the finest GSD each gets.
+pub(crate) fn views(grid: &QualityGrid, photos: &[Photo], lens: &Lens) -> (Vec<u32>, Vec<f64>) {
+    let range_max = lens.range_max;
+    let mut views = vec![0u32; grid.len()];
+    let mut finest = vec![f64::INFINITY; grid.len()];
+    for photo in photos {
         let cols = grid.cell_range(
             photo.at.x - range_max,
             photo.at.x + range_max,
@@ -231,26 +298,27 @@ pub(crate) fn assess(
                     sample.y - photo.at.y,
                     grid.ground[i] - photo.amsl_m,
                 ];
-                let range = dot(d, d).sqrt();
-                let depth = dot(d, forward);
-                if range > range_max || depth <= 0.0 {
-                    continue;
+                if let Some(gsd) = lens.gsd_at(photo, d) {
+                    views[i] += 1;
+                    finest[i] = finest[i].min(gsd);
                 }
-                if (dot(d, right) / depth).abs() > half_w || (dot(d, up) / depth).abs() > half_h {
-                    continue;
-                }
-                views[i] += 1;
-                finest[i] = finest[i].min(range * gsd_per_m);
             }
         }
     }
+    (views, finest)
+}
 
-    let mut seen: Vec<f64> = finest.iter().copied().filter(|g| g.is_finite()).collect();
-    seen.sort_by(f64::total_cmp);
-    let gsd_m_per_px = match (seen.first(), seen.last()) {
-        (Some(min), Some(max)) => Some((*min, seen[seen.len() / 2], *max)),
-        _ => None,
-    };
+/// The report of `photos` over the grid's ground. `overlaps` are the passes' front and side
+/// overlaps.
+pub(crate) fn assess(
+    grid: &QualityGrid,
+    photos: &[Photo],
+    camera: &SurveyCamera,
+    targets: &CaptureTargets,
+    overlaps: &[(f64, f64)],
+) -> CaptureQuality {
+    let (views, finest) = views(grid, photos, &Lens::new(camera, targets));
+    let gsd_m_per_px = spread(&finest);
     let lowest = |pick: fn(&(f64, f64)) -> f64| {
         overlaps
             .iter()
@@ -279,6 +347,7 @@ pub(crate) fn assess(
         }],
         gaps,
         expected_photos: u32::try_from(photos.len()).unwrap_or(u32::MAX),
+        rings: Vec::new(),
     }
 }
 

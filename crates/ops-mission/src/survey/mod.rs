@@ -16,6 +16,7 @@ pub mod fleet;
 pub mod fleet_run;
 mod offset;
 mod split;
+pub mod structure;
 pub mod world_capture;
 
 pub use area::{PlannedSurvey, SweepSegment, plan_area, plan_area_survey, plan_survey, sweep};
