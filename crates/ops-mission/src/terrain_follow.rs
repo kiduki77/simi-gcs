@@ -63,6 +63,7 @@ use utoipa::ToSchema;
 use crate::expand::{Expanded, expand_order};
 use crate::flight::{Flight, Place, moves_vehicle};
 use crate::plan::{MissionPlan, PlanPoint, SlotRef, StepRef};
+use crate::survey::world_capture;
 use crate::terrain::{Elevation, PathProfile, Terrain, TerrainRefusal};
 use crate::validate::{self, Checks, IssueSeverity, MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
 
@@ -101,7 +102,8 @@ impl HomeGround {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FollowConfig {
     /// The share of the requested height above the ground a stretch may lose over the highest
     /// ground under it.
@@ -927,7 +929,14 @@ pub async fn preview(terrain: &Terrain, request: FollowPreviewRequest) -> Follow
         Ok(home) => home,
         Err(issue) => return rejected(vec![issue]),
     };
-    match follow(&items, &home, terrain, &FollowConfig::default()).await {
+    match follow(
+        &items,
+        &home,
+        terrain,
+        &world_capture::follow_config(&order),
+    )
+    .await
+    {
         Ok(followed) => FollowPreview::Followed {
             home: AssumedHome {
                 position: home.position,

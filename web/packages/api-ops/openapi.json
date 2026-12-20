@@ -216,6 +216,48 @@
         ],
         "type": "string"
       },
+      "AltitudeMode": {
+        "description": "What the altitudes are measured from. Both keep the target GSD over the ground the altitude\nis measured from: home for `fixed`, the ground under each point for `terrain_follow`, which\nupload makes relative to home (G4-19).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "fixed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FollowConfig",
+                "description": "`clearance_ratio` at least 0.2 and `max_spacing_m` at most 30: never less clearance than\na survey gets."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "terrain_follow"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "`clearance_ratio` at least 0.2 and `max_spacing_m` at most 30: never less clearance than\na survey gets."
+          }
+        ]
+      },
       "Ancestor": {
         "properties": {
           "depth": {
@@ -1145,6 +1187,28 @@
         ],
         "type": "object"
       },
+      "CaptureLine": {
+        "additionalProperties": false,
+        "description": "One line, flown from `from` to `to` with the gimbal `gimbal_yaw_deg` from the nose.",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "gimbal_yaw_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "to": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "gimbal_yaw_deg"
+        ],
+        "type": "object"
+      },
       "CaptureList": {
         "properties": {
           "capture_root": {
@@ -1170,6 +1234,314 @@
           "captures"
         ],
         "type": "object"
+      },
+      "CaptureManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/SurveyCamera"
+          },
+          "expected_photos": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/ExposureHint"
+          },
+          "ground_checks": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "intent_digest": {
+            "description": "SHA-256 of the intent's JSON, hex.",
+            "type": "string"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/CaptureQuality"
+          },
+          "rtk_expected": {
+            "description": "Always true: a world is rebuilt from RTK positions. Without an RTK fix the world is\nless accurate, not refused.",
+            "type": "boolean"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CaptureTrigger"
+          }
+        },
+        "required": [
+          "intent_digest",
+          "camera",
+          "trigger",
+          "exposure",
+          "expected_photos",
+          "ground_checks",
+          "rtk_expected",
+          "quality"
+        ],
+        "type": "object"
+      },
+      "CapturePass": {
+        "additionalProperties": false,
+        "description": "One grid of one camera direction.",
+        "properties": {
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "gimbal_pitch_deg": {
+            "format": "double",
+            "type": "number"
+          },
+          "line_spacing_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "lines": {
+            "description": "In flight order, back and forth.",
+            "items": {
+              "$ref": "#/components/schemas/CaptureLine"
+            },
+            "type": "array"
+          },
+          "photo": {
+            "$ref": "#/components/schemas/PhotoTrigger"
+          },
+          "speed_mps": {
+            "description": "Set for a time trigger: the ground speed that spaces the photos.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "view": {
+            "$ref": "#/components/schemas/PassView"
+          }
+        },
+        "required": [
+          "view",
+          "alt",
+          "gimbal_pitch_deg",
+          "photo",
+          "line_spacing_m",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "CapturePath": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/CaptureManifest"
+          },
+          "passes": {
+            "description": "In flight order.",
+            "items": {
+              "$ref": "#/components/schemas/CapturePass"
+            },
+            "type": "array"
+          },
+          "planned_for": {
+            "$ref": "#/components/schemas/WorldCaptureIntent",
+            "description": "The intent the planner was given."
+          }
+        },
+        "required": [
+          "planned_for",
+          "passes",
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "CaptureProfile": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GridSpec",
+                "description": "One nadir grid."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "nadir"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "One nadir grid."
+          },
+          {
+            "description": "The nadir grid and four oblique grids, the camera `pitch_deg` below the horizon and facing\neach of `headings` (degrees clockwise from true north).",
+            "properties": {
+              "grid": {
+                "$ref": "#/components/schemas/GridSpec"
+              },
+              "headings": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "five_dir_oblique"
+                ],
+                "type": "string"
+              },
+              "pitch_deg": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "grid",
+              "pitch_deg",
+              "headings",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CaptureQuality": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_photos": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gaps": {
+            "description": "Where the site is seen by fewer photos than the target, each the outer ring of one area.",
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/PlanPoint"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "meets_targets": {
+            "description": "No gap, and every overlap within 1 % of its target or above.",
+            "type": "boolean"
+          },
+          "surfaces": {
+            "items": {
+              "$ref": "#/components/schemas/SurfaceStat"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "surfaces",
+          "gaps",
+          "expected_photos",
+          "meets_targets"
+        ],
+        "type": "object"
+      },
+      "CaptureTargets": {
+        "additionalProperties": false,
+        "properties": {
+          "front_overlap": {
+            "description": "Forward overlap between consecutive photos, 0 to 1.",
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "description": "Ground sample distance to reach, metres per pixel.",
+            "format": "double",
+            "type": "number"
+          },
+          "min_views": {
+            "description": "Photos that must see each surface point.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "side_overlap": {
+            "description": "Overlap between neighbouring strips, 0 to 1.",
+            "format": "double",
+            "type": "number"
+          },
+          "stereo_angle_deg": {
+            "description": "The range of angles between two views of a point that counts toward stereo, degrees.",
+            "items": false,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          }
+        },
+        "required": [
+          "gsd_m_per_px",
+          "front_overlap",
+          "side_overlap",
+          "min_views",
+          "stereo_angle_deg"
+        ],
+        "type": "object"
+      },
+      "CaptureTrigger": {
+        "oneOf": [
+          {
+            "description": "The camera fires by distance, never closer than `m` metres.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "distance"
+                ],
+                "type": "string"
+              },
+              "m": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The camera fires every `s` seconds.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "time"
+                ],
+                "type": "string"
+              },
+              "s": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "s",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ChannelAnswer": {
         "description": "One channel of the sortie, thinned to at most `max_points` samples.",
@@ -3427,6 +3799,27 @@
         ],
         "type": "object"
       },
+      "ExposureHint": {
+        "additionalProperties": false,
+        "description": "The exposure the camera is told to keep, recorded for Studio.",
+        "properties": {
+          "iso_max": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shutter_max_s": {
+            "description": "The longest shutter, seconds.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "shutter_max_s",
+          "iso_max"
+        ],
+        "type": "object"
+      },
       "FeatureList": {
         "properties": {
           "features": {
@@ -4701,6 +5094,26 @@
           }
         ]
       },
+      "FollowConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "clearance_ratio": {
+            "description": "The share of the requested height above the ground a stretch may lose over the highest\nground under it.",
+            "format": "double",
+            "type": "number"
+          },
+          "max_spacing_m": {
+            "description": "The longest gap between two path samples.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "clearance_ratio",
+          "max_spacing_m"
+        ],
+        "type": "object"
+      },
       "FollowPreview": {
         "oneOf": [
           {
@@ -5083,6 +5496,20 @@
           "west",
           "north",
           "east"
+        ],
+        "type": "object"
+      },
+      "GridSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "angle_deg": {
+            "description": "Line heading, degrees clockwise from true north.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "angle_deg"
         ],
         "type": "object"
       },
@@ -6771,6 +7198,29 @@
                 "type": "object"
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldCaptureStep",
+                "description": "One site photographed for a world (spec MIS-34)."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "world_capture"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "One site photographed for a world (spec MIS-34)."
           }
         ]
       },
@@ -7332,6 +7782,13 @@
             "description": "The altitude limit judgement as the audit keeps it.",
             "type": "object"
           },
+          "capture": {
+            "description": "One capture manifest per world capture the lane flies, in flight order (MIS-34). The\nsortie archive carries them to Studio.",
+            "items": {
+              "$ref": "#/components/schemas/CaptureManifest"
+            },
+            "type": "array"
+          },
           "cleared_at_ms": {
             "description": "Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the\nmission may still be on board.",
             "format": "int64",
@@ -7440,7 +7897,8 @@
           "airspace",
           "altitude",
           "safety",
-          "warnings"
+          "warnings",
+          "capture"
         ],
         "type": "object"
       },
@@ -8957,6 +9415,44 @@
         ],
         "type": "object"
       },
+      "PassView": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "nadir"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The camera faces `heading_deg`, clockwise from true north.",
+            "properties": {
+              "heading_deg": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "oblique"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "heading_deg",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PathLeg": {
         "description": "The stretch between two path points.",
         "properties": {
@@ -9115,6 +9611,26 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "A photo every `s` seconds, sent as `MAV_CMD_IMAGE_START_CAPTURE`.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "time"
+                ],
+                "type": "string"
+              },
+              "s": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "s",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -9211,6 +9727,7 @@
           "jump_target_unsupported",
           "survey_not_planned",
           "survey_photo_distance",
+          "survey_photo_interval",
           "terrain_unknown",
           "home_unknown",
           "terrain_clearance",
@@ -9230,6 +9747,8 @@
           "corridor_offset_collapsed",
           "survey_too_many_photos",
           "survey_altitude_out_of_range",
+          "capture_profiles_unsupported",
+          "capture_trigger_too_fast",
           "share_grid_invalid",
           "share_too_thin",
           "share_disjoint",
@@ -9240,7 +9759,9 @@
           "rtl_leaves_fence",
           "too_many_rally_points",
           "rally_alt_not_whole",
-          "above_altitude_limit"
+          "above_altitude_limit",
+          "world_accuracy_low",
+          "capture_capability_unchecked"
         ],
         "type": "string"
       },
@@ -9544,6 +10065,37 @@
         "required": [
           "lines",
           "intent"
+        ],
+        "type": "object"
+      },
+      "PlannedWorldCapture": {
+        "properties": {
+          "home": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint",
+                "description": "The home a `fixed` altitude is above. `null` when following the terrain."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photos": {
+            "description": "Where each photo is taken, every pass in flight order.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "step": {
+            "$ref": "#/components/schemas/WorldCaptureStep",
+            "description": "Ready to put in a plan as `MissionIntent::WorldCapture`. Its manifest carries the quality\nreport."
+          }
+        },
+        "required": [
+          "step",
+          "photos"
         ],
         "type": "object"
       },
@@ -12827,6 +13379,67 @@
           }
         ]
       },
+      "SurfaceKind": {
+        "enum": [
+          "ground",
+          "roof",
+          "facade"
+        ],
+        "type": "string"
+      },
+      "SurfaceStat": {
+        "additionalProperties": false,
+        "properties": {
+          "front_overlap": {
+            "description": "The lowest of the passes' front overlaps.",
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "description": "The finest GSD at each sample seen at all: minimum, median and maximum. `null` when no\nsample is seen.",
+            "items": false,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SurfaceKind"
+          },
+          "min_views": {
+            "description": "The fewest photos that see one sample.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "side_overlap": {
+            "description": "The lowest of the passes' side overlaps.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "front_overlap",
+          "side_overlap",
+          "min_views"
+        ],
+        "type": "object"
+      },
       "SurveyBasis": {
         "additionalProperties": false,
         "properties": {
@@ -15416,6 +16029,153 @@
         ],
         "type": "string"
       },
+      "WorldCaptureIntent": {
+        "additionalProperties": false,
+        "description": "What the operator asks of one site.",
+        "properties": {
+          "altitude": {
+            "$ref": "#/components/schemas/AltitudeMode"
+          },
+          "camera": {
+            "$ref": "#/components/schemas/SurveyCamera"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/ExposureHint"
+          },
+          "ground_checks": {
+            "description": "Ground check points marked on the site, recorded with the sortie for Studio's accuracy\nreport.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "profiles": {
+            "description": "Exactly one in this build. Combinations come with G4-33.",
+            "items": {
+              "$ref": "#/components/schemas/CaptureProfile"
+            },
+            "type": "array"
+          },
+          "site": {
+            "description": "The site's polygon ring as drawn, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "targets": {
+            "$ref": "#/components/schemas/CaptureTargets"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CaptureTrigger"
+          }
+        },
+        "required": [
+          "site",
+          "profiles",
+          "altitude",
+          "camera",
+          "trigger",
+          "exposure",
+          "targets",
+          "ground_checks"
+        ],
+        "type": "object"
+      },
+      "WorldCaptureRequest": {
+        "additionalProperties": false,
+        "description": "`POST /missions/world-capture`.",
+        "properties": {
+          "home": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanPoint",
+                "description": "Where the vehicle takes off. A `fixed` altitude is above the ground there. Left out, the\nfirst waypoint."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intent": {
+            "$ref": "#/components/schemas/WorldCaptureIntent"
+          }
+        },
+        "required": [
+          "intent"
+        ],
+        "type": "object"
+      },
+      "WorldCaptureResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlannedWorldCapture"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "planned"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorldCaptureStep": {
+        "additionalProperties": false,
+        "description": "A world capture step of a plan: the intent, and the passes planned for it.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/WorldCaptureIntent"
+          },
+          "path": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CapturePath",
+                "description": "`null` until planned; passes planned for another intent are stale."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "intent"
+        ],
+        "type": "object"
+      },
       "WorldPackageList": {
         "properties": {
           "packages": {
@@ -17717,6 +18477,58 @@
           }
         ],
         "summary": "Checks a plan, each lane as its vehicle flies it, against the registered fences that apply to\nit: those the plan names and those for every vehicle. Issues come back as data; a plan with\nissues is still a 200."
+      }
+    },
+    "/api/ops/v1/missions/world-capture": {
+      "post": {
+        "operationId": "world_capture",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorldCaptureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldCaptureResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Plans a world capture of one site: its passes, its photo points, the quality report, and the\nplan step that flies them with its capture manifest. Reshoots do not come in here (G4-34)."
       }
     },
     "/api/ops/v1/missions/{key}": {

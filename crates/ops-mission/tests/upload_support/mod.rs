@@ -27,8 +27,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, header};
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AglLimit, Airborne, AltitudeLimit, Downloaded, LimitUnreadable, LinkEpoch, MissionError, Stamp,
-    Sysid,
+    AglLimit, Airborne, AltitudeLimit, Downloaded, FixType, LimitUnreadable, LinkEpoch,
+    MissionError, Stamp, Sysid,
 };
 use ops_mission::http::FenceSource;
 use ops_mission::plan::PlanPoint;
@@ -248,6 +248,7 @@ pub enum HomeAnswer {
 pub struct FakeUploads {
     board: Arc<FakeVehicle>,
     airborne: Mutex<Airborne>,
+    gps_fix: Mutex<Option<FixType>>,
     refusal: Mutex<Option<StateRefusal>>,
     /// The epoch the port reports instead of the board's, once set.
     epoch: Mutex<Option<LinkEpoch>>,
@@ -279,6 +280,7 @@ impl FakeUploads {
         FakeUploads {
             board,
             airborne: Mutex::new(Airborne::No),
+            gps_fix: Mutex::new(None),
             refusal: Mutex::new(None),
             epoch: Mutex::new(None),
             home: Mutex::new(HomeAnswer::At(HOME, f64::from(GROUND_M))),
@@ -301,6 +303,10 @@ impl FakeUploads {
 
     pub fn set_airborne(&self, airborne: Airborne) {
         *self.airborne.lock().unwrap() = airborne;
+    }
+
+    pub fn set_gps_fix(&self, fix: Option<FixType>) {
+        *self.gps_fix.lock().unwrap() = fix;
     }
 
     pub fn refuse(&self, refusal: StateRefusal) {
@@ -440,6 +446,7 @@ impl UploadVehicle for FakeUploads {
             firmware_version,
             epoch,
             airborne: *self.airborne.lock().unwrap(),
+            gps_fix: *self.gps_fix.lock().unwrap(),
         })
     }
 

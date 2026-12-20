@@ -193,6 +193,8 @@ fn stays(command: MavCmd) -> bool {
             | MAV_CMD_DO_SET_CAM_TRIGG_DIST
             | MAV_CMD_VIDEO_START_CAPTURE
             | MAV_CMD_VIDEO_STOP_CAPTURE
+            | MAV_CMD_IMAGE_START_CAPTURE
+            | MAV_CMD_IMAGE_STOP_CAPTURE
             | MAV_CMD_DO_SET_HOME
             | MAV_CMD_DO_LAND_START
     )
