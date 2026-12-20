@@ -13,10 +13,12 @@ mod kind;
 pub mod kinds;
 mod model;
 mod routes;
+mod software_library;
 mod state;
 mod store;
 mod ticket;
 mod transfer;
+mod trust;
 mod views;
 mod waves;
 
@@ -43,7 +45,12 @@ pub use views::{
 
 pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
     "fleet_deploy",
-    ["0001_deploy", "0002_ai_deploy", "0003_control"]
+    [
+        "0001_deploy",
+        "0002_ai_deploy",
+        "0003_control",
+        "0004_software"
+    ]
 );
 
 /// Jobs not yet finished whose artifacts include one with this sha256, read without an

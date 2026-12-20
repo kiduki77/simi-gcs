@@ -28,8 +28,12 @@ utoipa = "6.0.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+ed25519-dalek = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 simi-identity = { path = "../simi-identity" }
+tar = "0.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -25,6 +25,7 @@ use super::{AiModelPayload, KIND, ModelGate, ModelGateError, ModelTarget};
 use crate::drafts;
 use crate::engine::{Engine, EngineError, StartError};
 use crate::kind::BoxFuture;
+use crate::kinds::software::SoftwareUpdates;
 use crate::model::{NewRollout, RolloutPolicy, Strategy, Target, TransferTarget};
 use crate::transfer::{Artifact, Transfer, TransferRoute, unix_ms};
 
@@ -109,6 +110,8 @@ pub struct AiRollouts {
     /// Releases derived since the GCS started, by model sha256, so a later preview of the same
     /// model reads no package.
     derived: Arc<Mutex<HashMap<String, DerivedRelease>>>,
+    /// Starts `POST /rollouts` with `kind: software`.
+    software: Option<SoftwareUpdates>,
 }
 
 impl AiRollouts {
@@ -123,7 +126,14 @@ impl AiRollouts {
         AiRollouts {
             parts: Arc::new(parts),
             derived: Arc::new(Mutex::new(HashMap::new())),
+            software: None,
         }
+    }
+
+    /// `POST /rollouts` with `kind: software` starts a drone software update through `software`.
+    pub fn with_software(mut self, software: SoftwareUpdates) -> AiRollouts {
+        self.software = Some(software);
+        self
     }
 
     pub fn routes(&self) -> Routes {

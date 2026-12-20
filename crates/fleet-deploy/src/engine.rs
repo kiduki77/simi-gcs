@@ -738,6 +738,7 @@ impl Inner {
         let reason = match kind.gate(job) {
             Gate::Site(site) | Gate::Staged(site) => self.blocked(site, None, job),
             Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
+            Gate::Refuse(_) => todo!("G5-29: a refusing gate never stages"),
         };
         reason.map(ActivationHold::from)
     }
@@ -749,6 +750,7 @@ impl Inner {
             Gate::Site(site) => self.blocked(site, None, job),
             Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
             Gate::Staged(_) => None,
+            Gate::Refuse(_) => todo!("G5-29: judge the site in run_job and fail the job"),
         };
         if let Some(reason) = blocked {
             return Some(reason.into());
