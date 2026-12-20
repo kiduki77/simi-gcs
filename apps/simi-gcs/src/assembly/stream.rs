@@ -67,6 +67,7 @@ use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use utoipa::ToSchema;
 
+use super::deploy_feed::{DeployMessage, VehicleAiBook, deploy_messages};
 use super::platform::inbox::{NoticeBook, NoticeFrame, notice_messages};
 
 /// 2 Hz, as the old stream.
@@ -88,6 +89,8 @@ pub enum GcsStreamMessage {
     Ops(OpsMessage),
     Records(RecordsMessage),
     Platform(PlatformMessage),
+    /// Rollouts, jobs and each vehicle's AI state, once on connect and after each change.
+    Deploy(DeployMessage),
 }
 
 /// Messages for one user: each goes only to that user's connections.
@@ -228,6 +231,8 @@ struct Frames {
     deletions: watch::Receiver<DeletionBook>,
     archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     cache_fill: watch::Receiver<CacheFill>,
+    deploy: watch::Receiver<fleet_deploy::DeployBook>,
+    vehicle_ai: watch::Receiver<VehicleAiBook>,
     rehearsals: watch::Receiver<RehearsalBook>,
 }
 
@@ -249,6 +254,10 @@ pub struct Feeds {
     pub deletions: watch::Receiver<DeletionBook>,
     pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     pub cache_fill: watch::Receiver<CacheFill>,
+    /// The deploy engine's rollouts and jobs.
+    pub deploy: watch::Receiver<fleet_deploy::DeployBook>,
+    /// Each vehicle's open deploy job and cached model slots.
+    pub vehicle_ai: watch::Receiver<VehicleAiBook>,
     pub rehearsals: watch::Receiver<RehearsalBook>,
     /// The inbox's published notices, filtered per connection by its user's role and
     /// preferences.
@@ -298,6 +307,8 @@ pub fn routes(
         deletions: feeds.deletions,
         archive_check: feeds.archive_check,
         cache_fill: feeds.cache_fill,
+        deploy: feeds.deploy,
+        vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
     };
     let state = StreamState {
@@ -839,6 +850,8 @@ fn connection(
         deletions,
         archive_check,
         cache_fill,
+        deploy,
+        vehicle_ai,
         rehearsals,
     } = frames;
     snapshot.mark_changed();
@@ -919,7 +932,13 @@ fn connection(
                                                                             rehearsal_messages(
                                                                                 rehearsals,
                                                                             ),
-                                                                            notices,
+                                                                            stream::select(
+                                                                                deploy_messages(
+                                                                                    deploy,
+                                                                                    vehicle_ai,
+                                                                                ),
+                                                                                notices,
+                                                                            ),
                                                                         ),
                                                                     ),
                                                                 ),
@@ -1116,6 +1135,10 @@ pub(crate) mod tests {
         std::mem::forget(check_tx);
         let (fill_tx, cache_fill) = watch::channel(idle_fill());
         std::mem::forget(fill_tx);
+        let (deploy_tx, deploy) = watch::channel(fleet_deploy::DeployBook::default());
+        std::mem::forget(deploy_tx);
+        let (vehicle_ai_tx, vehicle_ai) = watch::channel(VehicleAiBook::default());
+        std::mem::forget(vehicle_ai_tx);
         let (rehearsals_tx, rehearsals) = watch::channel(RehearsalBook::default());
         std::mem::forget(rehearsals_tx);
         Frames {
@@ -1136,6 +1159,8 @@ pub(crate) mod tests {
             deletions,
             archive_check,
             cache_fill,
+            deploy,
+            vehicle_ai,
             rehearsals,
         }
     }
@@ -2136,7 +2161,7 @@ pub(crate) mod tests {
             models.clone(),
             ops.guard.clone(),
             transfer.clone(),
-            vec![ai_deploy.kind(agent.clone())],
+            ai_deploy.kinds(agent.clone()),
         )
         .await
         .unwrap();
@@ -2146,6 +2171,7 @@ pub(crate) mod tests {
             ops.guard.clone(),
             transfer.clone(),
         );
+        let ai_control = ai_deploy.control(deploy.clone());
         let retrievals = crate::assembly::records::retrievals(
             &store,
             dir.path(),
@@ -2184,6 +2210,7 @@ pub(crate) mod tests {
                 work_profiles: &work_profiles,
                 deploy: &deploy,
                 ai_rollouts: &ai_rollouts,
+                ai_control: &ai_control,
                 registry: &registry,
                 agent: &agent,
                 discovery: &Arc::new(Discovery::default()),

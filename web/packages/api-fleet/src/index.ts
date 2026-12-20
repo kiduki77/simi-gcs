@@ -169,6 +169,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/jobs/{job_id}/abandon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["abandon_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/model-record-signers": {
         parameters: {
             query?: never;
@@ -531,7 +579,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["list_rollouts"];
         put?: never;
         /**
          * Starts the rollout the admin previewed. The plan is computed again, and one that no longer
@@ -554,6 +602,70 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_rollout"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_rollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_rollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_rollout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -834,6 +946,26 @@ export interface paths {
          *     registered by this call.
          */
         patch: operations["patch_vehicle"];
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/ai/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a one-job rollout that rolls `sysid` back to its previous model. Nothing is sent
+         *     here; the engine sends it once `ArmedGuard(AiActivate)` passes.
+         */
+        post: operations["start_rollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/fleet/v1/vehicles/{sysid}/baseline/apply": {
@@ -1460,6 +1592,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Why an admin closes a job without waiting for its vehicle. */
+        AbandonRequest: {
+            /** @description 1 to 500 characters once trimmed. */
+            reason: string;
+        };
+        /**
+         * @description Why a running job's prepared change is not being switched to. Only a
+         *     running job carries one.
+         * @enum {string}
+         */
+        ActivationHold: "Armed" | "ArmedUnknown" | "Stale" | "LinkLost" | "ThermalHigh";
         /** @description What a drone agent says about itself before pairing. */
         AgentIdentity: {
             /** @description Told only while a pairing offer is open. */
@@ -1477,6 +1620,14 @@ export interface components {
          * @enum {string}
          */
         AgentNotice: "forgotten" | "unreachable" | "not_confirmed";
+        AiRollbackRequest: {
+            /** @description The agent's workload key, such as `camera.detection`. */
+            workload: string;
+        };
+        AiRollbackStarted: {
+            job_id: string;
+            rollout_id: string;
+        };
         /** @description The operator's request with every field optional. */
         AiRolloutDraft: {
             /** Format: int32 */
@@ -1771,6 +1922,11 @@ export interface components {
             sysid: number;
             vehicle_said?: string | null;
         };
+        /**
+         * @description What became of a cancel the GCS asked for (DEP-13).
+         * @enum {string}
+         */
+        CancelResult: "Pending" | "Confirmed" | "TooLate" | "Unsent";
         CandidateVisibility: {
             hidden: boolean;
         };
@@ -2007,6 +2163,17 @@ export interface components {
          */
         Delivery: "companion" | "link";
         /**
+         * @description Why a queued job is not being sent.
+         * @enum {string}
+         */
+        DeployHoldReason: "Armed" | "ArmedUnknown" | "Stale" | "LinkLost" | "TransferUnavailable";
+        /**
+         * @description Where a job stands in the engine. The kind's own vocabulary rides
+         *     alongside as [`Job::word`].
+         * @enum {string}
+         */
+        DeployJobState: "Queued" | "Dispatching" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Abandoned" | "Lost";
+        /**
          * @description Studio's spec id. Every revision of one spec has the same id.
          * @example x500-survey
          */
@@ -2156,6 +2323,14 @@ export interface components {
             allowed: boolean;
             reason?: components["schemas"]["GuardReason"] | null;
         };
+        /** @description When a rollout halted, and why. */
+        Halt: {
+            /** Format: int64 */
+            at: number;
+            reason: components["schemas"]["HaltReason"];
+        };
+        /** @enum {string} */
+        HaltReason: "FailureCap" | "CanaryFailed";
         /**
          * @description What a vehicle is built from, as an admin enters it. One form for enrollment and for the
          *     vehicle's own page. Absent and `unknown` mean nobody said.
@@ -2174,6 +2349,37 @@ export interface components {
             lte_modem?: components["schemas"]["Tristate"];
             propeller?: string | null;
             rtk?: components["schemas"]["Tristate"];
+        };
+        /** @description Jobs of a rollout by state. */
+        JobCounts: {
+            /** Format: int32 */
+            abandoned: number;
+            /** Format: int32 */
+            canceled: number;
+            /** Format: int32 */
+            dispatching: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            lost: number;
+            /** Format: int32 */
+            queued: number;
+            /** Format: int32 */
+            running: number;
+            /** Format: int32 */
+            succeeded: number;
+        };
+        JobDetail: components["schemas"]["JobView"] & {
+            /** @description Oldest first, the newest 500. */
+            events: components["schemas"]["JobEvent"][];
+        };
+        JobEvent: {
+            /** Format: int64 */
+            at: number;
+            from?: components["schemas"]["DeployJobState"] | null;
+            reason?: string | null;
+            to: components["schemas"]["DeployJobState"];
+            word?: string | null;
         };
         JobState: {
             /** @enum {string} */
@@ -2200,6 +2406,29 @@ export interface components {
             reason: components["schemas"]["UnknownReason"];
             /** @enum {string} */
             state: "unknown";
+        };
+        JobView: {
+            abandon_note?: string | null;
+            activation_hold?: components["schemas"]["ActivationHold"] | null;
+            cancel?: components["schemas"]["CancelResult"] | null;
+            /** Format: int64 */
+            created_at: number;
+            detail: string;
+            /** Format: int64 */
+            finished_at?: number | null;
+            hold?: components["schemas"]["DeployHoldReason"] | null;
+            job_id: string;
+            kind: string;
+            reason?: string | null;
+            rollout_id: string;
+            state: components["schemas"]["DeployJobState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+            /** Format: int32 */
+            wave: number;
+            word?: string | null;
         };
         /** @description A re-pairing replaced a device's encryption key with one of a later epoch. */
         KeyChange: {
@@ -3471,6 +3700,66 @@ export interface components {
             mode: components["schemas"]["RegionMode"];
             /** @description 3 to 32 `[x, y]` points. */
             points: number[][];
+        };
+        RolloutDetail: components["schemas"]["RolloutSummary"] & {
+            /** Format: int64 */
+            canceled_at?: number | null;
+            /** Format: int32 */
+            failures_acknowledged: number;
+            halted?: components["schemas"]["Halt"] | null;
+            /** @description In target order. */
+            jobs: components["schemas"]["JobView"][];
+            /** Format: int64 */
+            paused_at?: number | null;
+            policy: Record<string, unknown>;
+            /** Format: int32 */
+            released_wave: number;
+        };
+        RolloutPage: {
+            /** @description The `before` of the next page, or `None` on the last one. */
+            next?: string | null;
+            rollouts: components["schemas"]["RolloutSummary"][];
+        };
+        /** @description A rollout's standing, derived from its jobs every time it is read. */
+        RolloutStatus: {
+            /** @enum {string} */
+            status: "scheduled";
+        } | {
+            /** @enum {string} */
+            status: "running";
+        } | {
+            /** @enum {string} */
+            status: "awaiting_resume";
+        } | {
+            reason: components["schemas"]["HaltReason"];
+            /** @enum {string} */
+            status: "halted";
+        } | {
+            /** @enum {string} */
+            status: "paused";
+        } | {
+            /** @enum {string} */
+            status: "canceling";
+        } | {
+            /** @enum {string} */
+            status: "canceled";
+        } | {
+            /** @enum {string} */
+            status: "finished";
+        };
+        RolloutSummary: {
+            counts: components["schemas"]["JobCounts"];
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            id: string;
+            kind: string;
+            /** @description From the first job's payload. */
+            model_sha256?: string | null;
+            /** Format: int64 */
+            scheduled_at?: number | null;
+            status: components["schemas"]["RolloutStatus"];
+            workload?: string | null;
         };
         /**
          * @description Why a proposal row cannot be picked.
@@ -4852,6 +5141,121 @@ export interface operations {
             };
         };
     };
+    get_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    abandon_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AbandonRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_record_signers: {
         parameters: {
             query?: never;
@@ -6148,6 +6552,54 @@ export interface operations {
             };
         };
     };
+    list_rollouts: {
+        parameters: {
+            query?: {
+                kind?: string;
+                open?: boolean;
+                /** @description Created at or after, Unix milliseconds. */
+                from?: number;
+                /** @description Created before, Unix milliseconds. */
+                to?: number;
+                /** @description 1 to 200, 50 when absent. */
+                limit?: number;
+                /** @description The `next` cursor of the page before. */
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutPage"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     start: {
         parameters: {
             query?: never;
@@ -6208,6 +6660,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiRolloutPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_rollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_rollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pause_rollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resume_rollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutDetail"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -7228,6 +7828,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiRollbackRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRollbackStarted"];
                 };
             };
             /** @description ErrorEnvelope */

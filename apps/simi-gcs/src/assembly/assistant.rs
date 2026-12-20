@@ -164,6 +164,8 @@ mod tests {
         ("fleet_compatibility", "unknown_model"),
         ("fleet_evidence_detail", "unknown_model"),
         ("fleet_get", "unknown_model"),
+        ("fleet_get_job", "unknown_job"),
+        ("fleet_get_rollout", "unknown_rollout"),
         ("fleet_get_rtk", "rtk_profile_not_found"),
         ("fleet_get_site", "site_profile_not_found"),
         ("fleet_get_work_profile", "work_profile_not_found"),

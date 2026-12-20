@@ -1,7 +1,7 @@
 //! When a rollout releases its next wave or halts, and how it stands. Pure
 //! functions over a rollout and its jobs.
 
-use crate::model::{HaltReason, Job, JobState, Rollout, RolloutStatus, Strategy};
+use crate::model::{CancelResult, HaltReason, Job, JobState, Rollout, RolloutStatus, Strategy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaveDecision {
@@ -65,7 +65,10 @@ fn canary_open(rollout: &Rollout, jobs: &[Job], now: i64) -> bool {
 }
 
 pub fn decide(rollout: &Rollout, jobs: &[Job], now: i64) -> WaveDecision {
-    if rollout.halted.is_some() || !jobs.iter().any(|job| job.state == JobState::Queued) {
+    if rollout.halted.is_some()
+        || rollout.stopped()
+        || !jobs.iter().any(|job| job.state == JobState::Queued)
+    {
         return WaveDecision::Wait;
     }
     if over_cap(rollout, jobs) {
@@ -89,9 +92,25 @@ pub fn resume_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
     next_wave(rollout, jobs)
 }
 
+/// The first that holds of: finished or canceled, canceling, paused, halted, scheduled,
+/// awaiting resume, running.
 pub fn status(rollout: &Rollout, jobs: &[Job], now: i64) -> RolloutStatus {
-    if jobs.iter().all(|job| job.state.is_terminal()) {
+    let ended = jobs.iter().all(|job| job.state.is_terminal());
+    if rollout.canceled_at.is_some() {
+        let answered = jobs
+            .iter()
+            .all(|job| job.cancel != Some(CancelResult::Pending));
+        return if ended && answered {
+            RolloutStatus::Canceled
+        } else {
+            RolloutStatus::Canceling
+        };
+    }
+    if ended {
         return RolloutStatus::Finished;
+    }
+    if rollout.paused_at.is_some() {
+        return RolloutStatus::Paused;
     }
     if let Some((_, reason)) = rollout.halted {
         return RolloutStatus::Halted { reason };
@@ -128,6 +147,8 @@ mod tests {
             released_wave: 0,
             failures_acknowledged: 0,
             halted: None,
+            paused_at: None,
+            canceled_at: None,
             created_by: "user:admin".into(),
             created_at: 0,
         }
@@ -156,6 +177,8 @@ mod tests {
                 word: None,
                 reason: None,
                 detail: String::new(),
+                cancel: None,
+                abandon_note: None,
                 created_at: 0,
                 updated_at: 0,
                 finished_at: state.is_terminal().then_some(1_000),
