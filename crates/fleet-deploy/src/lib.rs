@@ -6,6 +6,7 @@
 //! it allows. What differs between kinds lives behind [`JobKindSpec`]. Every
 //! send passes the [`ops_api::ArmedGuard`] the engine is built with.
 
+mod book;
 mod drafts;
 mod engine;
 mod kind;
@@ -16,16 +17,19 @@ mod state;
 mod store;
 mod ticket;
 mod transfer;
+mod views;
 mod waves;
 
-pub use engine::{Engine, EngineError, EngineParts, StartError};
+pub use book::DeployBook;
+pub use engine::{ControlError, Engine, EngineError, EngineParts, StartError};
 pub use kind::{
-    BoxFuture, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
+    BoxFuture, CancelAnswer, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError,
+    Progress,
 };
 pub use model::{
-    ActivationHold, DEFAULT_MAX_CONCURRENT, HaltReason, HoldReason, Job, JobId, JobState,
-    NewRollout, Rollout, RolloutId, RolloutPolicy, RolloutStatus, RolloutView, Strategy, Target,
-    TransferTarget,
+    ActivationHold, CancelResult, DEFAULT_MAX_CONCURRENT, HaltReason, HoldReason, Job, JobId,
+    JobState, NewRollout, Rollout, RolloutId, RolloutPolicy, RolloutStatus, RolloutView, Strategy,
+    Target, TransferTarget,
 };
 pub use state::{Event, Finish};
 pub use ticket::{TICKET_TTL, stored_form as ticket_stored_form};
@@ -33,9 +37,14 @@ pub use transfer::{
     Artifact, ArtifactError, RETRY_AFTER_S, SimHostStatus, TRANSFER_CONCURRENCY, Transfer,
     TransferBindFailure, TransferConfig, TransferListenerState, TransferRoute, TransferStatus,
 };
+pub use views::{
+    JobCounts, JobDetail, JobEvent, JobView, ListQuery, RolloutDetail, RolloutPage, RolloutSummary,
+};
 
-pub const MIGRATIONS: simi_store::MigrationSet =
-    simi_store::migrations!("fleet_deploy", ["0001_deploy", "0002_ai_deploy"]);
+pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
+    "fleet_deploy",
+    ["0001_deploy", "0002_ai_deploy", "0003_control"]
+);
 
 /// Jobs not yet finished whose artifacts include one with this sha256, read without an
 /// [`Engine`].

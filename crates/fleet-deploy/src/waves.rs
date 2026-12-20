@@ -128,6 +128,8 @@ mod tests {
             released_wave: 0,
             failures_acknowledged: 0,
             halted: None,
+            paused_at: None,
+            canceled_at: None,
             created_by: "user:admin".into(),
             created_at: 0,
         }
@@ -156,6 +158,8 @@ mod tests {
                 word: None,
                 reason: None,
                 detail: String::new(),
+                cancel: None,
+                abandon_note: None,
                 created_at: 0,
                 updated_at: 0,
                 finished_at: state.is_terminal().then_some(1_000),

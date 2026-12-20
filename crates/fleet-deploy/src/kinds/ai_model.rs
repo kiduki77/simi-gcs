@@ -140,6 +140,16 @@ pub mod agent_http {
         format!("{JOBS}/{}/cancel", segment(job_id))
     }
 
+    /// `POST /api/v1/ai/workloads/{workload}/rollback`.
+    pub fn rollback_path(_workload: &str) -> String {
+        todo!("G5-27 rollback path")
+    }
+
+    /// A rollback body never carries `policy`, so the agent switches only when the GCS sends it.
+    pub fn rollback_body(_request: &simi_wire::ai::RollbackRequest) -> Vec<u8> {
+        todo!("G5-27 rollback body")
+    }
+
     pub fn submit_body(request: &DeployRequest) -> Vec<u8> {
         serde_json::to_vec(request).expect("a deploy request serializes")
     }

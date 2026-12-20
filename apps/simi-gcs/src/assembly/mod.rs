@@ -5,6 +5,7 @@ pub mod agents;
 pub mod ai_deploy;
 pub mod assistant;
 pub mod basemap;
+mod deploy_feed;
 mod fleet;
 mod links;
 mod missions;

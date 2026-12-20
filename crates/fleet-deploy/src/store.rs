@@ -7,7 +7,7 @@ use simi_store::StoreError;
 use simi_store::rusqlite::{self, Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::model::{
-    ActivationHold, HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId,
+    ActivationHold, CancelResult, HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId,
     RolloutPolicy, Strategy,
 };
 
@@ -42,7 +42,8 @@ fn unsigned(row: &Row<'_>, at: usize) -> rusqlite::Result<u32> {
 }
 
 const ROLLOUT_COLUMNS: &str = "id, kind, strategy, max_concurrent, max_failures, scheduled_at, \
-     released_wave, failures_acknowledged, halted_at, halt_reason, created_by, created_at";
+     released_wave, failures_acknowledged, halted_at, halt_reason, created_by, created_at, \
+     paused_at, canceled_at";
 
 fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
     let strategy: Strategy = json(row, 2)?;
@@ -62,6 +63,8 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
         released_wave: unsigned(row, 6)?,
         failures_acknowledged: unsigned(row, 7)?,
         halted: halted_at.zip(halt_reason),
+        paused_at: row.get(12)?,
+        canceled_at: row.get(13)?,
         created_by: row.get(10)?,
         created_at: row.get(11)?,
     })
@@ -70,7 +73,7 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
 const JOB_COLUMNS: &str = "jobs.id, jobs.rollout_id, jobs.kind, jobs.sysid, jobs.wave, \
      jobs.target, jobs.payload, jobs.artifacts, jobs.base_url, jobs.state, jobs.hold_reason, \
      jobs.holds_slot, jobs.word, jobs.reason, jobs.detail, jobs.created_at, jobs.updated_at, \
-     jobs.finished_at, jobs.activation_hold";
+     jobs.finished_at, jobs.activation_hold, jobs.cancel_request, jobs.abandon_note";
 
 fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let sysid: u8 = row.get(3)?;
@@ -91,6 +94,8 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         word: row.get(12)?,
         reason: row.get(13)?,
         detail: row.get(14)?,
+        cancel: optional_word(row, 19, CancelResult::parse)?,
+        abandon_note: row.get(20)?,
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
         finished_at: row.get(17)?,
@@ -147,7 +152,7 @@ pub fn insert_rollout(
     jobs: &[Job],
 ) -> Result<(), StoreError> {
     tx.execute(
-        &format!("INSERT INTO rollouts ({ROLLOUT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10)"),
+        &format!("INSERT INTO rollouts ({ROLLOUT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, NULL, NULL)"),
         params![
             rollout.id.as_str(),
             rollout.kind,

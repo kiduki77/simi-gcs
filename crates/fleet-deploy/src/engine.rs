@@ -11,9 +11,10 @@ use ops_api::{
     SysidSet,
 };
 use simi_store::{Durability, Store, StoreError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
+use crate::book::DeployBook;
 use crate::kind::{
     DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
 };
@@ -22,6 +23,7 @@ use crate::model::{
 };
 use crate::state::{self, Event, Finish};
 use crate::transfer::{ArtifactError, Transfer, unix_ms};
+use crate::views::{JobDetail, JobView, ListQuery, RolloutDetail, RolloutPage};
 use crate::{store, ticket, waves};
 
 /// How often the scheduler looks at open rollouts when nothing wakes it.
@@ -59,6 +61,17 @@ pub enum StartError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineError {
     UnknownRollout,
+    Storage,
+}
+
+/// Why a control action or a read of the deploy book did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlError {
+    UnknownRollout,
+    UnknownJob,
+    RolloutFinished,
+    RolloutCanceled,
+    JobFinished,
     Storage,
 }
 
@@ -209,6 +222,8 @@ impl Engine {
             released_wave: 0,
             failures_acknowledged: 0,
             halted: None,
+            paused_at: None,
+            canceled_at: None,
             created_by: new.created_by,
             created_at: now,
         };
@@ -234,6 +249,8 @@ impl Engine {
                 word: None,
                 reason: None,
                 detail: String::new(),
+                cancel: None,
+                abandon_note: None,
                 created_at: now,
                 updated_at: now,
                 finished_at: None,
@@ -273,6 +290,45 @@ impl Engine {
             .await?;
         self.inner.wake.notify_one();
         Ok(())
+    }
+
+    /// Stops new sends and switches of the rollout until [`Self::resume`].
+    pub async fn pause(&self, _id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        todo!("G5-27 pause")
+    }
+
+    /// Withdraws every job not yet sent and asks the vehicle to cancel every sent one.
+    pub async fn cancel(&self, _id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        todo!("G5-27 rollout cancel")
+    }
+
+    /// Records a cancel of one job; the job's own task asks the vehicle.
+    pub async fn cancel_job(&self, _id: &JobId) -> Result<JobView, ControlError> {
+        todo!("G5-27 job cancel")
+    }
+
+    /// Closes an open job whatever its vehicle does. `note` is the admin's reason.
+    pub async fn abandon_job(&self, _id: &JobId, _note: &str) -> Result<JobView, ControlError> {
+        todo!("G5-27 abandon")
+    }
+
+    pub async fn job(&self, _id: &JobId) -> Result<Option<JobDetail>, ControlError> {
+        todo!("G5-27 job detail")
+    }
+
+    pub async fn rollouts(&self, _query: ListQuery) -> Result<RolloutPage, ControlError> {
+        todo!("G5-27 rollout list")
+    }
+
+    /// The deploy book, published as rollouts and jobs change.
+    pub fn subscribe(&self) -> watch::Receiver<DeployBook> {
+        todo!("G5-27 deploy book")
+    }
+
+    /// `/rollouts`, `/rollouts/{id}`, its pause, resume and cancel, `/jobs/{id}`, its cancel and
+    /// abandon, for `/api/fleet/v1`.
+    pub fn routes(&self) -> simi_http::Routes {
+        todo!("G5-27 control routes")
     }
 
     /// Whether `sysid` runs an unfinished job of any kind, so [`Self::start`] would refuse it.

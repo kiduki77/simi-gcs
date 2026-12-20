@@ -188,6 +188,20 @@ impl From<BlockReason> for ActivationHold {
 }
 
 words! {
+    /// What became of a cancel the GCS asked for (DEP-13).
+    pub enum CancelResult {
+        /// Asked for and not yet answered by the vehicle.
+        Pending = "pending",
+        /// The vehicle canceled the job.
+        Confirmed = "confirmed",
+        /// The vehicle had already switched; the job runs to its own end.
+        TooLate = "too_late",
+        /// The vehicle never had the job.
+        Unsent = "unsent",
+    }
+}
+
+words! {
     pub enum HaltReason {
         /// More vehicles failed than the rollout allows.
         FailureCap = "failure_cap",
@@ -288,6 +302,9 @@ pub struct Rollout {
     pub released_wave: u32,
     pub failures_acknowledged: u32,
     pub halted: Option<(i64, HaltReason)>,
+    /// Nothing new is sent or switched while set, Unix milliseconds.
+    pub paused_at: Option<i64>,
+    pub canceled_at: Option<i64>,
     pub created_by: String,
     pub created_at: i64,
 }
@@ -311,6 +328,10 @@ pub struct Job {
     pub word: Option<String>,
     pub reason: Option<String>,
     pub detail: String,
+    /// Set once an admin canceled the job, or its rollout.
+    pub cancel: Option<CancelResult>,
+    /// Why an admin abandoned the job.
+    pub abandon_note: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
@@ -334,6 +355,11 @@ pub enum RolloutStatus {
     Halted {
         reason: HaltReason,
     },
+    /// An admin paused it: nothing new is sent or switched.
+    Paused,
+    /// Canceled, with cancels still unanswered.
+    Canceling,
+    Canceled,
     Finished,
 }
 
