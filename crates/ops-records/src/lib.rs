@@ -8,6 +8,7 @@
 pub mod archive_io;
 pub mod auto;
 pub mod cache;
+pub mod capture_join;
 pub mod check;
 pub mod clearance;
 pub mod delete;

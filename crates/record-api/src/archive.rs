@@ -35,6 +35,15 @@ pub const MAX_SORTIES: usize = 200;
 pub const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 /// Every entry's signed `bytes`, summed.
 pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024 * 1024;
+/// The version `signature.json` carries, apart from the manifest's.
+pub const SIGNATURE_VERSION: u32 = 1;
+/// `captures.jsonl` of one sortie, and each of its lines.
+pub const MAX_CAPTURES_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_CAPTURE_LINE_BYTES: u64 = 4 * 1024;
+/// Each `calibration/<name>.json`.
+pub const MAX_CALIBRATION_BYTES: u64 = 64 * 1024;
+/// Calibration files of one sortie.
+pub const MAX_CALIBRATIONS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,12 +145,22 @@ pub struct ArchiveFile {
 }
 
 /// Whether each GCS-side context file is in the archive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SortieContext {
     pub gcs_events: ContextPart,
     pub cameras: ContextPart,
     pub flown_plan: ContextPart,
+    pub captures: CapturesPart,
+}
+
+/// Whether `captures.jsonl` is in the archive, and the names of the `calibration/<name>.json`
+/// files beside it, each `<part_id>@<revision>`, in name order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturesPart {
+    pub status: ContextStatus,
+    pub calibrations: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +286,7 @@ pub struct SortieInput {
     pub gcs_events: Option<Vec<GcsEventLine>>,
     pub cameras: Option<CamerasJson>,
     pub flown_plan: Option<FlownPlan>,
+    pub captures: Option<crate::capture::CaptureSet>,
 }
 
 /// `sortie.json`, `gcs_events.jsonl`, `cameras.json` and `flown_plan.json` of a sortie.
@@ -274,6 +294,9 @@ pub const SORTIE_JSON: &str = "sortie.json";
 pub const GCS_EVENTS: &str = "gcs_events.jsonl";
 pub const CAMERAS: &str = "cameras.json";
 pub const FLOWN_PLAN: &str = "flown_plan.json";
+/// `captures.jsonl` of a sortie, and the directory of its calibration files.
+pub const CAPTURES: &str = "captures.jsonl";
+pub const CALIBRATION_DIR: &str = "calibration/";
 /// The directory of a sortie's vehicle files, under its prefix.
 const FILES_DIR: &str = "files/";
 /// `signature.json` is small: a certificate and a signature.

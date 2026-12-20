@@ -350,6 +350,12 @@ impl LinkManager {
         self.frames.subscribe()
     }
 
+    /// TIMESYNC anchors of each sysid from links its identity gate allows, and a reset on every
+    /// gate change.
+    pub fn clock_anchors(&self) -> broadcast::Receiver<ops_api::AnchorFeed> {
+        todo!("G6-18: TIMESYNC clock anchors")
+    }
+
     pub fn vehicle_links(&self) -> watch::Receiver<VehicleLinks> {
         self.vehicles.clone()
     }

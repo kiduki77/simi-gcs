@@ -1098,7 +1098,7 @@ impl SortieArchives {
                 source.disarmed_at_ms,
                 source.end_reason,
                 source.holding_at_source,
-                source.context,
+                source.context.clone(),
             );
             sortie.omitted = omitted.into_values().collect();
             return SortieInput {
@@ -1106,6 +1106,7 @@ impl SortieArchives {
                 gcs_events: stored.gcs_events,
                 cameras: stored.cameras,
                 flown_plan: stored.flown_plan,
+                captures: None,
             };
         }
         let context = self.parts().context.as_ref();
@@ -1146,6 +1147,10 @@ impl SortieArchives {
                 gcs_events: status(events_status),
                 cameras: status(cameras_status),
                 flown_plan: status(plan_status),
+                captures: archive::CapturesPart {
+                    status: ContextStatus::Unavailable,
+                    calibrations: Vec::new(),
+                },
             },
         );
         sortie.omitted = omitted.into_values().collect();
@@ -1154,6 +1159,7 @@ impl SortieArchives {
             gcs_events,
             cameras,
             flown_plan,
+            captures: None,
         }
     }
 }

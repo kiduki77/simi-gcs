@@ -1,11 +1,129 @@
 {
+  "calibrations": {
+    "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/calibration/sony__ilx-lr1@1.json": {
+      "basis": "catalog_nominal",
+      "cx_px": 4752.0,
+      "cy_px": 3168.0,
+      "fx_px": 6400.0,
+      "fy_px": 6400.0,
+      "image_height_px": 6336,
+      "image_width_px": 9504,
+      "k": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "model": "pinhole",
+      "name": "sony__ilx-lr1@1",
+      "p": [
+        0.0,
+        0.0
+      ],
+      "part_id": "sony__ilx-lr1",
+      "revision": 1,
+      "shutter": "rolling"
+    }
+  },
+  "captures": {
+    "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/": [
+      {
+        "attitude": {
+          "gimbal": {
+            "frame": "earth",
+            "q": [
+              0.7071067811865476,
+              0.0,
+              -0.7071067811865476,
+              0.0
+            ]
+          },
+          "sigma_deg": 0.5,
+          "vehicle_q": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "camera": {
+          "calibration": "sony__ilx-lr1@1",
+          "part_id": "sony__ilx-lr1",
+          "revision": 1,
+          "serial": null
+        },
+        "confidence": {
+          "image": 0.9,
+          "overall": 0.9,
+          "pose": 1.0,
+          "reasons": [],
+          "table": 1,
+          "time": 1.0
+        },
+        "exposure": {
+          "aperture": 5.6,
+          "focus_m": null,
+          "iso": 100,
+          "shutter_s": 0.001
+        },
+        "image": {
+          "name": "photos/0001.jpg",
+          "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af"
+        },
+        "motion": {
+          "distance_basis": "above_home",
+          "distance_m": 50.0,
+          "est_blur_px": 0.73,
+          "speed_mps": 10.0
+        },
+        "plan_point": {
+          "mission_seq": 1,
+          "upload_id": 12
+        },
+        "position": {
+          "alt_amsl_m": 50.0,
+          "fix": "rtk_fixed",
+          "h_ellipsoid_m": 76.25,
+          "lat_deg": 37.5,
+          "lon_deg": 127.0,
+          "sigma_h_m": 0.02,
+          "sigma_v_m": 0.35
+        },
+        "profile": null,
+        "seq": 0,
+        "sortie": {
+          "device_id": "dx-0123456789ABCDEF",
+          "generation": 2,
+          "sortie_id": "3-20261208T101500Z"
+        },
+        "time": {
+          "sigma_ms": 0.5,
+          "source": "gnss_pps",
+          "utc_ns": 1765189000123456789
+        },
+        "trigger": {
+          "fc_seq": 7,
+          "kind": "camera_feedback"
+        }
+      }
+    ]
+  },
   "manifest": {
     "created_at_ms": 1765200000000,
     "entries": [
       {
+        "bytes": 266,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/calibration/sony__ilx-lr1@1.json",
+        "sha256": "c8224ab8bd61d06f77a37bfaa77d6e53a7bfdd4ab4ef4fad6bfddbe967a2efa3"
+      },
+      {
         "bytes": 144,
         "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/cameras.json",
         "sha256": "00418bd607cbce8a59d69154ab7678c1c680b4128ee7bee6efd0978255e6f780"
+      },
+      {
+        "bytes": 1019,
+        "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/captures.jsonl",
+        "sha256": "9fed4b78052dbf9237e1c7eefaa1b36a12be5532a131092bb2fb6b4daf685cfd"
       },
       {
         "bytes": 59,
@@ -38,9 +156,9 @@
         "sha256": "492282412ba15b4b2990508f07c353be860aed1038e7edd5ea833f91ac574814"
       },
       {
-        "bytes": 1023,
+        "bytes": 1091,
         "name": "sorties/dx-0123456789ABCDEF/3-20261208T101500Z/g2/sortie.json",
-        "sha256": "0b0753b52ce2b37a5f2b03bc60d212a4ec0415668b742b848b0a88d6bd91bb99"
+        "sha256": "84f22a85fd405a28ba5f4196f17f37e6191dbf0a5cbdcd8c3e1ff351a8d901a7"
       }
     ],
     "export_id": "0123456789abcdef0123456789abcdef",
@@ -60,7 +178,7 @@
         "sortie_id": "3-20261208T101500Z"
       }
     ],
-    "version": 1
+    "version": 2
   },
   "signer_fingerprint": "8049211737962ef6085a3840f454c5b785374adf92194ac96e7498c1e02d58cf",
   "sorties": [
@@ -68,6 +186,12 @@
       "armed_at_ms": 1765188900000,
       "context": {
         "cameras": {
+          "status": "included"
+        },
+        "captures": {
+          "calibrations": [
+            "sony__ilx-lr1@1"
+          ],
           "status": "included"
         },
         "flown_plan": {

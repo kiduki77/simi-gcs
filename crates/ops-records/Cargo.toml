@@ -27,6 +27,8 @@ tracing = "0.1"
 utoipa = "6.0.0"
 
 [dev-dependencies]
+# Camera specs of the mounted cameras, for capture records.
+catalog-api = { path = "../catalog-api" }
 base64 = "0.22"
 http-body-util = "0.1.5"
 simi-identity = { path = "../simi-identity" }

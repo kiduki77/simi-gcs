@@ -54,6 +54,8 @@ use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
+pub mod captures;
+
 pub const PREFIX: &str = "/api/ops/v1";
 pub const DEVICE: &str = "dx-0123456789ABCDEF";
 pub const S1: &str = "3-20261208T101500Z";
@@ -689,7 +691,8 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .nest(
         PREFIX,
         ops_records::lineage_routes(store.clone(), context.clone()),
-    );
+    )
+    .nest(PREFIX, ops_records::routes(store.clone()));
     let route_specs = api
         .routes()
         .map(|info| (info.method.to_string(), info.path.clone(), info.assistant))

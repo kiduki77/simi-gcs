@@ -110,6 +110,12 @@ pub enum EventKind {
     SignupRequested {
         request_id: i64,
     },
+    /// A TIMESYNC anchor of the vehicle's FC boot clock: the lowest-sigma one of its minute.
+    ClockAnchor {
+        fc_boot_ns: u64,
+        utc_ns: i64,
+        sigma_ns: u64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -187,6 +193,7 @@ impl EventKind {
             Self::StorageLow { .. } => EventKindName::StorageLow,
             Self::StorageRecovered { .. } => EventKindName::StorageRecovered,
             Self::SignupRequested { .. } => EventKindName::SignupRequested,
+            Self::ClockAnchor { .. } => todo!("G6-18: clock_anchor event"),
         }
     }
 
@@ -249,6 +256,7 @@ impl EventKind {
                 threshold_bytes,
             } => json!({ "free_bytes": free_bytes, "threshold_bytes": threshold_bytes }),
             Self::StorageRecovered { free_bytes } => json!({ "free_bytes": free_bytes }),
+            Self::ClockAnchor { .. } => todo!("G6-18: clock_anchor event"),
         }
     }
 }
