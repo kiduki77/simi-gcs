@@ -648,7 +648,8 @@ fn own_path(
     let alt = recorded.amsl(
         recorded
             .items
-            .get(usize::from(resume_item))
+            .iter()
+            .find(|item| item.seq == target.seq)
             .and_then(|item| item.z),
     );
     let ground = Some(recorded.home.ground_amsl_m);
