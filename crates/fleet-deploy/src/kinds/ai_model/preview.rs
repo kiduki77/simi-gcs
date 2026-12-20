@@ -25,7 +25,7 @@ use super::{AiModelPayload, KIND, ModelGate, ModelGateError, ModelTarget};
 use crate::drafts;
 use crate::engine::{Engine, EngineError, StartError};
 use crate::kind::BoxFuture;
-use crate::kinds::software::SoftwareUpdates;
+use crate::kinds::software::{self, SoftwareRolloutStart, SoftwareUpdates};
 use crate::model::{NewRollout, RolloutPolicy, Strategy, Target, TransferTarget};
 use crate::transfer::{Artifact, Transfer, TransferRoute, unix_ms};
 
@@ -834,14 +834,44 @@ async fn preview(
     Ok(Json(plan.preview))
 }
 
-/// Starts the rollout the admin previewed. The plan is computed again, and one that no longer
-/// names the vehicles the admin saw starts nothing.
-#[utoipa::path(post, path = "/rollouts", request_body = AiRolloutStart,
+/// `POST /rollouts`: an AI model start, with no `kind` or `kind: ai_model`, or a drone software
+/// start with `kind: software`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum RolloutStartBody {
+    AiModel(AiRolloutStart),
+    Software(SoftwareRolloutStart),
+}
+
+#[utoipa::path(post, path = "/rollouts", request_body = RolloutStartBody,
     responses((status = 201, body = AiRolloutStarted)))]
 async fn start(
     actor: Actor,
     State(rollouts): State<AiRollouts>,
-    Json(start): Json<AiRolloutStart>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Extension<AuditOutcome>, Json<AiRolloutStarted>), ApiError> {
+    match body.get("kind") {
+        None => {}
+        Some(serde_json::Value::String(kind)) if kind == KIND => {}
+        Some(serde_json::Value::String(kind)) if kind == software::KIND => {
+            return match &rollouts.software {
+                Some(software) => software.start(&actor, body).await,
+                None => Err(software::unknown_kind()),
+            };
+        }
+        Some(_) => return Err(software::unknown_kind()),
+    }
+    let start: AiRolloutStart = serde_json::from_value(body)
+        .map_err(|_| HttpError::Status(StatusCode::UNPROCESSABLE_ENTITY))?;
+    start_model(actor, rollouts, start).await
+}
+
+/// Starts the rollout the admin previewed. The plan is computed again, and one that no longer
+/// names the vehicles the admin saw starts nothing.
+async fn start_model(
+    actor: Actor,
+    rollouts: AiRollouts,
+    start: AiRolloutStart,
 ) -> Result<(StatusCode, Extension<AuditOutcome>, Json<AiRolloutStarted>), ApiError> {
     let request = start.request;
     let checked = check(&request)?;

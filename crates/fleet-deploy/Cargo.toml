@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
+fs4 = { version = "1.1.1", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
 hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }

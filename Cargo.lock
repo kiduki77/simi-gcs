@@ -1588,6 +1588,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",
+ "fs4",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
