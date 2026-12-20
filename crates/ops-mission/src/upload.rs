@@ -35,6 +35,7 @@ use crate::airspace::{self, ExpandedPath};
 use crate::altitude::AltitudePolicy;
 use crate::expand::{OrderedMission, expand};
 use crate::library::{LibraryError, MissionKey};
+use crate::patrol::{PatrolMap, patrol_map};
 use crate::plan::{MissionItem, MissionPlan, PlanPoint};
 use crate::rehearsal::{RehearsedResult, newest_result};
 use crate::safety::fence_rtl::judge_return_fences;
@@ -207,6 +208,9 @@ pub struct MissionUploadRecord {
     /// One capture manifest per world capture the lane flies, in flight order (MIS-34). The
     /// sortie archive carries them to Studio.
     pub capture: Vec<CaptureManifest>,
+    /// Which patrol point and lap each item of `wire` belongs to (MIS-40). Empty without a
+    /// patrol.
+    pub patrol_map: PatrolMap,
 }
 
 /// The newest rehearsal with a result (`passed` or `failed`) of an upload's revision, lane and
@@ -404,6 +408,9 @@ impl Row {
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
         record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
         record.entry("capture").or_insert_with(|| json!([]));
+        record
+            .entry("patrol_map")
+            .or_insert_with(|| json!(PatrolMap::default()));
         record.insert("outcome".to_owned(), Value::Object(outcome));
         record.insert(
             "wire".to_owned(),
@@ -1068,6 +1075,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         rehearsal,
         cleared_at_ms: None,
         capture,
+        patrol_map: patrol_map(&followed.items, firmware),
         last_verify: None,
     };
     let audits = Audits {

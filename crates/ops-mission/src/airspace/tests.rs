@@ -188,6 +188,7 @@ fn item(index: usize, command: MavCmd, lon: f64, lat: f64, params: [f32; 4]) -> 
             slot: SlotRef::Head,
             index,
         },
+        patrol: None,
     }
 }
 

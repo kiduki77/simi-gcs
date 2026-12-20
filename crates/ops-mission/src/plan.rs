@@ -14,6 +14,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use utoipa::ToSchema;
 
+use crate::patrol::PatrolIntent;
 use crate::survey::world_capture::WorldCaptureStep;
 
 /// The only document version this build reads and writes.
@@ -273,6 +274,8 @@ pub enum MissionIntent {
     Corridor(Box<CorridorIntent>),
     /// One site photographed for a world (spec MIS-34).
     WorldCapture(Box<WorldCaptureStep>),
+    /// The same points flown lap after lap (spec MIS-40).
+    Patrol(Box<PatrolIntent>),
 }
 
 /// An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.
@@ -467,6 +470,15 @@ impl MissionItem {
         matches!(self, Self::Land | Self::Rtl | Self::LoiterUnlimited { .. })
     }
 
+    pub fn patrol(&self) -> Option<&PatrolIntent> {
+        match self {
+            Self::Intent {
+                intent: MissionIntent::Patrol(patrol),
+            } => Some(patrol),
+            _ => None,
+        }
+    }
+
     /// Flies to a position of its own.
     pub fn is_positioned_nav(&self) -> bool {
         matches!(
@@ -516,6 +528,7 @@ impl MissionIntent {
                     .flat_map(|pass| pass.waypoints().map(move |p| (p, pass.alt)))
                     .collect(),
             ),
+            Self::Patrol(patrol) => Some(patrol.flown_points()),
         }
     }
 
@@ -524,7 +537,7 @@ impl MissionIntent {
         match self {
             Self::Survey(survey) => Some(survey.capture),
             Self::Corridor(corridor) => Some(corridor.capture),
-            Self::WorldCapture(_) => None,
+            Self::WorldCapture(_) | Self::Patrol(_) => None,
         }
     }
 
@@ -538,6 +551,7 @@ impl MissionIntent {
                 .iter()
                 .flat_map(|path| path.passes.iter().map(|pass| pass.photo))
                 .collect(),
+            Self::Patrol(_) => Vec::new(),
         }
     }
 
@@ -545,7 +559,7 @@ impl MissionIntent {
         match self {
             Self::Survey(survey) => survey.basis.as_ref(),
             Self::Corridor(corridor) => corridor.basis.as_ref(),
-            Self::WorldCapture(_) => None,
+            Self::WorldCapture(_) | Self::Patrol(_) => None,
         }
     }
 }

@@ -4186,6 +4186,9 @@ export interface components {
         }) | (components["schemas"]["WorldCaptureStep"] & {
             /** @enum {string} */
             kind: "world_capture";
+        }) | (components["schemas"]["PatrolIntent"] & {
+            /** @enum {string} */
+            kind: "patrol";
         });
         /** @description One command of a plan. `at` is `null` while the editor has no position for it. */
         MissionItem: {
@@ -4372,6 +4375,11 @@ export interface components {
             last_verify?: components["schemas"]["LastVerify"] | null;
             library_key: string;
             outcome: components["schemas"]["UploadOutcome"];
+            /**
+             * @description Which patrol point and lap each item of `wire` belongs to (MIS-40). Empty without a
+             *     patrol.
+             */
+            patrol_map: components["schemas"]["PatrolMap"];
             /** @description The newest rehearsal result of the same revision, lane and vehicle. */
             rehearsal: components["schemas"]["UploadRehearsal"];
             /** Format: int32 */
@@ -4880,6 +4888,81 @@ export interface components {
              */
             leg: number;
         };
+        PatrolAction: {
+            /** @enum {string} */
+            kind: "photo";
+        } | {
+            /** @enum {string} */
+            kind: "video_start";
+        } | {
+            /** @enum {string} */
+            kind: "video_stop";
+        } | {
+            /** @enum {string} */
+            kind: "gimbal";
+            /**
+             * Format: double
+             * @description −90 looks down, 0 ahead.
+             */
+            pitch_deg: number;
+            /**
+             * Format: double
+             * @description From the nose, positive to the right.
+             */
+            yaw_deg: number;
+        } | {
+            /** Format: double */
+            deg: number;
+            /** @enum {string} */
+            kind: "yaw";
+        };
+        /** @description A patrol route as one step of a plan. */
+        PatrolIntent: {
+            /** @description In flight order. Each lap flies them all. */
+            points: components["schemas"]["PatrolPoint"][];
+            repeat: components["schemas"]["Repeat"];
+            /**
+             * Format: double
+             * @description Ground speed for the whole patrol. `null` keeps the vehicle's.
+             */
+            speed_mps?: number | null;
+        };
+        PatrolLap: {
+            /** @enum {string} */
+            kind: "lap";
+            /** Format: int32 */
+            n: number;
+        } | {
+            /** @enum {string} */
+            kind: "every_lap";
+        };
+        /**
+         * @description Which point and lap each item the vehicle is sent belongs to, by its MISSION_ITEM_INT `seq`.
+         *     Items of no point (takeoff, speed, the jump) are not in it. The lap records (G6-16) read it.
+         */
+        PatrolMap: {
+            /** @description In `seq` order. */
+            entries: components["schemas"]["PatrolMapEntry"][];
+        };
+        PatrolMapEntry: {
+            lap: components["schemas"]["PatrolLap"];
+            point_id: components["schemas"]["PointId"];
+            /** Format: int32 */
+            seq: number;
+        };
+        PatrolPoint: {
+            /** @description Done in order on arrival. */
+            actions: components["schemas"]["PatrolAction"][];
+            alt: components["schemas"]["PlanAltitude"];
+            /**
+             * Format: double
+             * @description How long the vehicle holds at the point after its actions. 0 flies on.
+             */
+            dwell_s: number;
+            /** @description Unique in the plan. Laps are compared by it. */
+            id: components["schemas"]["PointId"];
+            position: components["schemas"]["PlanPoint"];
+        };
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
@@ -4926,7 +5009,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "world_accuracy_low" | "capture_capability_unchecked";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "world_accuracy_low" | "capture_capability_unchecked" | "patrol_loop_needs_battery_action" | "patrol_loop_firmware_unsupported" | "duplicate_patrol_point_id";
         /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
         PlanItem: {
             /** Format: int32 */
@@ -5052,6 +5135,8 @@ export interface components {
             name: string;
             wanted: components["schemas"]["ExactValue"];
         };
+        /** @description A patrol point's id, 1 to 64 characters. */
+        PointId: string;
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -5472,6 +5557,15 @@ export interface components {
              */
             index: number;
             reason: components["schemas"]["OfferRejection"];
+        };
+        Repeat: {
+            /** @enum {string} */
+            kind: "times";
+            /** Format: int32 */
+            laps: number;
+        } | {
+            /** @enum {string} */
+            kind: "until_stopped";
         };
         /** @enum {string} */
         ReserveAction: "rtl" | "land";

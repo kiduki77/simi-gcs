@@ -9,6 +9,8 @@
 //! - [`safety`]: the mission safety settings written to a vehicle and checked before a mission
 //!   entry, under `/api/ops/v1/vehicles/{sysid}/mission/safety`.
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
+//! - [`patrol`]: patrol routes, their expansion lap by lap or as a loop, and the map from the items
+//!   sent to each point and lap.
 //! - [`validate`]: every issue of a plan, as data.
 //! - [`support`]: which mission commands each firmware accepts.
 //! - [`survey`]: the area, split and corridor survey planners.
@@ -41,6 +43,7 @@ mod flight;
 pub mod http;
 pub mod library;
 pub mod library_http;
+pub mod patrol;
 pub mod plan;
 pub mod qgc;
 pub mod rehearsal;

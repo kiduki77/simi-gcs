@@ -587,6 +587,7 @@ mod tests {
                     slot: SlotRef::Head,
                     index: 0,
                 },
+                patrol: None,
             }],
             added: Vec::new(),
             legs: Vec::new(),

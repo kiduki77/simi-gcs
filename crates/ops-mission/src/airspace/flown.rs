@@ -216,6 +216,7 @@ fn mission(rng: &mut Rng) -> Vec<Expanded> {
                     slot: SlotRef::Head,
                     index,
                 },
+                patrol: None,
             }
         })
         .collect()
