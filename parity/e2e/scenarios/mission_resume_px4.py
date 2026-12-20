@@ -8,9 +8,10 @@ with its mission unfinished.
 The first resume names the item MISSION_CURRENT shows and is refused `resume_plan_changed`: the
 server rewound it to the line's start. The resume with that item goes through, and a listener on
 its own mavp2p connection sees MISSION_ITEM_REACHED for every waypoint from the line's start to
-the end. When the vehicle triggered photos on the first leg, it triggers more on the resumed one.
-Once the mission ended and the vehicle disarmed again, a resume is refused `resume_nothing_left`:
-PX4 v1.18 reports the finished mission as complete (premises P1, P2 and P4 of the design).
+the end, or MISSION_CURRENT move past it should a reconnect lose one. When the vehicle triggered
+photos on the first leg, it triggers more on the resumed one. Once the mission ended and the
+vehicle disarmed again, a resume is refused `resume_nothing_left`: PX4 v1.18 reports the finished
+mission as complete (premises P1, P2 and P4 of the design).
 """
 
 from __future__ import annotations
@@ -49,29 +50,39 @@ NOT_YET = {"vehicle_rejected", "arm_unconfirmed", "set_current_unconfirmed", "mi
 
 class Listener:
     """MISSION_CURRENT, MISSION_ITEM_REACHED and CAMERA_TRIGGER of one vehicle, read on a
-    connection of its own so the observer's state stays as it is."""
+    connection of its own so the observer's state stays as it is. mavp2p may drop its TCP clients
+    once in a while; the connection comes back like the observer's does."""
 
     def __init__(self, url: str, sysid: int) -> None:
         self.sysid = sysid
         self.current: int | None = None
         self.reached: list[int] = []
+        # Every item MISSION_CURRENT moved to, in order.
+        self.currents: list[int] = []
         self.photos = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._conn = mavutil.mavlink_connection(url, source_system=LISTENER_SYSID,
-                                                source_component=mavlink.MAV_COMP_ID_MISSIONPLANNER)
+                                                source_component=mavlink.MAV_COMP_ID_MISSIONPLANNER,
+                                                autoreconnect=True, retries=1)
         self._thread = threading.Thread(target=self._run, name="resume listener", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            msg = self._conn.recv_match(type=["MISSION_CURRENT", "MISSION_ITEM_REACHED", "CAMERA_TRIGGER"],
-                                        blocking=True, timeout=0.5)
+            try:
+                msg = self._conn.recv_match(type=["MISSION_CURRENT", "MISSION_ITEM_REACHED", "CAMERA_TRIGGER"],
+                                            blocking=True, timeout=0.5)
+            except OSError:
+                time.sleep(0.5)
+                continue
             if msg is None or msg.get_srcSystem() != self.sysid:
                 continue
             with self._lock:
                 kind = msg.get_type()
                 if kind == "MISSION_CURRENT":
+                    if self.current != msg.seq:
+                        self.currents.append(msg.seq)
                     self.current = msg.seq
                 elif kind == "MISSION_ITEM_REACHED":
                     self.reached.append(msg.seq)
@@ -81,6 +92,19 @@ class Listener:
     def snapshot(self) -> tuple[int | None, list[int], int]:
         with self._lock:
             return self.current, list(self.reached), self.photos
+
+    def mark(self) -> tuple[int, int]:
+        with self._lock:
+            return len(self.reached), len(self.currents)
+
+    def passed_since(self, mark: tuple[int, int]) -> set[int]:
+        """Items reported reached since `mark`, and items MISSION_CURRENT moved past since then: a
+        reconnect may lose a MISSION_ITEM_REACHED, never the progress after it."""
+        with self._lock:
+            reached = set(self.reached[mark[0]:])
+            currents = self.currents[mark[1]:]
+        moved = {seq for i, later in enumerate(currents) for seq in currents[:i] if later > seq}
+        return reached | moved
 
     def close(self) -> None:
         self._stop.set()
@@ -101,12 +125,12 @@ def _survey(lat: float, lon: float) -> dict:
         return {"lat_deg": north, "lon_deg": east}
 
     alt = {"m": 30.0, "frame": "relative"}
-    area = [at(60.0, 0.0), at(60.0, 60.0), at(200.0, 60.0), at(200.0, 0.0)]
+    area = [at(60.0, 0.0), at(60.0, 60.0), at(140.0, 60.0), at(140.0, 0.0)]
     geometry = {"area": area, "alt": alt, "line_spacing_m": 40.0, "angle_deg": 0.0}
     survey = {"kind": "survey", "geometry": geometry,
               "capture": {"photo": {"kind": "distance", "m": 10.0}, "video": False},
               "path": {"planned_for": geometry,
-                       "waypoints": [at(70.0, 10.0), at(190.0, 10.0), at(190.0, 50.0), at(70.0, 50.0)]},
+                       "waypoints": [at(70.0, 10.0), at(130.0, 10.0), at(130.0, 50.0), at(70.0, 50.0)]},
               "basis": None}
     return {
         "version": 1, "name": "resume-px4", "fences": [], "safety": {"rtl_alt_m": 40.0},
@@ -194,13 +218,14 @@ def test_px4_resumes_from_the_line_start(name, sitl, observer, virtual_rc, gcs_e
         resumed = _resumed(gcs, sysid, start)
         assert resumed["steps"][-1] == "mission_start", resumed
         assert resumed["plan"]["verification"] == "match", resumed
-        reached_before = len(listener.snapshot()[1])
-        _wait(lambda: last_waypoint in listener.snapshot()[1][reached_before:], FLIGHT_S,
-              f"sysid {sysid} reached its last waypoint {last_waypoint}")
+        mark = listener.mark()
+        _wait(lambda: last_waypoint in listener.passed_since(mark), FLIGHT_S,
+              f"sysid {sysid} passed its last waypoint {last_waypoint} ({listener.snapshot()})")
         _, reached, photos_after = listener.snapshot()
+        passed = listener.passed_since(mark)
         flown = [seq for seq in (item["seq"] for item in wire if item["command"] == WAYPOINT) if seq >= start]
-        missing = [seq for seq in flown if seq not in reached[reached_before:]]
-        assert not missing, f"MISSION_ITEM_REACHED missing for {missing} after the resume: {reached}"
+        missing = [seq for seq in flown if seq not in passed]
+        assert not missing, f"waypoints {missing} not passed after the resume: reached {reached}"
         if photos_before:
             assert photos_after > photos_before, f"no photo on the resumed line: {photos_before} before"
         print(f"{name}: resumed at {start} (FC {end}); photos {photos_before} -> {photos_after}")
