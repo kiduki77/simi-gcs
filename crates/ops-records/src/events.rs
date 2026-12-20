@@ -110,6 +110,12 @@ pub enum EventKind {
     SignupRequested {
         request_id: i64,
     },
+    /// A TIMESYNC anchor of the vehicle's FC boot clock: the lowest-sigma one of its minute.
+    ClockAnchor {
+        fc_boot_ns: u64,
+        utc_ns: i64,
+        sigma_ns: u64,
+    },
 }
 
 /// The `kind` column and the `kind` filter.
@@ -129,10 +135,11 @@ pub enum EventKindName {
     StorageLow,
     StorageRecovered,
     SignupRequested,
+    ClockAnchor,
 }
 
 impl EventKindName {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ArmedChanged,
         Self::ModeChanged,
         Self::SourceSwitched,
@@ -146,6 +153,7 @@ impl EventKindName {
         Self::StorageLow,
         Self::StorageRecovered,
         Self::SignupRequested,
+        Self::ClockAnchor,
     ];
 
     fn as_str(self) -> &'static str {
@@ -163,6 +171,7 @@ impl EventKindName {
             Self::StorageLow => "storage_low",
             Self::StorageRecovered => "storage_recovered",
             Self::SignupRequested => "signup_requested",
+            Self::ClockAnchor => "clock_anchor",
         }
     }
 
@@ -187,6 +196,7 @@ impl EventKind {
             Self::StorageLow { .. } => EventKindName::StorageLow,
             Self::StorageRecovered { .. } => EventKindName::StorageRecovered,
             Self::SignupRequested { .. } => EventKindName::SignupRequested,
+            Self::ClockAnchor { .. } => EventKindName::ClockAnchor,
         }
     }
 
@@ -249,6 +259,11 @@ impl EventKind {
                 threshold_bytes,
             } => json!({ "free_bytes": free_bytes, "threshold_bytes": threshold_bytes }),
             Self::StorageRecovered { free_bytes } => json!({ "free_bytes": free_bytes }),
+            Self::ClockAnchor {
+                fc_boot_ns,
+                utc_ns,
+                sigma_ns,
+            } => json!({ "fc_boot_ns": fc_boot_ns, "utc_ns": utc_ns, "sigma_ns": sigma_ns }),
         }
     }
 }
