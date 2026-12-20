@@ -44,6 +44,550 @@
         ],
         "type": "string"
       },
+      "AiRolloutDraft": {
+        "description": "The operator's request with every field optional.",
+        "properties": {
+          "canary_sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_concurrent": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_failures": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_kbps": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "model_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "strategy": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "targets": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiRolloutExclusion": {
+        "description": "Why a vehicle will not get the model. The first that applies, in the\norder the variants are listed.",
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "not_paired"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "agent_too_old"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "capability_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "transfer_unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "deploy_in_progress"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "storage_insufficient"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "approval_required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "model_revoked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "model_archived"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "incompatible"
+                ],
+                "type": "string"
+              },
+              "verdict": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict",
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AiRolloutJob": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wave": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "sysid",
+          "wave"
+        ],
+        "type": "object"
+      },
+      "AiRolloutNote": {
+        "oneOf": [
+          {
+            "description": "It downloads now and switches once the GCS sees it disarmed.",
+            "properties": {
+              "note": {
+                "enum": [
+                  "activation_waits"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/AiRolloutWaitReason"
+              }
+            },
+            "required": [
+              "reason",
+              "note"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "note": {
+                "enum": [
+                  "agent_unreachable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "note"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "note": {
+                "enum": [
+                  "storage_maybe_insufficient"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "note"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "est_s": {
+                "format": "int64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "note": {
+                "enum": [
+                  "build_required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "note"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AiRolloutPreview": {
+        "properties": {
+          "applicable": {
+            "description": "The sysids that get the model, in target order.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "model_sha256": {
+            "type": "string"
+          },
+          "release_digest": {
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/AiRolloutTarget"
+            },
+            "type": "array"
+          },
+          "waves": {
+            "items": {
+              "$ref": "#/components/schemas/AiRolloutWave"
+            },
+            "type": "array"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_sha256",
+          "workload",
+          "release_digest",
+          "applicable",
+          "waves",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "AiRolloutRequest": {
+        "properties": {
+          "canary_sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_concurrent": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_failures": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_kbps": {
+            "description": "0 is unlimited.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_sha256": {
+            "type": "string"
+          },
+          "scheduled_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "strategy": {
+            "type": "object"
+          },
+          "targets": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "model_sha256",
+          "targets",
+          "strategy",
+          "max_concurrent",
+          "max_failures",
+          "max_kbps"
+        ],
+        "type": "object"
+      },
+      "AiRolloutStart": {
+        "properties": {
+          "expected": {
+            "description": "The preview's `applicable`.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "request": {
+            "$ref": "#/components/schemas/AiRolloutRequest"
+          }
+        },
+        "required": [
+          "request",
+          "expected"
+        ],
+        "type": "object"
+      },
+      "AiRolloutStarted": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AiRolloutJob"
+            },
+            "type": "array"
+          },
+          "rollout_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rollout_id",
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "AiRolloutTarget": {
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/AiRolloutTargetGroup"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/AiRolloutNote"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiRolloutExclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "simulated": {
+            "type": "boolean"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wave": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sysid",
+          "simulated",
+          "group",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "AiRolloutTargetGroup": {
+        "enum": [
+          "deployable",
+          "already_applied",
+          "excluded"
+        ],
+        "type": "string"
+      },
+      "AiRolloutWaitReason": {
+        "enum": [
+          "armed",
+          "armed_unknown",
+          "stale",
+          "link_lost"
+        ],
+        "type": "string"
+      },
+      "AiRolloutWave": {
+        "properties": {
+          "sysids": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "wave": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wave",
+          "sysids"
+        ],
+        "type": "object"
+      },
       "Airframe": {
         "oneOf": [
           {
@@ -9838,6 +10382,157 @@
         "summary": "Releases a companion device from its vehicle, then tells its agent to forget this GCS. The\nvehicle stays registered. Refused while the vehicle is armed, or live but last seen disarmed\ntoo long ago. A vehicle with no live link or never seen first gets 409 `confirm_required`\nwith `vehicle_name`, and the same call with `?confirm=<vehicle_name>` unpairs it. A released\ndevice changes nothing, and its agent is told again."
       }
     },
+    "/api/fleet/v1/drafts": {
+      "delete": {
+        "operationId": "delete_draft",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get_draft",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRolloutDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "put_draft",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiRolloutDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRolloutDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/fleet/v1/enrollments": {
       "post": {
         "operationId": "enroll",
@@ -11353,6 +12048,109 @@
           }
         ],
         "summary": "Every registered vehicle's readiness, by team, with one status per team. The same result the\napp stream sends as `fleet` `readiness` when it changes. A team is ready only when it has\nmembers and every one is ready; a vehicle that cannot be judged is `unknown`, never ready."
+      }
+    },
+    "/api/fleet/v1/rollouts": {
+      "post": {
+        "operationId": "start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiRolloutStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRolloutStarted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts the rollout the admin previewed. The plan is computed again, and one that no longer\nnames the vehicles the admin saw starts nothing."
+      }
+    },
+    "/api/fleet/v1/rollouts/preview": {
+      "post": {
+        "operationId": "preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiRolloutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRolloutPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/fleet/v1/rtk-profiles": {

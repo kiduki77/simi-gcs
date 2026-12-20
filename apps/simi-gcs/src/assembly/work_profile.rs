@@ -30,26 +30,29 @@ use utoipa::ToSchema;
 pub const KIND: &str = "ai_profile";
 const POLL_EVERY: Duration = Duration::from_secs(3);
 
-/// Opens the work profiles and the deploy engine that applies them.
+/// Opens the work profiles and the deploy engine that applies them, which runs `kinds` too.
 pub async fn open(
     store: Store,
     configs: VehicleConfigs,
     models: FleetModels,
     guard: ArmedGuard,
     transfer: Transfer,
+    kinds: Vec<Arc<dyn JobKindSpec>>,
 ) -> Result<(WorkProfiles, Engine), EngineError> {
     let profiles = WorkProfiles::new(store.clone(), configs, Arc::new(RegisteredModels(models)));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let mut all: Vec<Arc<dyn JobKindSpec>> = vec![Arc::new(AiProfileKind::new(
+        Arc::new(profiles.clone()),
+        Arc::clone(&clock),
+        POLL_EVERY,
+    ))];
+    all.extend(kinds);
     let engine = Engine::open(EngineParts {
         store,
         guard,
-        clock: Arc::clone(&clock),
+        clock,
         transfer,
-        kinds: vec![Arc::new(AiProfileKind::new(
-            Arc::new(profiles.clone()),
-            clock,
-            POLL_EVERY,
-        ))],
+        kinds: all,
     })
     .await?;
     Ok((profiles, engine))
