@@ -287,7 +287,7 @@ impl RehearsalBook {
 /// reason. `blocking` tells whether a zone the request carried needs an approval number.
 pub fn verdict(result: &RehearsalResult, blocking: impl Fn(&str) -> bool) -> Vec<FailReason> {
     let mut reasons = Vec::new();
-    let landed = matches!(result.outcome, studio::RehearsalOutcome::Completed)
+    let landed = matches!(result.outcome, studio::RehearsalOutcome::Completed {})
         && result.landing_battery_pct.is_some();
     if !landed {
         reasons.push(FailReason::Incomplete);
@@ -817,7 +817,7 @@ impl Rehearsals {
                     started = true;
                     Some((RunningPhase::Queued, None))
                 }
-                Ok(Some(RehearsalProgress::Queued)) => Some((RunningPhase::Queued, None)),
+                Ok(Some(RehearsalProgress::Queued {})) => Some((RunningPhase::Queued, None)),
                 Ok(Some(RehearsalProgress::Running { elapsed_s })) => {
                     Some((RunningPhase::Flying, Some(elapsed_s)))
                 }
@@ -976,8 +976,8 @@ fn world_for(packages: &[WorldPackage], reach: Bbox) -> studio::WorldRef {
 
 fn bound(bound: &VerticalBound) -> ZoneBound {
     match bound {
-        VerticalBound::Ground => ZoneBound::Ground,
-        VerticalBound::Unlimited => ZoneBound::Unlimited,
+        VerticalBound::Ground => ZoneBound::Ground {},
+        VerticalBound::Unlimited => ZoneBound::Unlimited {},
         VerticalBound::Amsl { m } => ZoneBound::Amsl { m: *m },
         VerticalBound::Agl { m } => ZoneBound::Agl { m: *m },
         VerticalBound::FlightLevel { level } => ZoneBound::FlightLevel { level: *level },
@@ -1225,7 +1225,7 @@ mod tests {
 
     fn landed() -> RehearsalResult {
         RehearsalResult {
-            outcome: RehearsalOutcome::Completed,
+            outcome: RehearsalOutcome::Completed {},
             min_terrain_clearance_m: 20.0,
             min_structure_clearance_m: Some(5.0),
             fence_breaches: Vec::new(),

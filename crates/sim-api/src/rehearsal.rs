@@ -173,8 +173,9 @@ pub struct RehearsalZone {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "ref", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ZoneBound {
-    Ground,
-    Unlimited,
+    // A struct variant: serde ignores `deny_unknown_fields` on a unit variant of a tagged enum.
+    Ground {},
+    Unlimited {},
     Amsl { m: f64 },
     Agl { m: f64 },
     FlightLevel { level: u16 },
@@ -197,7 +198,8 @@ pub struct WindA1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RehearsalProgress {
-    Queued,
+    // A struct variant: serde ignores `deny_unknown_fields` on a unit variant of a tagged enum.
+    Queued {},
     Running { elapsed_s: f64 },
     Finished { result: RehearsalResult },
 }
@@ -222,7 +224,8 @@ pub struct RehearsalResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RehearsalOutcome {
-    Completed,
+    // A struct variant: serde ignores `deny_unknown_fields` on a unit variant of a tagged enum.
+    Completed {},
     Failed { event: SimEvent },
 }
 
@@ -275,4 +278,53 @@ pub trait RehearsalPort: Send + Sync {
         &'a self,
         id: &'a RehearsalId,
     ) -> BoxFuture<'a, Result<RehearsalProgress, RehearsalError>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    use super::{RehearsalOutcome, RehearsalProgress, ZoneBound};
+
+    fn strict<T: DeserializeOwned + std::fmt::Debug>(bare: Value, extra: &str) {
+        serde_json::from_value::<T>(bare.clone()).unwrap_or_else(|e| panic!("{bare}: {e}"));
+        let mut added = bare.clone();
+        added[extra] = json!(true);
+        let parsed = serde_json::from_value::<T>(added.clone());
+        assert!(parsed.is_err(), "{added} parsed as {parsed:?}");
+    }
+
+    #[test]
+    fn field_less_variants_refuse_unknown_fields() {
+        strict::<RehearsalOutcome>(json!({ "kind": "completed" }), "aborted_midway");
+        strict::<RehearsalProgress>(json!({ "state": "queued" }), "position");
+        strict::<ZoneBound>(json!({ "ref": "ground" }), "m");
+        strict::<ZoneBound>(json!({ "ref": "unlimited" }), "m");
+    }
+
+    #[test]
+    fn field_less_variants_keep_their_wire_shape() {
+        let wire = [
+            (
+                serde_json::to_value(RehearsalOutcome::Completed {}),
+                json!({ "kind": "completed" }),
+            ),
+            (
+                serde_json::to_value(RehearsalProgress::Queued {}),
+                json!({ "state": "queued" }),
+            ),
+            (
+                serde_json::to_value(ZoneBound::Ground {}),
+                json!({ "ref": "ground" }),
+            ),
+            (
+                serde_json::to_value(ZoneBound::Unlimited {}),
+                json!({ "ref": "unlimited" }),
+            ),
+        ];
+        for (sent, expected) in wire {
+            assert_eq!(sent.unwrap(), expected);
+        }
+    }
 }
