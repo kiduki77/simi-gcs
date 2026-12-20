@@ -3,21 +3,26 @@
 use std::fmt;
 use std::io;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::AsyncRead;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
+/// The pipe the desktop shell serves the bridge on.
+pub const PIPE_NAME: &str = r"\\.\pipe\simi-gcs-assistant-bridge";
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// The most text one `out`, `err` or `stdin` frame carries. Escaped, it still fits a frame.
 pub const CHUNK_BYTES: usize = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Cli {
     Claude,
     Codex,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpRequest {
     pub url: String,
     pub credential: String,
@@ -25,7 +30,8 @@ pub struct McpRequest {
 }
 
 /// Every operation the shell runs. Nothing outside it parses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BridgeRequest {
     Status {
         cli: Cli,
@@ -54,7 +60,8 @@ pub enum BridgeRequest {
 
 /// What the server sends. An `open` request is parsed on its own, so an unknown operation refuses
 /// only its stream.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientFrame {
     Hello { v: u32 },
     Open { s: u32, request: Value },
@@ -64,7 +71,8 @@ pub enum ClientFrame {
 }
 
 /// What the shell sends.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerFrame {
     Hello {
         v: u32,
@@ -119,31 +127,65 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
-pub fn parse_request(_request: Value) -> Option<BridgeRequest> {
-    todo!()
+pub fn parse_request(request: Value) -> Option<BridgeRequest> {
+    serde_json::from_value(request).ok()
 }
 
-pub fn decode_client_frame(_body: &[u8]) -> Result<ClientFrame, WireError> {
-    todo!()
+pub fn decode_client_frame(body: &[u8]) -> Result<ClientFrame, WireError> {
+    serde_json::from_slice(body).map_err(|error| WireError::Malformed(error.to_string()))
 }
 
-pub fn decode_server_frame(_body: &[u8]) -> Result<ServerFrame, WireError> {
-    todo!()
+pub fn decode_server_frame(body: &[u8]) -> Result<ServerFrame, WireError> {
+    serde_json::from_slice(body).map_err(|error| WireError::Malformed(error.to_string()))
+}
+
+fn framed(body: &[u8]) -> io::Result<Vec<u8>> {
+    let length = u32::try_from(body.len())
+        .ok()
+        .filter(|_| body.len() <= MAX_FRAME_BYTES)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "frame over the cap"))?;
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(body);
+    Ok(out)
 }
 
 /// The frame with its length prefix.
-pub fn encode_client_frame(_frame: &ClientFrame) -> io::Result<Vec<u8>> {
-    todo!()
+pub fn encode_client_frame(frame: &ClientFrame) -> io::Result<Vec<u8>> {
+    framed(&serde_json::to_vec(frame).map_err(io::Error::other)?)
 }
 
 /// The frame with its length prefix.
-pub fn encode_server_frame(_frame: &ServerFrame) -> io::Result<Vec<u8>> {
-    todo!()
+pub fn encode_server_frame(frame: &ServerFrame) -> io::Result<Vec<u8>> {
+    framed(&serde_json::to_vec(frame).map_err(io::Error::other)?)
 }
 
 /// The body of the next frame, or `None` when the stream ends at a frame boundary.
 pub async fn read_frame<R: AsyncRead + Unpin>(
-    _reader: &mut R,
+    reader: &mut R,
 ) -> Result<Option<Vec<u8>>, WireError> {
-    todo!()
+    let mut head = [0u8; 4];
+    let first = reader.read(&mut head[..1]).await.map_err(WireError::Io)?;
+    if first == 0 {
+        return Ok(None);
+    }
+    reader
+        .read_exact(&mut head[1..])
+        .await
+        .map_err(WireError::Io)?;
+    let length = usize::try_from(u32::from_le_bytes(head)).unwrap_or(usize::MAX);
+    if length > MAX_FRAME_BYTES {
+        return Err(WireError::TooLarge(length));
+    }
+    // The body grows as it arrives, so a prefix that lies costs nothing.
+    let mut body = Vec::new();
+    reader
+        .take(u64::try_from(length).unwrap_or(u64::MAX))
+        .read_to_end(&mut body)
+        .await
+        .map_err(WireError::Io)?;
+    if body.len() != length {
+        return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
+    }
+    Ok(Some(body))
 }

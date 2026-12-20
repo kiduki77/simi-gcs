@@ -5,14 +5,19 @@
 
 mod connection;
 mod plan;
+mod spawn;
 mod vectors;
 mod wire;
 
 pub use connection::{Connection, MAX_LIVE_STREAMS, Step};
-pub use plan::{Allowed, FixedCommand, MCP_PATH, MCP_TOKEN_ENV, Plan, RunFile, fixed_args, plan};
+pub use plan::{
+    Allowed, CATALOG_FILE, FixedCommand, GCS_PORT, MCP_PATH, MCP_TOKEN_ENV, PROBE_HOME_DIR, Plan,
+    RunFile, fixed_args, plan,
+};
+pub use spawn::{Launch, Spawned, Tree, spawn};
 pub use vectors::test_vectors;
 pub use wire::{
-    BridgeRequest, CHUNK_BYTES, Cli, ClientFrame, MAX_FRAME_BYTES, McpRequest, PROTOCOL_VERSION,
-    ServerFrame, WireError, decode_client_frame, decode_server_frame, encode_client_frame,
-    encode_server_frame, parse_request, read_frame,
+    BridgeRequest, CHUNK_BYTES, Cli, ClientFrame, MAX_FRAME_BYTES, McpRequest, PIPE_NAME,
+    PROTOCOL_VERSION, ServerFrame, WireError, decode_client_frame, decode_server_frame,
+    encode_client_frame, encode_server_frame, parse_request, read_frame,
 };
