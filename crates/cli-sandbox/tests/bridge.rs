@@ -226,6 +226,34 @@ mod pipe_vectors {
             );
         }
 
+        let over_cap = refused
+            .iter()
+            .find(|case| {
+                case["request"]["mcp"]["tool_names"]
+                    .as_array()
+                    .is_some_and(|names| names.len() > 2)
+            })
+            .expect("a refusal for too many tool names");
+        assert_eq!(
+            over_cap["request"]["mcp"]["tool_names"]
+                .as_array()
+                .unwrap()
+                .len(),
+            129,
+            "the shell refuses a turn one name over its cap"
+        );
+        assert_eq!(over_cap["reason"], "invalid_argument:mcp.tool_names");
+        let mut at_cap = over_cap["request"].clone();
+        at_cap["mcp"]["tool_names"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(128);
+        let at_cap = parse_request(at_cap).expect("128 tool names parse");
+        assert!(
+            plan(&at_cap, &allowed, Path::new(RUN)).is_ok(),
+            "the shell plans a turn with 128 tool names"
+        );
+
         let fixed = &vectors["fixed_commands"];
         let mut checked = 0;
         let mut check = |key: &str, command: FixedCommand| {

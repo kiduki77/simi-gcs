@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cli_sandbox::bridge::Cli;
 use simi_gcs_shell::locator::{LocateEnv, locate};
-use simi_gcs_shell::pipe::service_sid;
+use simi_gcs_shell::pipe::{debug_sddl, pipe_sddl, service_sid};
 
 /// A PATH and a home whose files are exactly `files`.
 struct FakeEnv {
@@ -87,10 +87,26 @@ fn service_sid_is_computed_from_the_name() {
     }
 }
 
+#[test]
+fn the_pipe_dacl_is_exact() {
+    assert_eq!(
+        pipe_sddl(SIMI_GCS_SID),
+        format!("D:P(A;;0x12019f;;;{SIMI_GCS_SID})(A;;0x12019f;;;OW)"),
+        "release: protected; read and write for the service and the shell's own account only"
+    );
+    assert_eq!(
+        pipe_sddl(TRUSTED_INSTALLER_SID),
+        format!("D:P(A;;0x12019f;;;{TRUSTED_INSTALLER_SID})(A;;0x12019f;;;OW)")
+    );
+    assert_eq!(debug_sddl(), "D:P(A;;0x12019f;;;OW)");
+}
+
 #[cfg(windows)]
 mod windows {
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -100,7 +116,7 @@ mod windows {
         decode_server_frame, encode_client_frame, read_frame,
     };
     use serde_json::{Value, json};
-    use simi_gcs_shell::pipe::{BridgeContext, create_listener, debug_sddl, serve};
+    use simi_gcs_shell::pipe::{BridgeContext, create_listener, serve};
     use simi_gcs_shell::runner::{
         Control, RUN_DIR_PREFIX, RunContext, StreamIo, run_process_op, sweep_run_dirs,
     };
@@ -115,6 +131,8 @@ mod windows {
     /// How often a wait for an outside condition looks again. A wait has no deadline.
     const LOOK_AGAIN: Duration = Duration::from_millis(20);
     const ERROR_PIPE_BUSY: i32 = 231;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const WRITE_DAC: u32 = 0x0004_0000;
 
     fn pipe_name(test: &str) -> String {
         format!(
@@ -563,5 +581,43 @@ mod windows {
         let _silent = connect(&name).await;
         let mut next = connect(&name).await;
         greet(&mut next).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_operator_cannot_rewrite_the_pipe_dacl() {
+        let name = pipe_name("dacl");
+        let _listener = create_listener(&name, &pipe_sddl(TRUSTED_INSTALLER_SID))
+            .expect("the release DACL makes a pipe");
+        let error = OpenOptions::new()
+            .access_mode(WRITE_DAC)
+            .open(&name)
+            .expect_err("OWNER RIGHTS takes the owner's implicit WRITE_DAC away");
+        assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .expect("the shell's own account reads and writes the pipe");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_listener_keeps_accepting_under_the_service_dacl() {
+        let bin = fake_clis();
+        let runs = TempDir::new().unwrap();
+        let name = pipe_name("release-dacl");
+        let listener = create_listener(&name, &pipe_sddl(TRUSTED_INSTALLER_SID)).unwrap();
+        tokio::spawn(serve(
+            listener,
+            served(run_context(bin.path(), runs.path())),
+        ));
+
+        let mut first = connect(&name).await;
+        greet(&mut first).await;
+        drop(first);
+
+        let mut second = connect(&name).await;
+        greet(&mut second).await;
+        let mut third = connect(&name).await;
+        greet(&mut third).await;
     }
 }

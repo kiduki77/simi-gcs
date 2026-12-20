@@ -1,5 +1,5 @@
-//! The bridge pipe. Only the GCS service account reads and writes it; the shell's own account may
-//! only add instances.
+//! The bridge pipe. Only the GCS service account and the shell's own account read and write it; no
+//! other account and no remote machine does.
 
 use crate::runner::RunContext;
 
@@ -17,7 +17,7 @@ pub fn pipe_sddl(_service_sid: &str) -> String {
     todo!()
 }
 
-/// The pipe's DACL in debug builds: the shell's own account reads and writes it.
+/// The pipe's DACL in debug builds: only the shell's own account reads and writes it.
 pub fn debug_sddl() -> String {
     todo!()
 }
