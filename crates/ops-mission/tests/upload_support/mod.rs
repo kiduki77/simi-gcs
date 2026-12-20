@@ -8,6 +8,10 @@
 //! test acts between the safety push and the mission transaction without sleeping. Its mission
 //! clear (G4-11) is counted, can fail, and can be held the same way.
 //!
+//! The port's read answers the mission the vehicle holds: what the last send stored, or what a
+//! test put there in its place (another GCS's upload, the firmware's own rewrites). A read can be
+//! held or fail the same way a send can.
+//!
 //! Shared with `apps/simi-gcs/tests` through `#[path]`, so it uses no crate `simi-gcs` lacks.
 
 #![allow(dead_code)]
@@ -23,7 +27,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, header};
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AglLimit, Airborne, AltitudeLimit, LimitUnreadable, LinkEpoch, MissionError, Stamp, Sysid,
+    AglLimit, Airborne, AltitudeLimit, Downloaded, LimitUnreadable, LinkEpoch, MissionError, Stamp,
+    Sysid,
 };
 use ops_mission::http::FenceSource;
 use ops_mission::plan::PlanPoint;
@@ -42,7 +47,7 @@ use ops_mission::vworld::{Bbox, SpatialHost};
 use ops_mission::{Library, OrderedMission, PlanFences};
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator};
-use simi_mavlink::{MissionCodec, Profile, WireItem};
+use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, Profile, WireItem};
 use simi_store::{Durability, StoreError};
 use tempfile::TempDir;
 use tiff::encoder::{TiffEncoder, colortype};
@@ -55,6 +60,7 @@ use crate::safety_support::{FakeVehicle, Rig, S1, Vehicle, operator};
 pub const PREFIX: &str = "/api/ops/v1";
 pub const UPLOAD: &str = "/api/ops/v1/vehicles/1/mission";
 pub const UPLOADS: &str = "/api/ops/v1/vehicles/1/mission/uploads";
+pub const VERIFY: &str = "/api/ops/v1/vehicles/1/mission/verify";
 
 /// Where the vehicle stands: on [`GROUND_M`] in the tile N37 E127.
 pub const HOME: PlanPoint = PlanPoint {
@@ -256,6 +262,12 @@ pub struct FakeUploads {
     /// Sends that reached the port, counted before they are held.
     reached: watch::Sender<usize>,
     open: watch::Sender<bool>,
+    /// The mission the vehicle holds, in its seq order.
+    onboard: Mutex<Vec<WireItem>>,
+    download_faults: Mutex<VecDeque<MissionError>>,
+    /// Reads that reached the port, counted before they are held.
+    downloads: watch::Sender<usize>,
+    downloads_open: watch::Sender<bool>,
     clear_faults: Mutex<VecDeque<MissionError>>,
     /// Clears that reached the port, counted before they are held.
     clears: watch::Sender<usize>,
@@ -277,6 +289,10 @@ impl FakeUploads {
             faults: Mutex::new(VecDeque::new()),
             reached: watch::Sender::new(0),
             open: watch::Sender::new(true),
+            onboard: Mutex::new(Vec::new()),
+            download_faults: Mutex::new(VecDeque::new()),
+            downloads: watch::Sender::new(0),
+            downloads_open: watch::Sender::new(true),
             clear_faults: Mutex::new(VecDeque::new()),
             clears: watch::Sender::new(0),
             clear_open: watch::Sender::new(true),
@@ -359,6 +375,45 @@ impl FakeUploads {
         *self.states.lock().unwrap()
     }
 
+    /// The mission the vehicle holds.
+    pub fn onboard(&self) -> Vec<WireItem> {
+        self.onboard.lock().unwrap().clone()
+    }
+
+    /// The vehicle holds `items` from now on, as if another GCS uploaded them.
+    pub fn set_onboard(&self, items: Vec<WireItem>) {
+        *self.onboard.lock().unwrap() = items;
+    }
+
+    /// Changes the mission the vehicle holds in place.
+    pub fn edit_onboard(&self, edit: impl FnOnce(&mut Vec<WireItem>)) {
+        edit(&mut self.onboard.lock().unwrap());
+    }
+
+    /// The next reads fail with these, in order.
+    pub fn fail_downloads(&self, faults: impl IntoIterator<Item = MissionError>) {
+        self.download_faults.lock().unwrap().extend(faults);
+    }
+
+    pub fn hold_downloads(&self) {
+        self.downloads_open.send_replace(false);
+    }
+
+    pub fn release_downloads(&self) {
+        self.downloads_open.send_replace(true);
+    }
+
+    /// Reads that reached the port.
+    pub fn downloads(&self) -> usize {
+        *self.downloads.borrow()
+    }
+
+    /// Waits until `count` reads reached the port.
+    pub async fn downloads_reached(&self, count: usize) {
+        let mut downloads = self.downloads.subscribe();
+        let _ = downloads.wait_for(|downloads| *downloads >= count).await;
+    }
+
     fn current(&self) -> (Profile, Option<simi_mavlink::FirmwareVersion>, LinkEpoch) {
         let board = self.board.lock();
         let epoch = self.epoch.lock().unwrap().unwrap_or(board.epoch);
@@ -426,8 +481,41 @@ impl UploadVehicle for FakeUploads {
             let wire = MissionCodec::for_vehicle(profile, version)
                 .and_then(|codec| codec.encode(items))
                 .map_err(MissionError::Codec)?;
+            *self.onboard.lock().unwrap() = wire.clone();
             self.received.lock().unwrap().push(wire);
             Ok(())
+        })
+    }
+
+    fn download_mission(
+        &self,
+        id: Sysid,
+    ) -> BoxFuture<'_, Result<Downloaded<Vec<WireItem>>, MissionError>> {
+        assert_eq!(id.get(), S1);
+        Box::pin(async move {
+            self.downloads.send_modify(|downloads| *downloads += 1);
+            let mut open = self.downloads_open.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            if let Some(fault) = self.download_faults.lock().unwrap().pop_front() {
+                return Err(fault);
+            }
+            let wire: Vec<_> = self
+                .onboard()
+                .iter()
+                .enumerate()
+                .map(|(seq, item)| {
+                    item.to_wire(
+                        seq as u16,
+                        GCS_SYSTEM_ID,
+                        GCS_COMPONENT_ID,
+                        MissionKind::Mission,
+                    )
+                })
+                .collect();
+            let (profile, version, _) = self.current();
+            let decoded =
+                MissionCodec::for_vehicle(profile, version).and_then(|codec| codec.decode(&wire));
+            Ok(Downloaded { wire, decoded })
         })
     }
 
@@ -681,6 +769,11 @@ impl UploadRig {
         self.call("POST", UPLOAD, Some(body)).await
     }
 
+    /// `POST /vehicles/1/mission/verify`.
+    pub async fn verify(&self) -> (u16, Value) {
+        self.call("POST", VERIFY, None).await
+    }
+
     /// `DELETE /vehicles/1/mission`.
     pub async fn clear(&self) -> (u16, Value) {
         self.call("DELETE", UPLOAD, None).await
@@ -717,6 +810,40 @@ impl UploadRig {
             })
             .await
             .unwrap();
+    }
+
+    /// Replaces the recorded wire of upload `id`, as a test sets up a record the planner never
+    /// writes.
+    pub async fn rewrite_wire(&self, id: i64, wire: &Value) {
+        let text = wire.to_string();
+        self.rig
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "UPDATE mission_uploads SET wire_json = ?2 WHERE id = ?1",
+                    (id, text),
+                )
+                .map_err(StoreError::from)
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The text of `sql`'s first column in every row, as a test reads a column no route shows.
+    pub async fn texts(&self, sql: &'static str) -> Vec<Option<String>> {
+        self.rig
+            .store
+            .read(move |conn| {
+                let mut statement = conn.prepare(sql).map_err(StoreError::from)?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, Option<String>>(0))
+                    .map_err(StoreError::from)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(StoreError::from)?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await
+            .unwrap()
     }
 
     /// One region around [`HOME`] with every airspace layer fetched a day ago and complete,

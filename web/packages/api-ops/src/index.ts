@@ -1605,6 +1605,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/mission/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads the vehicle's mission and compares it with the newest upload it may hold. Holds the
+         *     vehicle's upload slot, so an upload and a verify of one vehicle never overlap. The verify runs
+         *     to its end even when the caller goes away.
+         */
+        post: operations["verify_vehicle_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/onboard-fence": {
         parameters: {
             query?: never;
@@ -3702,6 +3723,17 @@ export interface components {
          * @enum {string}
          */
         LandingRetrieval: "closing" | "late_companion_unreachable" | "late_listing_unreadable" | "late_sortie_not_offered" | "storage_insufficient" | "undetermined";
+        /** @description The last finished verify of one upload row. It speaks only for that row. */
+        LastVerify: {
+            /** @description The user name of who verified. */
+            actor: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_ms: number;
+            result: components["schemas"]["MissionVerdict"];
+        };
         /** @enum {string} */
         LayerKind: "airspace_blocking" | "airspace_advisory" | "building" | "road";
         /** @description What is kept of one layer in one region. */
@@ -4243,6 +4275,7 @@ export interface components {
             /** @description The logical items, every altitude above home, before the firmware's codec. */
             items: components["schemas"]["UploadedItem"][];
             lane_id?: string | null;
+            last_verify?: components["schemas"]["LastVerify"] | null;
             library_key: string;
             outcome: components["schemas"]["UploadOutcome"];
             /** Format: int32 */
@@ -4259,6 +4292,23 @@ export interface components {
             warnings: components["schemas"]["PlanIssue"][];
             /** @description The MISSION_ITEM_INT items the vehicle is sent, in their order. */
             wire: components["schemas"]["UploadedItem"][];
+        };
+        /** @description A verdict as an upload row keeps it. */
+        MissionVerdict: {
+            /** @enum {string} */
+            state: "match";
+        } | {
+            /** Format: int32 */
+            first_seq: number;
+            /** @enum {string} */
+            state: "differs";
+        };
+        MissionVerification: {
+            read: components["schemas"]["ReadMission"];
+            /** @description Whether this verify wrote the row's `last_verify`. */
+            recorded: boolean;
+            result: components["schemas"]["VerifyResult"];
+            upload?: components["schemas"]["MissionUploadRecord"] | null;
         };
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
@@ -5091,6 +5141,15 @@ export interface components {
         } | {
             /** @enum {string} */
             code: "unreadable";
+        };
+        /** @description The mission as the vehicle answered it. */
+        ReadMission: {
+            /** @description The codec's error code when `items` is `null`. */
+            decode_error?: string | null;
+            /** @description The logical items, `null` when the firmware's codec could not decode the wire. */
+            items?: components["schemas"]["UploadedItem"][] | null;
+            /** @description Every MISSION_ITEM_INT with the vehicle's own seq. */
+            wire: components["schemas"]["UploadedItem"][];
         };
         /** @description The fence and its parameters as read from the vehicle. */
         ReadbackView: {
@@ -6671,6 +6730,19 @@ export interface components {
          * @enum {string}
          */
         VerbName: "arm" | "disarm" | "takeoff" | "land" | "rtl" | "set_mode" | "change_speed" | "pause" | "continue" | "mission_start" | "set_current" | "goto" | "land_here" | "change_altitude" | "set_yaw" | "hold_yaw" | "capture" | "gimbal" | "point_gimbal_at" | "point_gimbal_clear" | "stop_tracking" | "motor_test" | "motor_stop";
+        /** @description What one verify found. `first_seq` is a wire seq: on ArduPilot the plan item's index plus one. */
+        VerifyResult: {
+            /** @enum {string} */
+            state: "match";
+        } | {
+            /** Format: int32 */
+            first_seq: number;
+            /** @enum {string} */
+            state: "differs";
+        } | {
+            /** @enum {string} */
+            state: "no_record";
+        };
         /** @enum {string} */
         VerticalDatum: "egm2008";
         /**
@@ -11295,6 +11367,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MissionUploadRecord"][];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    verify_vehicle_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionVerification"];
                 };
             };
             /** @description ErrorEnvelope */
