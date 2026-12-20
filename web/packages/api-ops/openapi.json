@@ -1073,6 +1073,152 @@
         ],
         "type": "string"
       },
+      "Building": {
+        "additionalProperties": false,
+        "properties": {
+          "footprint": {
+            "description": "The outline as a ring, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "height": {
+            "$ref": "#/components/schemas/StructureHeight"
+          },
+          "source": {
+            "$ref": "#/components/schemas/BuildingSource"
+          }
+        },
+        "required": [
+          "footprint",
+          "height",
+          "source"
+        ],
+        "type": "object"
+      },
+      "BuildingCandidates": {
+        "properties": {
+          "buildings": {
+            "items": {
+              "$ref": "#/components/schemas/Building"
+            },
+            "type": "array"
+          },
+          "complete": {
+            "description": "Whether the data names every building in the area. See the module notes.",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/BuildingsFrom"
+          },
+          "unknown_height": {
+            "description": "Footprints with no height in the data. Draw one as a manual building to capture it.",
+            "items": {
+              "$ref": "#/components/schemas/UnmeasuredBuilding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "buildings",
+          "unknown_height",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "BuildingSource": {
+        "oneOf": [
+          {
+            "description": "An imported world package's building layer, by package id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "world_package"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A V-World building layer kept on this PC, fetched at `fetched_at` (Unix milliseconds).",
+            "properties": {
+              "feature_id": {
+                "type": "string"
+              },
+              "fetched_at": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "vworld"
+                ],
+                "type": "string"
+              },
+              "layer": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "layer",
+              "feature_id",
+              "fetched_at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Drawn by the operator.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "manual"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BuildingsFrom": {
+        "description": "Which data the buildings came from.",
+        "enum": [
+          "world_package",
+          "vworld",
+          "none"
+        ],
+        "type": "string"
+      },
+      "BuildingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "site": {
+            "description": "The site ring as drawn, not closed.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "type": "object"
+      },
       "CacheFill": {
         "properties": {
           "cleared_at_ms": {
@@ -1204,6 +1350,14 @@
           "gimbal_yaw_deg": {
             "format": "double",
             "type": "number"
+          },
+          "nose_deg": {
+            "description": "The heading the nose keeps on the line, degrees clockwise from true north. `null` follows\nthe path.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "to": {
             "$ref": "#/components/schemas/PlanPoint"
@@ -1417,6 +1571,29 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StructureCapture",
+                "description": "Rings around one building at several heights, and facade passes on chosen walls (MIS-39)."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "building_orbit"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "Rings around one building at several heights, and facade passes on chosen walls (MIS-39)."
           }
         ]
       },
@@ -1429,7 +1606,7 @@
             "type": "integer"
           },
           "gaps": {
-            "description": "Where the site is seen by fewer photos than the target, each the outer ring of one area.",
+            "description": "Where the site's ground is seen by fewer photos than the target, each the outer ring of\none area.",
             "items": {
               "items": {
                 "$ref": "#/components/schemas/PlanPoint"
@@ -1439,10 +1616,18 @@
             "type": "array"
           },
           "meets_targets": {
-            "description": "No gap, and every overlap within 1 % of its target or above.",
+            "description": "No gap, every overlap within 1 % of its target or above, and for building rings every wall\nsample seen by `min_views` photos and every ring's median GSD at the target or finer.",
             "type": "boolean"
           },
+          "rings": {
+            "description": "The wall rings, each judged on the band of wall it is planned for.",
+            "items": {
+              "$ref": "#/components/schemas/RingStat"
+            },
+            "type": "array"
+          },
           "surfaces": {
+            "description": "`ground` when a grid profile flies, `roof` and `facade` when building rings fly.",
             "items": {
               "$ref": "#/components/schemas/SurfaceStat"
             },
@@ -3828,6 +4013,28 @@
         ],
         "type": "object"
       },
+      "FacadePass": {
+        "additionalProperties": false,
+        "properties": {
+          "standoff_m": {
+            "description": "From the wall to the rows, as for rings.",
+            "format": "double",
+            "type": "number"
+          },
+          "wall": {
+            "description": "The wall's two ends, on the outline.",
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "wall",
+          "standoff_m"
+        ],
+        "type": "object"
+      },
       "FailReason": {
         "enum": [
           "incomplete",
@@ -5627,6 +5834,45 @@
           "disabled"
         ],
         "type": "string"
+      },
+      "HeightBasis": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "measured"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`floors` times [`FLOOR_HEIGHT_M`]: an estimate.",
+            "properties": {
+              "floors": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "estimated_from_floors"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "floors",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "HeightDatum": {
         "enum": [
@@ -9490,6 +9736,102 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "A wall ring of the `building`th building profile, from the lowest.",
+            "properties": {
+              "building": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "ring"
+                ],
+                "type": "string"
+              },
+              "ring": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "building",
+              "ring",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The top ring of a building, looking down at its roof edge.",
+            "properties": {
+              "building": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "roof_ring"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "building",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "One row of a facade pass, from the lowest.",
+            "properties": {
+              "building": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "facade": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "facade"
+                ],
+                "type": "string"
+              },
+              "row": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "building",
+              "facade",
+              "row",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No photos: a climb or descent in place above a ring or facade pass's start or end, or the\nway between them above the roofs.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "transit"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -9789,6 +10131,7 @@
           "survey_altitude_out_of_range",
           "capture_profiles_unsupported",
           "capture_trigger_too_fast",
+          "structure_clearance_violation",
           "share_grid_invalid",
           "share_too_thin",
           "share_disjoint",
@@ -10114,7 +10457,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PlanPoint",
-                "description": "The home a `fixed` altitude is above. `null` when following the terrain."
+                "description": "The home a `fixed` altitude is above. `null` when following the terrain, and for\nbuilding rings, which fly above sea level."
               },
               {
                 "type": "null"
@@ -11730,6 +12073,98 @@
         },
         "required": [
           "revisions"
+        ],
+        "type": "object"
+      },
+      "RingSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "standoff_m": {
+            "description": "From the outline to the ring: 5 to 200 m, and no farther than a level photo keeps the\ntarget GSD.",
+            "format": "double",
+            "type": "number"
+          },
+          "top_pitch_deg": {
+            "description": "The top ring's gimbal toward the roof edge, −80 to −20.",
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_overlap": {
+            "description": "Of one ring's band of wall with the next, above 0 and below 1.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "standoff_m",
+          "vertical_overlap",
+          "top_pitch_deg"
+        ],
+        "type": "object"
+      },
+      "RingStat": {
+        "additionalProperties": false,
+        "description": "One wall ring of one building, sampled on its band of wall.",
+        "properties": {
+          "building": {
+            "description": "The building's place among the capture's building profiles, from 0.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "front_overlap": {
+            "description": "Along the ring, from the photo distance against one photo's width on the wall.",
+            "format": "double",
+            "type": "number"
+          },
+          "gsd_m_per_px": {
+            "description": "The finest GSD this ring's photos give each sample of its band: minimum, median and\nmaximum. `null` when they see none.",
+            "items": false,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "min_views": {
+            "description": "The fewest photos, of every pass, that see one sample of its band.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ring": {
+            "description": "From the lowest, from 0.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vertical_overlap": {
+            "description": "With the ring above it, or below it for the top ring. `null` when one ring covers the\nwall.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "building",
+          "ring",
+          "front_overlap",
+          "min_views"
         ],
         "type": "object"
       },
@@ -13676,6 +14111,47 @@
         ],
         "type": "object"
       },
+      "StructureCapture": {
+        "additionalProperties": false,
+        "properties": {
+          "building": {
+            "$ref": "#/components/schemas/Building"
+          },
+          "facades": {
+            "description": "Facade passes; none unless listed.",
+            "items": {
+              "$ref": "#/components/schemas/FacadePass"
+            },
+            "type": "array"
+          },
+          "rings": {
+            "$ref": "#/components/schemas/RingSpec"
+          }
+        },
+        "required": [
+          "building",
+          "rings"
+        ],
+        "type": "object"
+      },
+      "StructureHeight": {
+        "additionalProperties": false,
+        "description": "Above the ground the building stands on.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/HeightBasis"
+          },
+          "m": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "m",
+          "basis"
+        ],
+        "type": "object"
+      },
       "SubscribeRefusal": {
         "description": "Why a subscription was refused. The one before it stays.",
         "enum": [
@@ -13823,7 +14299,7 @@
         "additionalProperties": false,
         "properties": {
           "front_overlap": {
-            "description": "The lowest of the passes' front overlaps.",
+            "description": "The lowest of the passes' front overlaps. For walls and roofs, along the rings and rows.",
             "format": "double",
             "type": "number"
           },
@@ -13859,7 +14335,7 @@
             "type": "integer"
           },
           "side_overlap": {
-            "description": "The lowest of the passes' side overlaps.",
+            "description": "The lowest of the passes' side overlaps. For walls, between rings and rows one above the\nother, 1 when one band covers the wall. For roofs 0: one ring per building sees a roof.",
             "format": "double",
             "type": "number"
           }
@@ -15004,6 +15480,25 @@
           "unreadable"
         ],
         "type": "string"
+      },
+      "UnmeasuredBuilding": {
+        "description": "A building the data names without a height.",
+        "properties": {
+          "footprint": {
+            "items": {
+              "$ref": "#/components/schemas/PlanPoint"
+            },
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/BuildingSource"
+          }
+        },
+        "required": [
+          "footprint",
+          "source"
+        ],
+        "type": "object"
       },
       "Unresolved": {
         "properties": {
@@ -16541,7 +17036,7 @@
             "type": "array"
           },
           "profiles": {
-            "description": "Exactly one in this build. Combinations come with G4-33.",
+            "description": "One grid profile, or one building ring profile per building. Combinations come with G4-33.",
             "items": {
               "$ref": "#/components/schemas/CaptureProfile"
             },
@@ -19091,7 +19586,62 @@
             "session": []
           }
         ],
-        "summary": "Plans a world capture of one site: its passes, its photo points, the quality report, and the\nplan step that flies them with its capture manifest. Reshoots do not come in here (G4-34)."
+        "summary": "Plans a world capture of one site: its passes, its photo points, the quality report, and the\nplan step that flies them with its capture manifest. Building rings are judged against the\nbuildings kept on this PC. Reshoots do not come in here (G4-34)."
+      }
+    },
+    "/api/ops/v1/missions/world-capture/buildings": {
+      "post": {
+        "operationId": "world_capture_buildings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingCandidates"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`survey_area_invalid` or `building_layer_unreadable`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The buildings in and around a world capture site with their footprints, heights and sources:\nimported world packages' building layers first, else the V-World building layers kept on this\nPC. Never calls V-World."
       }
     },
     "/api/ops/v1/missions/{key}": {
