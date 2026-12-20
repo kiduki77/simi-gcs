@@ -12,6 +12,7 @@ pub mod check;
 pub mod clearance;
 pub mod delete;
 mod events;
+pub mod files;
 pub mod index;
 pub mod inefficiency;
 mod lineage;
@@ -280,6 +281,29 @@ pub fn lineage_routes(
             },
         )
         .with_state(lineage::Lineage { store, context })
+}
+
+/// `POST /sorties/{device_id}/{sortie_id}/files/{name}/ticket` and `GET /files/{ticket}`, to nest
+/// under `/api/ops/v1`. An operator asks for a ticket; the ticket alone opens its one file.
+pub fn file_routes(files: files::Files) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(files::issue_ticket),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a read ticket for one held file"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(files::serve_file),
+            RouteSpec {
+                auth: Auth::Public,
+                audit: Audit::NotAudited("the ticket is the authority; read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(files)
 }
 
 /// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
