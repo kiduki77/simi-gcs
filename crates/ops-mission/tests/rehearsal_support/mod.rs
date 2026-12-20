@@ -492,20 +492,19 @@ impl RehearsalRig {
         body.as_array().expect("a list of rehearsals").clone()
     }
 
-    /// The view of `id` on the book the stream reads, once `done` holds for it. Gives up after
-    /// twice the rehearsal's [`DEADLINE`], which a stopped clock reaches at once when nothing
-    /// else can move.
+    /// The view of `id` on the book the stream reads, once `done` holds for it. Waits on the
+    /// book alone: a stopped clock jumps to the next timer while a store write runs on its own
+    /// thread, so a timer here would fire before the row the rehearsal writes first.
     pub async fn until(&self, id: &str, done: impl Fn(&Value) -> bool) -> Value {
         let mut book = self.rehearsals.subscribe();
-        let wait = book.wait_for(|book| {
-            book.views().iter().any(|view| {
-                let view = serde_json::to_value(view).unwrap();
-                view["id"] == id && done(&view)
+        let found = book
+            .wait_for(|book| {
+                book.views().iter().any(|view| {
+                    let view = serde_json::to_value(view).unwrap();
+                    view["id"] == id && done(&view)
+                })
             })
-        });
-        let found = tokio::time::timeout(DEADLINE * 2, wait)
             .await
-            .unwrap_or_else(|_| panic!("rehearsal {id} never reached the state on the book"))
             .expect("the book lives as long as the rig");
         found
             .views()
