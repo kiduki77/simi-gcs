@@ -7,7 +7,8 @@ a shutter log, and four photos whose EXIF holds the exposure. SITL's GNSS report
 GNSS quality lines the drone would log under RTK are written as they would be: rtk_fixed over the first
 two photos and rtk_float over the last two. After the disarm the landing job and an admin retrieval
 hold every file, and an export of the sortie is opened: `captures.jsonl` names each photo once, in
-shutter order, every record places its photo in time and position, and every float photo scores a pose
+shutter order, every record places its photo in time and position and names the mission item current at
+its shutter, and every float photo scores a pose
 below every fixed photo's, with the reason rtk_float.
 """
 
@@ -93,7 +94,8 @@ def sortie_files(epoch_ns: int) -> dict[str, tuple[str, bytes]]:
         return {"t_ns": epoch_ns + fc, "domain": "gps_utc", "method": "fc_telemetry", "sigma_ns": MS}
 
     channels: dict[str, list[dict]] = {name: [] for name in (
-        "vehicle.position", "vehicle.attitude", "vehicle.velocity", "gimbal.0.attitude", "gnss.0.quality")}
+        "vehicle.position", "vehicle.attitude", "vehicle.velocity", "gimbal.0.attitude", "gnss.0.quality",
+        "mission.current")}
     for i, shutter in enumerate(SHUTTERS):
         fix, h_acc, v_acc = FIXES[i]
         for step in range(-10, 11):
@@ -105,6 +107,7 @@ def sortie_files(epoch_ns: int) -> dict[str, tuple[str, bytes]]:
                 "vehicle.velocity": {"vn": 5.0, "ve": 0.0, "vd": 0.0},
                 "gimbal.0.attitude": {"q": [0.7071067811865476, 0.0, -0.7071067811865476, 0.0], "frame": "earth"},
                 "gnss.0.quality": {"fix_type": fix, "h_acc_m": h_acc, "v_acc_m": v_acc, "satellites": 20, "hdop": 0.6},
+                "mission.current": {"seq": i + 1},
             }
             for name, v in values.items():
                 channels[name].append({"t": stamp(fc), "fc_boot_ns": fc, "v": v})
@@ -211,6 +214,8 @@ def test_an_export_carries_one_record_per_photo_and_float_scores_lower(name, sit
             assert record["position"]["h_ellipsoid_m"] > record["position"]["alt_amsl_m"], \
                 "EGM2008 N over Korea is positive"
             assert record["exposure"]["shutter_s"] == 0.001, record
+            assert record["plan_point"] == {"upload_id": None, "mission_seq": record["seq"] + 1}, \
+                "the mission item current at the shutter; no plan was uploaded"
         fixed = [r["confidence"]["pose"] for r in records[:2]]
         floating = [r["confidence"]["pose"] for r in records[2:]]
         assert max(floating) < min(fixed), f"float {floating} below fixed {fixed}"
