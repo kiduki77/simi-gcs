@@ -34,7 +34,6 @@ from parity.e2e.scenarios.auto_retrieval_after_landing import (
     arm,
     command,
     in_agent,
-    jobs,
     ready,
 )
 from parity.e2e.scenarios.channels_and_captures import enroll
@@ -153,6 +152,12 @@ def write_manifest(stack, files: dict[str, tuple[str, bytes]]) -> None:
     }
     in_agent(stack, f"cat > {SHELF}/{SORTIE}/sortie.json && chmod -R a+rwX {SHELF}/{SORTIE}",
              json.dumps(manifest).encode()).check_returncode()
+
+
+def jobs(gcs: Gcs, sysid: int) -> list[dict]:
+    status, page = gcs.call("GET", f"/api/ops/v1/retrievals?sysid={sysid}")
+    assert status == 200, page
+    return [j for j in page["jobs"] if j["sortie_id"] == SORTIE]
 
 
 def landing_verified(gcs: Gcs, sysid: int) -> None:
