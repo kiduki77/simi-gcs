@@ -1654,6 +1654,8 @@ export interface components {
             /** Format: int64 */
             scheduled_at?: number | null;
             status: components["schemas"]["RolloutStatus"];
+            /** @description The drone software version a `software` rollout installs. */
+            version?: string | null;
             workload?: string | null;
         };
         /** @description A random UUID, so an id is never reused after a delete. */

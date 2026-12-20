@@ -60,6 +60,8 @@ pub struct RolloutSummary {
     /// From the first job's payload.
     pub model_sha256: Option<String>,
     pub workload: Option<String>,
+    /// The drone software version a `software` rollout installs.
+    pub version: Option<String>,
     pub counts: JobCounts,
 }
 
@@ -81,6 +83,7 @@ impl RolloutSummary {
             scheduled_at: rollout.policy.scheduled_at,
             model_sha256: text("model_sha256"),
             workload: text("workload"),
+            version: text("version"),
             counts: JobCounts::of(jobs),
         }
     }
