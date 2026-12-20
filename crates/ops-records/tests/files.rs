@@ -304,7 +304,11 @@ async fn unsatisfiable_range_is_416() {
     let past = ranged(&gcs, &url, "bytes=1000-").await;
     assert_eq!(past.status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(past.header("content-range"), Some("bytes */1000"));
-    assert!(past.body.is_empty(), "a 416 carries no bytes of the file");
+    assert_eq!(
+        past.json(),
+        json!({"code": "request_failed", "status": 416, "params": {}}),
+        "a 416 carries the error envelope, no bytes of the file"
+    );
 
     for range in ["bytes=x-", "bytes=0-1,5-6"] {
         let whole = ranged(&gcs, &url, range).await;
