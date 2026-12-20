@@ -94,12 +94,15 @@ class Listener:
             return self.current, list(self.reached), self.photos
 
     def mark(self) -> tuple[int, int]:
+        """Where `passed_since` counts from. The item current now counts once MISSION_CURRENT moves
+        past it."""
         with self._lock:
-            return len(self.reached), len(self.currents)
+            return len(self.reached), max(len(self.currents) - 1, 0)
 
     def passed_since(self, mark: tuple[int, int]) -> set[int]:
-        """Items reported reached since `mark`, and items MISSION_CURRENT moved past since then: a
-        reconnect may lose a MISSION_ITEM_REACHED, never the progress after it."""
+        """Items reported reached since `mark`, and items MISSION_CURRENT moved past since then.
+        PX4 streams the last reached item, so a waypoint right before a DO item can show only as
+        that DO item, and a reconnect may lose a report; the progress after it stays."""
         with self._lock:
             reached = set(self.reached[mark[0]:])
             currents = self.currents[mark[1]:]
