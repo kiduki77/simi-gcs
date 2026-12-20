@@ -7746,6 +7746,25 @@
         ],
         "type": "object"
       },
+      "MissionResumed": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/ResumePlan"
+          },
+          "steps": {
+            "description": "The steps that went out, in order.",
+            "items": {
+              "$ref": "#/components/schemas/ResumeStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "steps"
+        ],
+        "type": "object"
+      },
       "MissionRevision": {
         "allOf": [
           {
@@ -11479,6 +11498,106 @@
         "enum": [
           "rtl",
           "land"
+        ],
+        "type": "string"
+      },
+      "ResumePlan": {
+        "description": "Where the mission resumes. Item numbers are PX4 wire seqs.",
+        "properties": {
+          "fc_item": {
+            "description": "MISSION_CURRENT's item.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "The survey line the resume item is on, from 1. `null` outside every line.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lines_remaining": {
+            "description": "Lines that end at or after the resume item.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resume_item": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rewound_from": {
+            "description": "`fc_item` when the resume item was rewound to a line start, `null` otherwise.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_lines": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "description": "The upload row the vehicle's mission matched. `null` when `unverified`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ResumeVerification"
+          }
+        },
+        "required": [
+          "resume_item",
+          "fc_item",
+          "lines_remaining",
+          "total_lines",
+          "verification"
+        ],
+        "type": "object"
+      },
+      "ResumeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_unverified": {
+            "description": "The operator resumes a mission this GCS has no upload record of.",
+            "type": "boolean"
+          },
+          "from_item": {
+            "description": "The item the operator saw as the resume item: the plan's `resume_item`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_item"
+        ],
+        "type": "object"
+      },
+      "ResumeStep": {
+        "description": "One step of a resume.",
+        "enum": [
+          "set_current",
+          "set_mode",
+          "arm",
+          "mission_start"
+        ],
+        "type": "string"
+      },
+      "ResumeVerification": {
+        "enum": [
+          "match",
+          "unverified"
         ],
         "type": "string"
       },
@@ -22668,6 +22787,70 @@
           }
         ],
         "summary": "Uploads one lane of a saved plan revision to the vehicle once every check of spec appendix C\npassed and the safety values were pushed and read back. The upload runs to its end even when\nthe caller goes away."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/resume": {
+      "post": {
+        "operationId": "resume_vehicle_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionResumed"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Resumes the PX4 mission the vehicle holds from the item the server judges, once the vehicle\nlanded and disarmed (MIS-26). Holds the vehicle's upload slot to the end; the resume runs to\nits end even when the caller goes away."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/mission/safety": {

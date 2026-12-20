@@ -153,6 +153,10 @@ impl MissionTransfer for Vehicle {
             Ok(())
         })
     }
+
+    fn set_mission_current(&self, _: Sysid, _: u16) -> BoxFuture<'_, Result<(), MissionError>> {
+        unimplemented!("fences only")
+    }
 }
 
 impl LinkControl for Vehicle {

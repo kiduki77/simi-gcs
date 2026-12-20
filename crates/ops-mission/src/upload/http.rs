@@ -1,5 +1,5 @@
 //! `POST /vehicles/{sysid}/mission`, `DELETE /vehicles/{sysid}/mission`,
-//! `POST /vehicles/{sysid}/mission/verify` and
+//! `POST /vehicles/{sysid}/mission/verify`, `POST /vehicles/{sysid}/mission/resume` and
 //! `GET /vehicles/{sysid}/mission/uploads` under `/api/ops/v1`.
 
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, HttpError, Role, R
 use simi_store::Store;
 use utoipa::{IntoParams, ToSchema};
 
+use super::resume::{MissionResumed, ResumeRequest, resume};
 use super::verify::{MissionVerification, VerifyError, verify};
 use super::{
     MissionUploadRecord, UploadError, UploadGate, UploadOrder, UploadSlots, UploadVehicle, clear,
@@ -71,6 +72,11 @@ pub fn routes(api: UploadApi) -> Routes {
         audit: Audit::NotAudited("the clear writes its own row with the sysid"),
         assistant: AssistantClass::Forbidden,
     };
+    let resume = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("the resume writes its own row with the sysid"),
+        assistant: AssistantClass::Forbidden,
+    };
     let list = RouteSpec {
         auth: Auth::Session(Role::Operator),
         audit: Audit::NotAudited("read only"),
@@ -80,6 +86,7 @@ pub fn routes(api: UploadApi) -> Routes {
         .route(simi_http::handler!(upload_vehicle_mission), upload)
         .route(simi_http::handler!(verify_vehicle_mission), verify)
         .route(simi_http::handler!(clear_vehicle_mission), clear)
+        .route(simi_http::handler!(resume_vehicle_mission), resume)
         .route(simi_http::handler!(list_vehicle_uploads), list)
         .with_state(Uploads {
             api,
@@ -235,6 +242,33 @@ async fn clear_vehicle_mission(
     };
     match tokio::spawn(work).await {
         Ok(cleared) => Ok(cleared.map(|()| StatusCode::NO_CONTENT)?),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// Resumes the PX4 mission the vehicle holds from the item the server judges, once the vehicle
+/// landed and disarmed (MIS-26). Holds the vehicle's upload slot to the end; the resume runs to
+/// its end even when the caller goes away.
+#[utoipa::path(post, path = "/vehicles/{sysid}/mission/resume",
+    params(("sysid" = u8, Path)), request_body = ResumeRequest,
+    responses((status = 200, body = MissionResumed)))]
+async fn resume_vehicle_mission(
+    actor: Actor,
+    State(uploads): State<Uploads>,
+    Path(sysid): Path<u8>,
+    body: Bytes,
+) -> Result<Json<MissionResumed>, ApiError> {
+    let body: ResumeRequest = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::from(HttpError::Status(StatusCode::BAD_REQUEST)))?;
+    let sysid = Sysid::new(sysid).ok_or(UploadError::UnknownVehicle)?;
+    let slot = uploads.slots.take(sysid).ok_or(UploadError::Busy)?;
+    let work = async move {
+        let resumed = resume(&uploads.api, sysid, actor, body).await;
+        drop(slot);
+        resumed
+    };
+    match tokio::spawn(work).await {
+        Ok(resumed) => Ok(Json(resumed?)),
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }

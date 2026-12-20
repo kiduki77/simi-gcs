@@ -1,11 +1,13 @@
-//! The server's own command sequencers (spec OPS-09, FLT-11): land_here waits for a goto to arrive
-//! and lands, and a pad order holds vehicles so that they climb and land in layer order. Each
+//! The server's own command sequencers (spec OPS-09, FLT-11, MIS-26): land_here waits for a goto
+//! to arrive and lands, a pad order holds vehicles so that they climb and land in layer order, and
+//! a resume flies a landed PX4 vehicle's mission again from the item judged. Each
 //! waits on the fleet `watch` and issues through the [`Commander`](crate::Commander) with its own
 //! [`CommandSource`](crate::CommandSource).
 
 pub mod http;
 pub(crate) mod land_here;
 pub(crate) mod pad_order;
+pub(crate) mod resume;
 
 use std::time::Instant;
 
@@ -106,6 +108,8 @@ impl Seen {
 
 #[cfg(test)]
 mod tests {
+    use ops_api::MissionState;
+
     use super::*;
 
     #[test]
@@ -116,6 +120,7 @@ mod tests {
             MissionCurrent {
                 seq: 1,
                 total: Some(3),
+                state: MissionState::Unknown,
             },
             profile(Firmware::ArduPilot),
         );
@@ -124,6 +129,7 @@ mod tests {
             MissionCurrent {
                 seq: 1,
                 total: Some(3),
+                state: MissionState::Unknown,
             },
             profile(Firmware::Px4),
         );
@@ -131,11 +137,13 @@ mod tests {
         let one_item = MissionCurrent {
             seq: 0,
             total: Some(1),
+            state: MissionState::Unknown,
         };
         assert_eq!(MissionProgress::of(one_item, profile(Firmware::Px4)), None);
         let unknown = MissionCurrent {
             seq: 1,
             total: Some(3),
+            state: MissionState::Unknown,
         };
         assert_eq!(MissionProgress::of(unknown, Profile::Unresolved), None);
     }

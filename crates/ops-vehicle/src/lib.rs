@@ -43,4 +43,5 @@ pub use readiness::{
     UnknownCause,
 };
 pub use sequencer::pad_order::Layer;
+pub use sequencer::resume::{ResumeFault, ResumeStage, ResumeStopped};
 pub use status::derive_status;

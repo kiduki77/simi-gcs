@@ -389,6 +389,16 @@ impl PadOrders {
         Ok(())
     }
 
+    /// Spec A-22 for a mission resume (G4-12): a vehicle an order flies stays the order's.
+    pub fn resume_gate(&self, sysid: Sysid) -> Result<(), RejectReason> {
+        match self.lock().member(sysid) {
+            Some((_, member)) => Err(RejectReason::PadOrderHeld {
+                waiting_for: member.waiting_for.map(|blocker| blocker.sysid),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Spec A-22 for one of `order`'s own steps about to be sent: true while `order` still flies
     /// the vehicle and `vehicle`, its snapshot now, does not show it taken over. A takeover
     /// releases it.

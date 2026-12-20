@@ -1609,6 +1609,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/mission/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resumes the PX4 mission the vehicle holds from the item the server judges, once the vehicle
+         *     landed and disarmed (MIS-26). Holds the vehicle's upload slot to the end; the resume runs to
+         *     its end even when the caller goes away.
+         */
+        post: operations["resume_vehicle_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/mission/safety": {
         parameters: {
             query?: never;
@@ -4294,6 +4315,11 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        MissionResumed: {
+            plan: components["schemas"]["ResumePlan"];
+            /** @description The steps that went out, in order. */
+            steps: components["schemas"]["ResumeStep"][];
+        };
         MissionRevision: components["schemas"]["RevisionInfo"] & {
             plan: components["schemas"]["MissionPlan"];
         };
@@ -5449,6 +5475,55 @@ export interface components {
         };
         /** @enum {string} */
         ReserveAction: "rtl" | "land";
+        /** @description Where the mission resumes. Item numbers are PX4 wire seqs. */
+        ResumePlan: {
+            /**
+             * Format: int32
+             * @description MISSION_CURRENT's item.
+             */
+            fc_item: number;
+            /**
+             * Format: int32
+             * @description The survey line the resume item is on, from 1. `null` outside every line.
+             */
+            line?: number | null;
+            /**
+             * Format: int32
+             * @description Lines that end at or after the resume item.
+             */
+            lines_remaining: number;
+            /** Format: int32 */
+            resume_item: number;
+            /**
+             * Format: int32
+             * @description `fc_item` when the resume item was rewound to a line start, `null` otherwise.
+             */
+            rewound_from?: number | null;
+            /** Format: int32 */
+            total_lines: number;
+            /**
+             * Format: int64
+             * @description The upload row the vehicle's mission matched. `null` when `unverified`.
+             */
+            upload_id?: number | null;
+            verification: components["schemas"]["ResumeVerification"];
+        };
+        ResumeRequest: {
+            /** @description The operator resumes a mission this GCS has no upload record of. */
+            confirm_unverified?: boolean;
+            /**
+             * Format: int32
+             * @description The item the operator saw as the resume item: the plan's `resume_item`.
+             */
+            from_item: number;
+        };
+        /**
+         * @description One step of a resume.
+         * @enum {string}
+         */
+        ResumeStep: "set_current" | "set_mode" | "arm" | "mission_start";
+        /** @enum {string} */
+        ResumeVerification: "match" | "unverified";
         /** @description A retrieval job as the routes and the stream show it. */
         RetrievalJob: {
             /** Format: int64 */
@@ -11702,6 +11777,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resume_vehicle_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionResumed"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

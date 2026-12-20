@@ -778,3 +778,42 @@ async fn preview_rally_download_holds_mission_slot() {
     );
     rally.abort();
 }
+
+#[tokio::test(start_paused = true)]
+#[expect(
+    deprecated,
+    reason = "PX4 moves the current item only by MISSION_SET_CURRENT"
+)]
+async fn set_mission_current_sends_one_message_under_the_mission_slot() {
+    use simi_mavlink::mavlink::dialects::ardupilotmega::MISSION_SET_CURRENT_DATA;
+
+    let (manager, vehicle) = vehicle(MavAutopilot::MAV_AUTOPILOT_PX4, PX4_1_18).await;
+    let before = vehicle.fake.sent().len();
+    assert_eq!(manager.set_mission_current(sysid11(), 4).await, Ok(()));
+    settle_all().await;
+    let sent: Vec<_> = vehicle.fake.sent()[before..]
+        .iter()
+        .filter_map(|(_, _, message)| match message {
+            MavMessage::MISSION_SET_CURRENT(current) => Some(current.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [MISSION_SET_CURRENT_DATA {
+            seq: 4,
+            target_system: V,
+            target_component: 1,
+        }],
+        "one message to the vehicle's autopilot, never resent"
+    );
+
+    let first = upload(&manager, mission());
+    settle_all().await;
+    assert_eq!(
+        manager.set_mission_current(sysid11(), 4).await,
+        Err(MissionError::Busy),
+        "an upload holds the slot"
+    );
+    first.abort();
+}
