@@ -115,23 +115,42 @@ impl LinkManager {
         drive(tx, frames, Clear { kind }).await
     }
 
+    /// One MISSION_SET_CURRENT for item `seq`, on the link the mission slot pins and to the
+    /// route's autopilot. The message has no ACK, so it is sent once and MISSION_CURRENT tells
+    /// whether the vehicle took it.
+    #[expect(
+        deprecated,
+        reason = "PX4 v1.18 refuses command 224 and moves the current item only by this message"
+    )]
+    pub async fn set_mission_current(&self, sysid: Sysid, seq: u16) -> Result<(), MissionError> {
+        use simi_mavlink::mavlink::dialects::ardupilotmega::MISSION_SET_CURRENT_DATA;
+
+        let tx = self.begin_mission(sysid).await.map_err(slot_refused)?;
+        let message = MavMessage::MISSION_SET_CURRENT(MISSION_SET_CURRENT_DATA {
+            seq,
+            target_system: sysid.get(),
+            target_component: tx.component,
+        });
+        tx.send(message)
+            .await
+            .map_err(|error| lost(error, Onboard::Untouched))
+    }
+
     /// Claims the mission slot, subscribed to frames first so no reply is missed.
     async fn begin(
         &self,
         sysid: Sysid,
     ) -> Result<(MissionTransaction, broadcast::Receiver<MavlinkFrame>), MissionError> {
         let frames = self.subscribe_frames();
-        let tx = self
-            .begin_mission(sysid)
-            .await
-            .map_err(|error| match error {
-                SendError::RequestInFlight { .. } => MissionError::Busy,
-                error => MissionError::LinkUnavailable {
-                    reason: unavailable(error),
-                    onboard: Onboard::Untouched,
-                },
-            })?;
+        let tx = self.begin_mission(sysid).await.map_err(slot_refused)?;
         Ok((tx, frames))
+    }
+}
+
+fn slot_refused(error: SendError) -> MissionError {
+    match error {
+        SendError::RequestInFlight { .. } => MissionError::Busy,
+        error => lost(error, Onboard::Untouched),
     }
 }
 
@@ -157,10 +176,10 @@ impl MissionTransfer for LinkManager {
 
     fn set_mission_current(
         &self,
-        _sysid: Sysid,
-        _seq: u16,
+        sysid: Sysid,
+        seq: u16,
     ) -> BoxFuture<'_, Result<(), MissionError>> {
-        todo!("G4-12: one MISSION_SET_CURRENT under the mission slot")
+        Box::pin(LinkManager::set_mission_current(self, sysid, seq))
     }
 }
 

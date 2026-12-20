@@ -1,5 +1,6 @@
-//! The server's own command sequencers (spec OPS-09, FLT-11): land_here waits for a goto to arrive
-//! and lands, and a pad order holds vehicles so that they climb and land in layer order. Each
+//! The server's own command sequencers (spec OPS-09, FLT-11, MIS-26): land_here waits for a goto
+//! to arrive and lands, a pad order holds vehicles so that they climb and land in layer order, and
+//! a resume flies a landed PX4 vehicle's mission again from the item judged. Each
 //! waits on the fleet `watch` and issues through the [`Commander`](crate::Commander) with its own
 //! [`CommandSource`](crate::CommandSource).
 

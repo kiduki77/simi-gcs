@@ -3,11 +3,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::http::StatusCode;
 use fleet_setup::params::Params;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AltitudeLimit, Downloaded, Freshness, IdentityState, LinkState, LinkUnavailable, MavlinkFrame,
-    MissionError, Sysid, VehicleSnapshot, VehicleStates,
+    AltitudeLimit, Downloaded, FieldGroup, Fresh, Freshness, IdentityState, LinkState,
+    LinkUnavailable, MavlinkFrame, MissionError, MissionTransfer, Position, RejectReason, Sysid,
+    VehicleSnapshot, VehicleStates,
 };
 use ops_link::LinkManager;
 use ops_mission::Library;
@@ -17,14 +19,19 @@ use ops_mission::plan::PlanPoint;
 use ops_mission::safety::{HeldPush, PassCache, SafetyVehicle};
 use ops_mission::terrain::Terrain;
 use ops_mission::upload::http::UploadApi;
-use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView};
+use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView, VehicleView};
 use ops_mission::upload::{
-    FirmwareVersion, GateRefusal, HomeFault, HomeReading, MissionKind, StateRefusal, UploadGate,
-    UploadState, UploadVehicle, WireItem,
+    FirmwareVersion, GateRefusal, HomeFault, HomeReading, MissionKind, StateRefusal, UploadError,
+    UploadGate, UploadState, UploadVehicle, WireItem,
 };
 use ops_mission::vworld::SpatialHost;
 use ops_mission::vworld::store::SpatialStore;
-use ops_vehicle::{DecodedTelemetry, decode, telemetry_counts};
+use ops_vehicle::command::http::CommandError;
+use ops_vehicle::{
+    Commander, DecodedTelemetry, IssueError, ItemNo, ResumeFault, ResumeStage, ResumeStopped,
+    decode, telemetry_counts,
+};
+use simi_http::DomainError;
 use simi_store::Store;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -64,18 +71,7 @@ fn vehicle_state(
     firmware_version: Option<FirmwareVersion>,
     now: Instant,
 ) -> Result<UploadState, StateRefusal> {
-    if matches!(snapshot.link, LinkState::NeverSeen | LinkState::Lost { .. }) {
-        return Err(StateRefusal::Link(LinkUnavailable::NoRoute));
-    }
-    match &snapshot.identity {
-        IdentityState::Conflict { .. } => {
-            return Err(StateRefusal::Link(LinkUnavailable::IdentityConflict));
-        }
-        IdentityState::Restricted { routable, .. } if routable.is_empty() => {
-            return Err(StateRefusal::Link(LinkUnavailable::IdentityRestricted));
-        }
-        _ => {}
-    }
+    reachable(snapshot)?;
     Ok(UploadState {
         profile: snapshot.profile,
         firmware_version,
@@ -88,10 +84,128 @@ fn vehicle_state(
     })
 }
 
+/// The link, then the identity (spec A-15).
+fn reachable(snapshot: &VehicleSnapshot) -> Result<(), StateRefusal> {
+    if matches!(snapshot.link, LinkState::NeverSeen | LinkState::Lost { .. }) {
+        return Err(StateRefusal::Link(LinkUnavailable::NoRoute));
+    }
+    match &snapshot.identity {
+        IdentityState::Conflict { .. } => {
+            Err(StateRefusal::Link(LinkUnavailable::IdentityConflict))
+        }
+        IdentityState::Restricted { routable, .. } if routable.is_empty() => {
+            Err(StateRefusal::Link(LinkUnavailable::IdentityRestricted))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn fresh<T>(field: &Fresh<T>, now: Instant) -> Option<&T> {
+    match field.as_of(now) {
+        Freshness::Fresh { value, .. } => Some(value),
+        Freshness::Stale { .. } | Freshness::Unknown => None,
+    }
+}
+
+fn plan_point(position: Position) -> PlanPoint {
+    PlanPoint {
+        lat_deg: position.lat_deg,
+        lon_deg: position.lon_deg,
+    }
+}
+
+/// One vehicle as a resume judges it at `now`. A vehicle whose observations are not trusted
+/// shows nothing (spec A-15).
+fn vehicle_view(snapshot: &VehicleSnapshot, now: Instant) -> VehicleView {
+    let trusted = snapshot.identity.observations_trusted();
+    let armed = fresh(&snapshot.armed, now).filter(|_| trusted);
+    VehicleView {
+        sysid: snapshot.sysid,
+        profile: snapshot.profile,
+        trusted,
+        armed_fresh: armed.map(|(armed, _)| *armed),
+        armed_last: snapshot
+            .armed
+            .value()
+            .filter(|_| trusted)
+            .map(|(armed, _)| *armed),
+        armed_basis: armed.map(|(_, basis)| *basis),
+        mode: fresh(&snapshot.mode, now)
+            .filter(|_| trusted)
+            .and_then(|mode| mode.category()),
+        mission: fresh(&snapshot.mission, now)
+            .filter(|_| trusted)
+            .map(|mission| (mission.seq, mission.state)),
+        position: fresh(&snapshot.position, now)
+            .filter(|_| trusted)
+            .map(|position| plan_point(*position)),
+        alt_above_home_m: fresh(&snapshot.altitude, now)
+            .filter(|_| trusted)
+            .map(|altitude| altitude.above_home_m),
+        home: snapshot
+            .home
+            .filter(|_| trusted)
+            .map(|home| plan_point(home.position)),
+    }
+}
+
+fn resume_step(stage: ResumeStage) -> ResumeStep {
+    match stage {
+        ResumeStage::SetCurrent => ResumeStep::SetCurrent,
+        ResumeStage::SetMode => ResumeStep::SetMode,
+        ResumeStage::Arm => ResumeStep::Arm,
+        ResumeStage::MissionStart => ResumeStep::MissionStart,
+    }
+}
+
+/// Where the sequencer stopped, as the response carries it: a command step with the command
+/// route's code, the current item with the upload's transfer code, and the resume's own codes.
+/// A vehicle that no longer shows landed and disarmed when the current item is moved is refused
+/// as the route's own check would refuse it.
+fn resume_failure(stopped: ResumeStopped) -> ResumeStepFailure {
+    let own = |code: &'static str, status: StatusCode| (code, status, simi_http::Params::new());
+    let (code, status, params) = match stopped.fault {
+        ResumeFault::Issue(IssueError::Rejected(
+            RejectReason::Unknown(FieldGroup::Armed) | RejectReason::Stale(FieldGroup::Armed),
+        )) if stopped.step == ResumeStage::SetCurrent => {
+            own("resume_state_unknown", StatusCode::CONFLICT)
+        }
+        ResumeFault::Issue(IssueError::Rejected(RejectReason::AlreadyArmed))
+            if stopped.step == ResumeStage::SetCurrent =>
+        {
+            own("resume_vehicle_armed", StatusCode::CONFLICT)
+        }
+        ResumeFault::Issue(error) => parts(&CommandError::Issue(error)),
+        ResumeFault::SetCurrent(error) => parts(&UploadError::Transfer(error)),
+        ResumeFault::SetCurrentUnconfirmed => {
+            own("set_current_unconfirmed", StatusCode::GATEWAY_TIMEOUT)
+        }
+        ResumeFault::ArmUnconfirmed => own("arm_unconfirmed", StatusCode::GATEWAY_TIMEOUT),
+        ResumeFault::TakenOver { mode } => {
+            let mut params = simi_http::Params::new();
+            params.insert("mode".to_owned(), mode.and_then(ops_api::Mode::name).into());
+            ("resume_taken_over", StatusCode::CONFLICT, params)
+        }
+    };
+    ResumeStepFailure {
+        step: resume_step(stopped.step),
+        sent: stopped.sent.into_iter().map(resume_step).collect(),
+        code,
+        status,
+        params,
+    }
+}
+
+fn parts(error: &impl DomainError) -> (&'static str, StatusCode, simi_http::Params) {
+    (error.code(), error.status(), error.params())
+}
+
 struct VehicleUpload {
     states: Arc<dyn VehicleStates>,
     params: Params,
     manager: LinkManager,
+    commander: Commander,
+    transfer: Arc<dyn MissionTransfer>,
 }
 
 impl UploadVehicle for VehicleUpload {
@@ -163,16 +277,32 @@ impl UploadVehicle for VehicleUpload {
         Box::pin(self.manager.clear_mission(sysid, MissionKind::Mission))
     }
 
-    fn resume_view(&self, _sysid: Sysid, _now: Instant) -> Result<ResumeView, StateRefusal> {
-        todo!("G4-12: the resume's view of the fleet")
+    fn resume_view(&self, sysid: Sysid, now: Instant) -> Result<ResumeView, StateRefusal> {
+        let fleet = self.states.subscribe().borrow().clone();
+        let own = fleet.get(&sysid).ok_or(StateRefusal::UnknownVehicle)?;
+        reachable(own)?;
+        Ok(ResumeView {
+            own: vehicle_view(own, now),
+            others: fleet
+                .values()
+                .filter(|other| other.sysid != sysid)
+                .map(|other| vehicle_view(other, now))
+                .collect(),
+        })
     }
 
     fn resume(
         &self,
-        _sysid: Sysid,
-        _item: u16,
+        sysid: Sysid,
+        item: u16,
     ) -> BoxFuture<'_, Result<Vec<ResumeStep>, ResumeStepFailure>> {
-        todo!("G4-12: the resume sequencer through the commander")
+        Box::pin(async move {
+            self.commander
+                .resume_mission(Arc::clone(&self.transfer), sysid, ItemNo(item))
+                .await
+                .map(|stages| stages.into_iter().map(resume_step).collect())
+                .map_err(resume_failure)
+        })
     }
 }
 
@@ -193,7 +323,7 @@ impl UploadGate for NoGate {
 pub(crate) struct UploadParts {
     pub store: Store,
     pub library: Library,
-    pub params: Params,
+    pub params: fleet_setup::params::Params,
     /// The safety push's vehicle and pass cache, shared with the safety routes and the start
     /// check.
     pub safety: Arc<dyn SafetyVehicle>,
@@ -211,6 +341,8 @@ pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
             states: Arc::clone(&ops.vehicles),
             params: parts.params,
             manager: ops.manager.clone(),
+            commander: ops.commander.clone(),
+            transfer: Arc::new(ops.manager.clone()),
         }),
         gate: Arc::new(NoGate),
         safety: parts.safety,
@@ -230,6 +362,122 @@ pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
 #[cfg(test)]
 #[path = "upload_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod resume_tests {
+    use ops_api::{
+        Armed, ArmedBasis, Availabilities, Availability, Fresh, Mode, Stamp, VehicleOrigin,
+    };
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn stopped(step: ResumeStage, fault: ResumeFault) -> ResumeStepFailure {
+        resume_failure(ResumeStopped {
+            step,
+            sent: vec![ResumeStage::SetCurrent],
+            fault,
+        })
+    }
+
+    fn reply(failure: &ResumeStepFailure) -> (&'static str, u16, Value) {
+        (
+            failure.code,
+            failure.status.as_u16(),
+            Value::Object(failure.params.clone()),
+        )
+    }
+
+    #[test]
+    fn a_vehicle_no_longer_landed_answers_as_the_route_would() {
+        for reason in [
+            RejectReason::Unknown(FieldGroup::Armed),
+            RejectReason::Stale(FieldGroup::Armed),
+        ] {
+            let failure = stopped(
+                ResumeStage::SetCurrent,
+                ResumeFault::Issue(IssueError::Rejected(reason)),
+            );
+            assert_eq!(reply(&failure), ("resume_state_unknown", 409, json!({})));
+        }
+        let armed = stopped(
+            ResumeStage::SetCurrent,
+            ResumeFault::Issue(IssueError::Rejected(RejectReason::AlreadyArmed)),
+        );
+        assert_eq!(reply(&armed).0, "resume_vehicle_armed");
+        let held = stopped(
+            ResumeStage::SetCurrent,
+            ResumeFault::Issue(IssueError::Rejected(RejectReason::PadOrderHeld {
+                waiting_for: None,
+            })),
+        );
+        assert_eq!(reply(&held), ("pad_order_held", 409, json!({})));
+    }
+
+    #[test]
+    fn each_fault_keeps_its_own_code_and_status() {
+        let cases = [
+            (
+                ResumeFault::Issue(IssueError::Overtaken),
+                ("overtaken", 409, json!({})),
+            ),
+            (
+                ResumeFault::SetCurrent(MissionError::Busy),
+                ("mission_busy", 409, json!({ "onboard": "untouched" })),
+            ),
+            (
+                ResumeFault::SetCurrentUnconfirmed,
+                ("set_current_unconfirmed", 504, json!({})),
+            ),
+            (
+                ResumeFault::ArmUnconfirmed,
+                ("arm_unconfirmed", 504, json!({})),
+            ),
+            (
+                ResumeFault::TakenOver {
+                    mode: Some(Mode::Unknown { custom_mode: None }),
+                },
+                ("resume_taken_over", 409, json!({ "mode": null })),
+            ),
+        ];
+        for (fault, want) in cases {
+            let failure = stopped(ResumeStage::Arm, fault.clone());
+            assert_eq!(reply(&failure), want, "{fault:?}");
+            assert_eq!(failure.step, ResumeStep::Arm);
+            assert_eq!(failure.sent, [ResumeStep::SetCurrent]);
+        }
+    }
+
+    #[test]
+    fn an_untrusted_vehicle_shows_nothing_but_that() {
+        let now = Stamp::now();
+        let mut snapshot = VehicleSnapshot::unobserved(
+            Sysid::new(2).unwrap(),
+            VehicleOrigin::Real,
+            LinkState::NeverSeen,
+            IdentityState::Conflict { links: Vec::new() },
+            Availabilities::from_fn(|_| Availability::Allowed),
+            now,
+        );
+        snapshot.armed = Fresh::observed((Armed::Armed, ArmedBasis::Telemetry), now);
+        let view = vehicle_view(&snapshot, now.mono);
+        assert!(!view.trusted);
+        assert_eq!(
+            (view.armed_fresh, view.armed_last, view.armed_basis),
+            (None, None, None)
+        );
+
+        snapshot.identity = IdentityState::Ok;
+        let view = vehicle_view(&snapshot, now.mono);
+        assert_eq!(view.armed_last, Some(Armed::Armed));
+        let later = vehicle_view(&snapshot, now.mono + ops_api::STALE_AFTER);
+        assert_eq!(
+            (later.armed_fresh, later.armed_last),
+            (None, Some(Armed::Armed)),
+            "the last armed value however old"
+        );
+    }
+}
 
 #[cfg(test)]
 mod state_tests {

@@ -6,7 +6,8 @@ use ops_api::{
     MissionCurrent, MissionState, Position, SensorHealth, SensorState, Stamp, Velocity,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    MavAutopilot, MavMessage, MavModeFlag, MavSysStatusSensor, SYS_STATUS_DATA,
+    MavAutopilot, MavMessage, MavModeFlag, MavSysStatusSensor, MissionState as WireMissionState,
+    SYS_STATUS_DATA,
 };
 use simi_mavlink::{Firmware, Mode, Profile};
 
@@ -138,7 +139,7 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
         MavMessage::MISSION_CURRENT(current) => vec![DecodedTelemetry::Mission(MissionCurrent {
             seq: current.seq,
             total: (current.total != 0 && current.total != u16::MAX).then_some(current.total),
-            state: MissionState::Unknown,
+            state: mission_state(current.mission_state),
         })],
         _ => return None,
     };
@@ -147,6 +148,19 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
         at: frame.received,
         telemetry,
     })
+}
+
+/// MISSION_CURRENT `mission_state`. A MAVLink 1 frame and a vehicle that does not fill it send 0,
+/// which is unknown.
+fn mission_state(state: WireMissionState) -> MissionState {
+    match state {
+        WireMissionState::MISSION_STATE_UNKNOWN => MissionState::Unknown,
+        WireMissionState::MISSION_STATE_NO_MISSION => MissionState::NoMission,
+        WireMissionState::MISSION_STATE_NOT_STARTED => MissionState::NotStarted,
+        WireMissionState::MISSION_STATE_ACTIVE => MissionState::Active,
+        WireMissionState::MISSION_STATE_PAUSED => MissionState::Paused,
+        WireMissionState::MISSION_STATE_COMPLETE => MissionState::Complete,
+    }
 }
 
 /// The old decoder's reading of one SYS_STATUS bit: present and enabled sensors are healthy or
@@ -243,5 +257,37 @@ mod tests {
         assert_eq!(companion_mode("guided", PX4_COPTER).name(), None);
         assert_eq!(companion_mode("rtl", Profile::Unresolved).name(), None);
         assert_eq!(companion_mode("unknown", COPTER).name(), None);
+    }
+
+    #[test]
+    fn mission_state_maps_every_wire_value() {
+        let states = [
+            (
+                WireMissionState::MISSION_STATE_UNKNOWN,
+                MissionState::Unknown,
+            ),
+            (
+                WireMissionState::MISSION_STATE_NO_MISSION,
+                MissionState::NoMission,
+            ),
+            (
+                WireMissionState::MISSION_STATE_NOT_STARTED,
+                MissionState::NotStarted,
+            ),
+            (WireMissionState::MISSION_STATE_ACTIVE, MissionState::Active),
+            (WireMissionState::MISSION_STATE_PAUSED, MissionState::Paused),
+            (
+                WireMissionState::MISSION_STATE_COMPLETE,
+                MissionState::Complete,
+            ),
+        ];
+        for (wire, state) in states {
+            assert_eq!(mission_state(wire), state, "{wire:?}");
+        }
+        assert_eq!(
+            mission_state(WireMissionState::default()),
+            MissionState::Unknown,
+            "a MAVLink 1 frame or a vehicle that leaves it 0"
+        );
     }
 }
