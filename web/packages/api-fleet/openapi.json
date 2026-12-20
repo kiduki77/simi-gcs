@@ -1,6 +1,30 @@
 {
   "components": {
     "schemas": {
+      "AbandonRequest": {
+        "description": "Why an admin closes a job without waiting for its vehicle.",
+        "properties": {
+          "reason": {
+            "description": "1 to 500 characters once trimmed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ActivationHold": {
+        "description": "Why a running job's prepared change is not being switched to. Only a\nrunning job carries one.",
+        "enum": [
+          "Armed",
+          "ArmedUnknown",
+          "Stale",
+          "LinkLost",
+          "ThermalHigh"
+        ],
+        "type": "string"
+      },
       "AgentIdentity": {
         "description": "What a drone agent says about itself before pairing.",
         "properties": {
@@ -43,6 +67,33 @@
           "not_confirmed"
         ],
         "type": "string"
+      },
+      "AiRollbackRequest": {
+        "properties": {
+          "workload": {
+            "description": "The agent's workload key, such as `camera.detection`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload"
+        ],
+        "type": "object"
+      },
+      "AiRollbackStarted": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "rollout_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rollout_id",
+          "job_id"
+        ],
+        "type": "object"
       },
       "AiRolloutDraft": {
         "description": "The operator's request with every field optional.",
@@ -1150,6 +1201,16 @@
         ],
         "type": "object"
       },
+      "CancelResult": {
+        "description": "What became of a cancel the GCS asked for (DEP-13).",
+        "enum": [
+          "Pending",
+          "Confirmed",
+          "TooLate",
+          "Unsent"
+        ],
+        "type": "string"
+      },
       "CandidateVisibility": {
         "additionalProperties": false,
         "properties": {
@@ -2052,6 +2113,31 @@
         ],
         "type": "string"
       },
+      "DeployHoldReason": {
+        "description": "Why a queued job is not being sent.",
+        "enum": [
+          "Armed",
+          "ArmedUnknown",
+          "Stale",
+          "LinkLost",
+          "TransferUnavailable"
+        ],
+        "type": "string"
+      },
+      "DeployJobState": {
+        "description": "Where a job stands in the engine. The kind's own vocabulary rides\nalongside as [`Job::word`].",
+        "enum": [
+          "Queued",
+          "Dispatching",
+          "Running",
+          "Succeeded",
+          "Failed",
+          "Canceled",
+          "Abandoned",
+          "Lost"
+        ],
+        "type": "string"
+      },
       "DesignId": {
         "description": "Studio's spec id. Every revision of one spec has the same id.",
         "example": "x500-survey",
@@ -2517,6 +2603,30 @@
         ],
         "type": "object"
       },
+      "Halt": {
+        "description": "When a rollout halted, and why.",
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/HaltReason"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "HaltReason": {
+        "enum": [
+          "FailureCap",
+          "CanaryFailed"
+        ],
+        "type": "string"
+      },
       "Hardware": {
         "additionalProperties": false,
         "description": "What a vehicle is built from, as an admin enters it. One form for enrollment and for the\nvehicle's own page. Absent and `unknown` mean nobody said.",
@@ -2576,6 +2686,122 @@
             "$ref": "#/components/schemas/Tristate"
           }
         },
+        "type": "object"
+      },
+      "JobCounts": {
+        "description": "Jobs of a rollout by state.",
+        "properties": {
+          "abandoned": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "canceled": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatching": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lost": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "dispatching",
+          "running",
+          "succeeded",
+          "failed",
+          "canceled",
+          "abandoned",
+          "lost"
+        ],
+        "type": "object"
+      },
+      "JobDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JobView"
+          },
+          {
+            "properties": {
+              "events": {
+                "description": "Oldest first, the newest 500.",
+                "items": {
+                  "$ref": "#/components/schemas/JobEvent"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "events"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "JobEvent": {
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeployJobState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "$ref": "#/components/schemas/DeployJobState"
+          },
+          "word": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "to"
+        ],
         "type": "object"
       },
       "JobState": {
@@ -2683,6 +2909,110 @@
             "type": "object"
           }
         ]
+      },
+      "JobView": {
+        "properties": {
+          "abandon_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activation_hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivationHold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CancelResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeployHoldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeployJobState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wave": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "word": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "job_id",
+          "rollout_id",
+          "kind",
+          "sysid",
+          "wave",
+          "state",
+          "detail",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
       },
       "KeyChange": {
         "description": "A re-pairing replaced a device's encryption key with one of a later epoch.",
@@ -7148,6 +7478,265 @@
         ],
         "type": "object"
       },
+      "RolloutDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RolloutSummary"
+          },
+          {
+            "properties": {
+              "canceled_at": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "failures_acknowledged": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "halted": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Halt"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "jobs": {
+                "description": "In target order.",
+                "items": {
+                  "$ref": "#/components/schemas/JobView"
+                },
+                "type": "array"
+              },
+              "paused_at": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "policy": {
+                "type": "object"
+              },
+              "released_wave": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "policy",
+              "released_wave",
+              "failures_acknowledged",
+              "jobs"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RolloutPage": {
+        "properties": {
+          "next": {
+            "description": "The `before` of the next page, or `None` on the last one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollouts": {
+            "items": {
+              "$ref": "#/components/schemas/RolloutSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rollouts"
+        ],
+        "type": "object"
+      },
+      "RolloutStatus": {
+        "description": "A rollout's standing, derived from its jobs every time it is read.",
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "scheduled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A manual wave waits for an admin.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "awaiting_resume"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/HaltReason"
+              },
+              "status": {
+                "enum": [
+                  "halted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An admin paused it: nothing new is sent or switched.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "paused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Canceled, with cancels still unanswered.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "canceling"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "canceled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "finished"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RolloutSummary": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "model_sha256": {
+            "description": "From the first job's payload.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/RolloutStatus"
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_by",
+          "created_at",
+          "counts"
+        ],
+        "type": "object"
+      },
       "RowBlock": {
         "description": "Why a proposal row cannot be picked.",
         "enum": [
@@ -10585,6 +11174,139 @@
         "summary": "Pairs the device at `address` with the code its operator reads off the drone, and registers its\nvehicle under the sysid the drone flies as. Sending the same request again is safe: a device\nalready paired with this GCS is not claimed again, and a claim whose enrollment failed is\nfinished with rather than lost."
       }
     },
+    "/api/fleet/v1/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_job",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/jobs/{job_id}/abandon": {
+      "post": {
+        "operationId": "abandon_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AbandonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_job",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/fleet/v1/model-record-signers": {
       "get": {
         "operationId": "list_record_signers",
@@ -12051,6 +12773,103 @@
       }
     },
     "/api/fleet/v1/rollouts": {
+      "get": {
+        "operationId": "list_rollouts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "open",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Created at or after, Unix milliseconds.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Created before, Unix milliseconds.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 to 200, 50 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `next` cursor of the page before.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
       "post": {
         "operationId": "start",
         "requestBody": {
@@ -12121,6 +12940,170 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AiRolloutPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}": {
+      "get": {
+        "operationId": "get_rollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/cancel": {
+      "post": {
+        "operationId": "cancel_rollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/pause": {
+      "post": {
+        "operationId": "pause_rollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutDetail"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/resume": {
+      "post": {
+        "operationId": "resume_rollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutDetail"
                 }
               }
             }
@@ -13412,6 +14395,58 @@
           }
         ],
         "summary": "Changes a vehicle's name, color, visibility, notes or hardware. A sysid that is not registered yet is\nregistered by this call."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/ai/rollback": {
+      "post": {
+        "operationId": "start_rollback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiRollbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRollbackStarted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts a one-job rollout that rolls `sysid` back to its previous model. Nothing is sent\nhere; the engine sends it once `ArmedGuard(AiActivate)` passes."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/baseline/apply": {

@@ -1,0 +1,2 @@
+# Tauri writes its permission schemas here on every build.
+/gen/

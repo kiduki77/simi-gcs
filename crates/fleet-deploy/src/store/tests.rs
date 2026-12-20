@@ -126,3 +126,110 @@ async fn open_jobs_name_the_models_they_carry() {
         "a model no job carries has no open jobs"
     );
 }
+
+/// One rollout with one job in `state`, stored as the engine writes them.
+async fn one_job(dir: &TempDir, state: &'static str) -> (Store, JobId) {
+    let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+    store.migrate(&[crate::MIGRATIONS]).await.unwrap();
+    store
+        .write(Durability::Normal, move |tx| {
+            tx.execute(
+                "INSERT INTO rollouts (id, kind, strategy, max_concurrent, max_failures, \
+                 created_by, created_at) \
+                 VALUES ('r', 'ai_model', '{\"strategy\":\"all_at_once\"}', 1, 0, 'user:admin', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO jobs (id, rollout_id, kind, sysid, wave, position, target, payload, \
+                 artifacts, state, created_at, updated_at) \
+                 VALUES ('j', 'r', 'ai_model', 1, 0, 0, '{\"via\":\"real\"}', '{}', '[]', ?1, 1, 1)",
+                [state],
+            )?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    (store, JobId::from_db("j".to_owned()))
+}
+
+async fn stored(store: &Store, id: &JobId) -> Job {
+    let id = id.clone();
+    store
+        .read(move |conn| job(conn, &id))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_stopped_rollout_has_no_job_taken_for_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = one_job(&dir, "queued").await;
+    let mut sent = stored(&store, &id).await;
+    sent.state = JobState::Dispatching;
+    for stop in [
+        "UPDATE rollouts SET paused_at = 5",
+        "UPDATE rollouts SET paused_at = NULL, canceled_at = 5",
+    ] {
+        let claimed = sent.clone();
+        let taken = store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(stop, [])?;
+                claim(tx, &claimed, 6)
+            })
+            .await
+            .unwrap();
+        assert!(!taken, "{stop}");
+        assert_eq!(stored(&store, &id).await.state, JobState::Queued, "{stop}");
+    }
+    let claimed = sent.clone();
+    let taken = store
+        .write(Durability::Normal, move |tx| {
+            tx.execute("UPDATE rollouts SET canceled_at = NULL", [])?;
+            claim(tx, &claimed, 7)
+        })
+        .await
+        .unwrap();
+    assert!(taken);
+    assert_eq!(stored(&store, &id).await.state, JobState::Dispatching);
+}
+
+#[tokio::test]
+async fn a_sent_job_with_a_cancel_ends_instead_of_waiting_again() {
+    for (cancel, back, expected) in [
+        (None, JobState::Queued, JobState::Queued),
+        (None, JobState::Failed, JobState::Failed),
+        (
+            Some(CancelResult::Pending),
+            JobState::Queued,
+            JobState::Canceled,
+        ),
+        (
+            Some(CancelResult::Pending),
+            JobState::Failed,
+            JobState::Canceled,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, id) = one_job(&dir, "dispatching").await;
+        let mut moved = stored(&store, &id).await;
+        moved.state = back;
+        if back.is_terminal() {
+            moved.finished_at = Some(9);
+        }
+        let written = store
+            .write(Durability::Normal, move |tx| {
+                if let Some(cancel) = cancel {
+                    set_cancel(tx, &moved.id, None, cancel, 8)?;
+                }
+                transition_unless_canceled(tx, JobState::Dispatching, &moved, 9)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(written.state, expected, "{cancel:?} {back:?}");
+        let job = stored(&store, &id).await;
+        assert_eq!(job.state, expected, "{cancel:?} {back:?}");
+        assert_eq!(job.cancel, cancel, "the cancel word is kept");
+    }
+}

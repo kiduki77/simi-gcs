@@ -16,7 +16,8 @@ def _pins() -> dict:
 
 
 def _copy(tmp_path: Path) -> Path:
-    for directory in (DEFAULT_DIR, GEO_DIR):
+    directories = {DEFAULT_DIR, *(entry.get("dir", DEFAULT_DIR) for entry in _pins()["vectors"].values())}
+    for directory in directories:
         shutil.copytree(REPO_ROOT / directory, tmp_path / directory)
     return tmp_path
 

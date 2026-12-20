@@ -1,5 +1,5 @@
-//! The port to a model provider. The CLI adapters arrive with the desktop shell (G7-04); tests use
-//! a fake. An adapter sees only what [`ProviderRequest`] carries, never a route or a session. Its
+//! The port to a model provider. The CLI adapters run through the desktop shell ([`crate::shell`]);
+//! tests use a fake. An adapter sees only what [`ProviderRequest`] carries, never a route or a session. Its
 //! only way into the API is the turn's MCP credential, which reaches the `Read` tools and dies
 //! with the turn.
 
@@ -139,6 +139,8 @@ pub struct TurnImage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolAccess {
     pub credential: Secret,
+    /// The tools the caller's role reaches this turn, by MCP name.
+    pub tool_names: Vec<String>,
 }
 
 /// A model's answer before the check.

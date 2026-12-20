@@ -18,6 +18,7 @@ mod prose;
 mod provider;
 mod routes;
 mod settings;
+pub mod shell;
 mod survey;
 mod tools;
 mod turn;
@@ -313,8 +314,22 @@ impl Assistant {
             .lock()
             .expect("grants lock")
             .insert(key, Arc::clone(&grant));
+        let tool_names = self
+            .inner
+            .toolbox
+            .get()
+            .map(|toolbox| {
+                toolbox
+                    .registry
+                    .iter()
+                    .filter(|tool| tool.reached_by(role))
+                    .map(|tool| tool.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let access = ToolAccess {
             credential: Secret::new(credential),
+            tool_names,
         };
         (
             GrantGuard {

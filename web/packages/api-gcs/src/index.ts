@@ -49,6 +49,22 @@ export interface components {
             at: components["schemas"]["Moment"];
             by: string;
         };
+        /**
+         * @description Why a running job's prepared change is not being switched to. Only a
+         *     running job carries one.
+         * @enum {string}
+         */
+        ActivationHold: "Armed" | "ArmedUnknown" | "Stale" | "LinkLost" | "ThermalHigh";
+        /**
+         * @description How the GCS last reached a vehicle's agent.
+         * @enum {string}
+         */
+        AgentSeen: "never" | "no_companion" | "too_old" | "unreadable" | "seen";
+        AiSlotRef: {
+            model_id?: string | null;
+            release_digest: string;
+            version?: string | null;
+        };
         /** @enum {string} */
         AirspaceCoverage: "verified" | "unverified";
         /** @enum {string} */
@@ -187,6 +203,11 @@ export interface components {
             sysid: number;
             vehicle_said?: string | null;
         };
+        /**
+         * @description What became of a cancel the GCS asked for (DEP-13).
+         * @enum {string}
+         */
+        CancelResult: "Pending" | "Confirmed" | "TooLate" | "Unsent";
         /** @description One device that beaconed. */
         Candidate: {
             device_id: string;
@@ -276,6 +297,34 @@ export interface components {
             sysid: number;
             /** Format: int64 */
             updated_at: number;
+        };
+        /**
+         * @description Why a queued job is not being sent.
+         * @enum {string}
+         */
+        DeployHoldReason: "Armed" | "ArmedUnknown" | "Stale" | "LinkLost" | "TransferUnavailable";
+        /**
+         * @description Where a job stands in the engine. The kind's own vocabulary rides
+         *     alongside as [`Job::word`].
+         * @enum {string}
+         */
+        DeployJobState: "Queued" | "Dispatching" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Abandoned" | "Lost";
+        /** @description Deploy changes, sent when they happen and once when a client connects. */
+        DeployMessage: {
+            /** @description A rollout whose summary changed. */
+            data: components["schemas"]["RolloutSummary"];
+            /** @enum {string} */
+            type: "rollout";
+        } | {
+            /** @description A job that changed, other than its `updated_at`. */
+            data: components["schemas"]["JobView"];
+            /** @enum {string} */
+            type: "job";
+        } | {
+            /** @description A vehicle whose open job or cached model slots changed. */
+            data: components["schemas"]["VehicleAiFrame"];
+            /** @enum {string} */
+            type: "vehicle_ai";
         };
         DownloadEnd: components["schemas"]["DownloadOutcome"] & {
             /**
@@ -635,6 +684,11 @@ export interface components {
             data: components["schemas"]["PlatformMessage"];
             /** @enum {string} */
             type: "platform";
+        } | {
+            /** @description Rollouts, jobs and each vehicle's AI state, once on connect and after each change. */
+            data: components["schemas"]["DeployMessage"];
+            /** @enum {string} */
+            type: "deploy";
         };
         /** @description WGS84 degrees. */
         GeoPoint: {
@@ -672,11 +726,32 @@ export interface components {
         };
         /** @enum {string} */
         GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
+        /** @enum {string} */
+        HaltReason: "FailureCap" | "CanaryFailed";
         /** @description The altitude is above mean sea level. */
         Home: {
             /** Format: double */
             amsl_m: number;
             position: components["schemas"]["Position"];
+        };
+        /** @description Jobs of a rollout by state. */
+        JobCounts: {
+            /** Format: int32 */
+            abandoned: number;
+            /** Format: int32 */
+            canceled: number;
+            /** Format: int32 */
+            dispatching: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            lost: number;
+            /** Format: int32 */
+            queued: number;
+            /** Format: int32 */
+            running: number;
+            /** Format: int32 */
+            succeeded: number;
         };
         JobEnd: components["schemas"]["JobOutcome"] & {
             /**
@@ -720,6 +795,29 @@ export interface components {
             reason: components["schemas"]["UnknownReason"];
             /** @enum {string} */
             state: "unknown";
+        };
+        JobView: {
+            abandon_note?: string | null;
+            activation_hold?: components["schemas"]["ActivationHold"] | null;
+            cancel?: components["schemas"]["CancelResult"] | null;
+            /** Format: int64 */
+            created_at: number;
+            detail: string;
+            /** Format: int64 */
+            finished_at?: number | null;
+            hold?: components["schemas"]["DeployHoldReason"] | null;
+            job_id: string;
+            kind: string;
+            reason?: string | null;
+            rollout_id: string;
+            state: components["schemas"]["DeployJobState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            updated_at: number;
+            /** Format: int32 */
+            wave: number;
+            word?: string | null;
         };
         /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
@@ -1517,6 +1615,47 @@ export interface components {
          * @enum {string}
          */
         RetrievalTrigger: "manual" | "landing";
+        /** @description A rollout's standing, derived from its jobs every time it is read. */
+        RolloutStatus: {
+            /** @enum {string} */
+            status: "scheduled";
+        } | {
+            /** @enum {string} */
+            status: "running";
+        } | {
+            /** @enum {string} */
+            status: "awaiting_resume";
+        } | {
+            reason: components["schemas"]["HaltReason"];
+            /** @enum {string} */
+            status: "halted";
+        } | {
+            /** @enum {string} */
+            status: "paused";
+        } | {
+            /** @enum {string} */
+            status: "canceling";
+        } | {
+            /** @enum {string} */
+            status: "canceled";
+        } | {
+            /** @enum {string} */
+            status: "finished";
+        };
+        RolloutSummary: {
+            counts: components["schemas"]["JobCounts"];
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            id: string;
+            kind: string;
+            /** @description From the first job's payload. */
+            model_sha256?: string | null;
+            /** Format: int64 */
+            scheduled_at?: number | null;
+            status: components["schemas"]["RolloutStatus"];
+            workload?: string | null;
+        };
         /** @description A random UUID, so an id is never reused after a delete. */
         RtkProfileId: string;
         Run: components["schemas"]["RunKind"] & {
@@ -1776,6 +1915,19 @@ export interface components {
             updated: components["schemas"]["Moment"];
             velocity: components["schemas"]["Observed_Velocity"];
         };
+        /** @description One vehicle's open deploy job and the cached slots of each workload it runs. */
+        VehicleAiFrame: {
+            job?: components["schemas"]["VehicleJobRef"] | null;
+            observed: components["schemas"]["AgentSeen"];
+            /**
+             * Format: int64
+             * @description When the report was read, Unix milliseconds.
+             */
+            observed_at?: number | null;
+            /** Format: int32 */
+            sysid: number;
+            workloads: components["schemas"]["WorkloadSlots"][];
+        };
         /**
          * @description A vehicle's identity color on every screen. The server picks the first one no other vehicle
          *     has, in this order.
@@ -1796,6 +1948,16 @@ export interface components {
             routable: number[];
             /** @enum {string} */
             state: "restricted";
+        };
+        VehicleJobRef: {
+            activation_hold?: string | null;
+            cancel?: string | null;
+            hold?: string | null;
+            job_id: string;
+            kind: string;
+            rollout_id: string;
+            state: string;
+            word?: string | null;
         };
         /** @description The registry's name and color for a vehicle. */
         VehicleLabel: {
@@ -1899,6 +2061,11 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "peer_in_the_way" | "peer_unknown";
+        WorkloadSlots: {
+            active?: components["schemas"]["AiSlotRef"] | null;
+            previous?: components["schemas"]["AiSlotRef"] | null;
+            workload: string;
+        };
     };
     responses: never;
     parameters: never;

@@ -66,6 +66,7 @@ utoipa = "6.0.0"
 zeroize = "1"
 
 [dev-dependencies]
+cli-sandbox = { path = "../../crates/cli-sandbox" }
 ed25519-dalek = "3"
 record-api = { path = "../../crates/record-api" }
 simi-mavlink = { path = "../../crates/simi-mavlink" }

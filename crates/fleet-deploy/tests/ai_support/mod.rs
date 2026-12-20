@@ -11,7 +11,7 @@ use std::io::Write as _;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -23,10 +23,14 @@ use fleet_deploy::kinds::ai_model::{
     AiRolloutParts, AiRollouts, Compatibility, FactsUnavailable, KIND, ModelGate, ModelGateError,
     ModelPackage, ModelTarget, RolloutFacts, RolloutVehicle,
 };
+use fleet_deploy::kinds::ai_rollback::{
+    AiRollbackAgent, AiRollbackKind, AiRollbackPayload, AiRollbacks, RollbackVehicle,
+    RollbackVehicles,
+};
 use fleet_deploy::{
-    Artifact, BoxFuture, Engine, EngineParts, Job, JobId, JobState, NewRollout, RolloutId,
-    RolloutPolicy, RolloutView, Strategy, Target, Transfer, TransferConfig, TransferRoute,
-    TransferTarget,
+    Artifact, BoxFuture, Engine, EngineParts, Job, JobId, JobKindSpec, JobState, NewRollout,
+    RolloutId, RolloutPolicy, RolloutView, Strategy, Target, Transfer, TransferConfig,
+    TransferRoute, TransferTarget,
 };
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, Clock, FleetSnapshot, Fresh,
@@ -39,7 +43,7 @@ use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, Role};
 use simi_identity::GcsIdentity;
 use simi_store::{Durability, Store, StoreError};
 use simi_wire::ai::{
-    AgentState, ApprovalState, DeployJobStatus, DeployRefusal, DeployRequest, Word,
+    AgentState, ApprovalState, DeployJobStatus, DeployRefusal, DeployRequest, RollbackRequest, Word,
 };
 use tokio::sync::{Notify, oneshot, watch};
 use tower::ServiceExt;
@@ -255,6 +259,10 @@ pub enum Call {
         sysid: u8,
         job_id: String,
     },
+    Rollback {
+        sysid: u8,
+        request: Box<RollbackRequest>,
+    },
 }
 
 impl Call {
@@ -263,8 +271,17 @@ impl Call {
             Call::Submit { sysid, .. }
             | Call::Jobs { sysid, .. }
             | Call::Activate { sysid, .. }
-            | Call::Cancel { sysid, .. } => *sysid,
+            | Call::Cancel { sysid, .. }
+            | Call::Rollback { sysid, .. } => *sysid,
         }
+    }
+
+    pub fn is_cancel(&self) -> bool {
+        matches!(self, Call::Cancel { .. })
+    }
+
+    pub fn is_rollback(&self) -> bool {
+        matches!(self, Call::Rollback { .. })
     }
 
     pub fn is_activate(&self) -> bool {
@@ -296,8 +313,27 @@ pub enum ActivateAnswer {
     LoseReply(&'static str),
 }
 
+/// How the agent answers a cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelAnswer {
+    /// As the drone's agent: cancels a job that has not switched, answers a job that ended
+    /// before the switch as it stands, `already_switched` after the switch, and
+    /// `job_not_found` for a job it does not hold.
+    Agent,
+    /// The request never arrived.
+    Unreachable,
+    /// Refuses with `already_switched`, whatever the job's state.
+    AlreadySwitched,
+}
+
+/// The states in which the drone's agent takes a cancel of a rollback job
+/// (`ROLLBACK_CANCELABLE_STATES`).
+const ROLLBACK_CANCELABLE: &[&str] = &["accepted", "preflight", "waiting_ground"];
+
 #[derive(Debug, Clone)]
 struct AgentJob {
+    /// `model_deploy` or `model_rollback`.
+    kind: &'static str,
     job_id: String,
     request_id: String,
     workload: String,
@@ -316,6 +352,9 @@ struct AgentVehicle {
     /// States the next `jobs` reads show instead of the job's own, as a read that raced a
     /// change would.
     stale_reads: VecDeque<&'static str>,
+    rollback_once: VecDeque<SubmitAnswer>,
+    rollback: SubmitAnswer,
+    cancel: CancelAnswer,
 }
 
 impl Default for AgentVehicle {
@@ -327,6 +366,9 @@ impl Default for AgentVehicle {
             activate_once: VecDeque::new(),
             activate: ActivateAnswer::Accept("committed"),
             stale_reads: VecDeque::new(),
+            rollback_once: VecDeque::new(),
+            rollback: SubmitAnswer::Accept("accepted"),
+            cancel: CancelAnswer::Agent,
         }
     }
 }
@@ -340,6 +382,16 @@ pub struct HeldRead {
 }
 
 impl HeldRead {
+    /// Waits until the held request arrived at the agent, failing if a task panicked first.
+    pub async fn arrived(&self) {
+        loop {
+            tokio::select! {
+                () = self.entered.notified() => return,
+                () = yield_once() => {}
+            }
+        }
+    }
+
     pub fn release(&mut self) {
         if let Some(release) = self.release.take() {
             let _ = release.send(());
@@ -360,6 +412,7 @@ pub struct FakeAgent {
     changed: Notify,
     hook: Mutex<Option<Hook>>,
     hold: Mutex<Option<Hold>>,
+    send_hold: Mutex<Option<Hold>>,
     next_job: Mutex<u32>,
 }
 
@@ -371,7 +424,7 @@ fn status(job: &AgentJob) -> DeployJobStatus {
     serde_json::from_value(json!({
         "job_id": job.job_id,
         "request_id": job.request_id,
-        "kind": "model_deploy",
+        "kind": job.kind,
         "workload": job.workload,
         "release_digest": job.release_digest,
         "state": job.state,
@@ -443,6 +496,31 @@ impl FakeAgent {
         })
     }
 
+    /// How every later new rollback to `id` is answered. A request id the agent already holds
+    /// is answered from that job first.
+    pub fn on_rollback(&self, id: u8, answer: SubmitAnswer) {
+        self.with(id, |vehicle| vehicle.rollback = answer);
+    }
+
+    pub fn once_rollback(&self, id: u8, answer: SubmitAnswer) {
+        self.with(id, |vehicle| vehicle.rollback_once.push_back(answer));
+    }
+
+    pub fn on_cancel(&self, id: u8, answer: CancelAnswer) {
+        self.with(id, |vehicle| vehicle.cancel = answer);
+    }
+
+    /// Drops `id`'s job, so the agent no longer lists it.
+    pub fn forget(&self, id: u8) {
+        self.with(id, |vehicle| vehicle.job = None);
+    }
+
+    pub fn reason(&self, id: u8) -> Option<String> {
+        self.with(id, |vehicle| {
+            vehicle.job.as_ref().and_then(|job| job.reason.clone())
+        })
+    }
+
     pub fn stale_read(&self, id: u8, state: &'static str) {
         self.with(id, |vehicle| vehicle.stale_reads.push_back(state));
     }
@@ -466,6 +544,40 @@ impl FakeAgent {
             entered,
             release: Some(release),
         }
+    }
+
+    /// Holds the next submit or rollback to `id` at the agent, after it was recorded and
+    /// before it is answered. Once released it is answered as the agent then stands.
+    pub fn hold_next_send(&self, id: u8) -> HeldRead {
+        let entered = Arc::new(Notify::new());
+        let (release, receiver) = oneshot::channel();
+        *self.send_hold.lock().unwrap() = Some(Hold {
+            sysid: id,
+            entered: entered.clone(),
+            release: receiver,
+        });
+        HeldRead {
+            entered,
+            release: Some(release),
+        }
+    }
+
+    fn take_send_hold(&self, id: u8) -> Option<Hold> {
+        let mut hold = self.send_hold.lock().unwrap();
+        match hold.as_ref() {
+            Some(held) if held.sysid == id => hold.take(),
+            _ => None,
+        }
+    }
+
+    pub fn rollbacks(&self, id: u8) -> Vec<RollbackRequest> {
+        self.calls_to(id)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Rollback { request, .. } => Some(*request),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -560,7 +672,106 @@ impl AiDeployAgent for FakeAgent {
             request: Box::new(request.clone()),
         });
         let fresh_id = self.job_id(id);
-        let answer = self.with(id, |vehicle| {
+        let hold = self.take_send_hold(id);
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.entered.notify_one();
+                let _ = hold.release.await;
+            }
+            self.answer_submit(id, &fresh_id, &request)
+        })
+    }
+
+    fn jobs(
+        &self,
+        sysid: Sysid,
+        workload: String,
+    ) -> BoxFuture<'_, Result<Vec<DeployJobStatus>, AgentError>> {
+        self.read_jobs(sysid, workload)
+    }
+
+    fn activate(
+        &self,
+        sysid: Sysid,
+        job_id: String,
+    ) -> BoxFuture<'_, Result<AgentAccepted, AgentError>> {
+        self.answer_activate(sysid, &job_id)
+    }
+
+    fn cancel(&self, sysid: Sysid, job_id: String) -> BoxFuture<'_, Result<(), AgentError>> {
+        self.answer_cancel(sysid, &job_id)
+    }
+}
+
+impl AiRollbackAgent for FakeAgent {
+    fn rollback(
+        &self,
+        sysid: Sysid,
+        request: RollbackRequest,
+    ) -> BoxFuture<'_, Result<AgentAccepted, AgentError>> {
+        let id = sysid.get();
+        self.record(Call::Rollback {
+            sysid: id,
+            request: Box::new(request.clone()),
+        });
+        let fresh_id = self.job_id(id);
+        let hold = self.take_send_hold(id);
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.entered.notify_one();
+                let _ = hold.release.await;
+            }
+            self.with(id, |vehicle| {
+                if let Some(job) = &vehicle.job
+                    && job.request_id == request.request_id.as_str()
+                {
+                    return Ok(AgentAccepted {
+                        job_id: job.job_id.clone(),
+                        state: word(&job.state),
+                    });
+                }
+                let answer = vehicle
+                    .rollback_once
+                    .pop_front()
+                    .unwrap_or_else(|| vehicle.rollback.clone());
+                let take = |state: &str| AgentJob {
+                    kind: "model_rollback",
+                    job_id: fresh_id.clone(),
+                    request_id: request.request_id.as_str().to_owned(),
+                    workload: request.workload.clone(),
+                    release_digest: String::new(),
+                    state: state.to_owned(),
+                    reason: None,
+                    detail: String::new(),
+                };
+                match answer {
+                    SubmitAnswer::Accept(state) => {
+                        vehicle.job = Some(take(state));
+                        Ok(AgentAccepted {
+                            job_id: fresh_id.clone(),
+                            state: word(state),
+                        })
+                    }
+                    SubmitAnswer::Refuse(code, detail) => Err(refused(code, detail)),
+                    SubmitAnswer::LoseRequest => Err(AgentError::Unreachable),
+                    SubmitAnswer::LoseReply(state) => {
+                        vehicle.job = Some(take(state));
+                        Err(AgentError::Unreachable)
+                    }
+                }
+            })
+        })
+    }
+}
+
+impl FakeAgent {
+    fn answer_submit(
+        &self,
+        id: u8,
+        fresh_id: &str,
+        request: &DeployRequest,
+    ) -> Result<AgentAccepted, AgentError> {
+        self.with(id, |vehicle| {
             if let Some(job) = &vehicle.job
                 && job.request_id == request.request_id.as_str()
             {
@@ -574,7 +785,8 @@ impl AiDeployAgent for FakeAgent {
                 .pop_front()
                 .unwrap_or_else(|| vehicle.submit.clone());
             let take = |state: &str| AgentJob {
-                job_id: fresh_id.clone(),
+                kind: "model_deploy",
+                job_id: fresh_id.to_owned(),
                 request_id: request.request_id.as_str().to_owned(),
                 workload: request.workload.clone(),
                 release_digest: request.release_digest.clone(),
@@ -586,7 +798,7 @@ impl AiDeployAgent for FakeAgent {
                 SubmitAnswer::Accept(state) => {
                     vehicle.job = Some(take(state));
                     Ok(AgentAccepted {
-                        job_id: fresh_id.clone(),
+                        job_id: fresh_id.to_owned(),
                         state: word(state),
                     })
                 }
@@ -597,11 +809,10 @@ impl AiDeployAgent for FakeAgent {
                     Err(AgentError::Unreachable)
                 }
             }
-        });
-        Box::pin(async move { answer })
+        })
     }
 
-    fn jobs(
+    fn read_jobs(
         &self,
         sysid: Sysid,
         workload: String,
@@ -642,15 +853,15 @@ impl AiDeployAgent for FakeAgent {
         })
     }
 
-    fn activate(
+    fn answer_activate(
         &self,
         sysid: Sysid,
-        job_id: String,
+        job_id: &str,
     ) -> BoxFuture<'_, Result<AgentAccepted, AgentError>> {
         let id = sysid.get();
         self.record(Call::Activate {
             sysid: id,
-            job_id: job_id.clone(),
+            job_id: job_id.to_owned(),
         });
         let answer = self.with(id, |vehicle| {
             let Some(job) = vehicle.job.as_mut().filter(|job| job.job_id == job_id) else {
@@ -681,18 +892,30 @@ impl AiDeployAgent for FakeAgent {
         Box::pin(async move { answer })
     }
 
-    fn cancel(&self, sysid: Sysid, job_id: String) -> BoxFuture<'_, Result<(), AgentError>> {
+    fn answer_cancel(&self, sysid: Sysid, job_id: &str) -> BoxFuture<'_, Result<(), AgentError>> {
         let id = sysid.get();
         self.record(Call::Cancel {
             sysid: id,
-            job_id: job_id.clone(),
+            job_id: job_id.to_owned(),
         });
         let answer = self.with(id, |vehicle| {
+            match vehicle.cancel {
+                CancelAnswer::Agent => {}
+                CancelAnswer::Unreachable => return Err(AgentError::Unreachable),
+                CancelAnswer::AlreadySwitched => return Err(refused("already_switched", "")),
+            }
             let Some(job) = vehicle.job.as_mut().filter(|job| job.job_id == job_id) else {
                 return Err(refused("job_not_found", ""));
             };
-            let cancelable = serde_json::from_value::<AgentState>(json!(job.state))
-                .is_ok_and(AgentState::is_cancelable);
+            if job.state == "canceled" || job.state == "failed" {
+                return Ok(());
+            }
+            let cancelable = if job.kind == "model_rollback" {
+                ROLLBACK_CANCELABLE.contains(&job.state.as_str())
+            } else {
+                serde_json::from_value::<AgentState>(json!(job.state))
+                    .is_ok_and(AgentState::is_cancelable)
+            };
             if !cancelable {
                 return Err(refused("already_switched", ""));
             }
@@ -899,6 +1122,35 @@ pub fn sim_pc() -> TransferTarget {
     }
 }
 
+/// Registered vehicles as the rollback route reads them. A vehicle not set is not registered.
+#[derive(Default)]
+pub struct FakeVehicles {
+    vehicles: Mutex<HashMap<u8, RollbackVehicle>>,
+}
+
+impl FakeVehicles {
+    /// A registered vehicle whose cached report names `active` and `previous` for the workload.
+    pub fn register(&self, id: u8, paired: bool, active: Option<&str>, previous: Option<&str>) {
+        self.vehicles.lock().unwrap().insert(
+            id,
+            RollbackVehicle {
+                sysid: sysid(id),
+                transfer: TransferTarget::Real,
+                paired,
+                active: active.map(str::to_owned),
+                previous: previous.map(str::to_owned),
+            },
+        );
+    }
+}
+
+impl RollbackVehicles for FakeVehicles {
+    fn vehicle(&self, sysid: Sysid, _workload: String) -> BoxFuture<'_, Option<RollbackVehicle>> {
+        let found = self.vehicles.lock().unwrap().get(&sysid.get()).cloned();
+        Box::pin(async move { found })
+    }
+}
+
 pub struct World {
     pub dir: PathBuf,
     pub store: Store,
@@ -907,6 +1159,9 @@ pub struct World {
     pub gate: Arc<FakeGate>,
     pub transfer: Transfer,
     pub engine: Engine,
+    pub vehicles: Arc<FakeVehicles>,
+    /// The engine's control routes and the rollback route, built on first use.
+    control: OnceLock<Router>,
 }
 
 impl World {
@@ -916,6 +1171,17 @@ impl World {
         fleet: Arc<Fleet>,
         agent: Arc<FakeAgent>,
         gate: Arc<FakeGate>,
+    ) -> World {
+        World::open_with(dir, fleet, agent, gate, Vec::new()).await
+    }
+
+    /// As [`Self::open`], with `extra` kinds beside `ai_model` and `ai_rollback`.
+    pub async fn open_with(
+        dir: &Path,
+        fleet: Arc<Fleet>,
+        agent: Arc<FakeAgent>,
+        gate: Arc<FakeGate>,
+        extra: Vec<Arc<dyn JobKindSpec>>,
     ) -> World {
         watch_panics();
         let store = Store::open(&dir.join("gcs.db")).unwrap();
@@ -937,12 +1203,15 @@ impl World {
             yield_once().await;
         }
         let kind = AiModelKind::new(agent.clone(), gate.clone(), POLL);
+        let rollback = AiRollbackKind::new(agent.clone(), agent.clone(), POLL);
+        let mut kinds: Vec<Arc<dyn JobKindSpec>> = vec![Arc::new(kind), Arc::new(rollback)];
+        kinds.extend(extra);
         let engine = Engine::open(EngineParts {
             store: store.clone(),
             guard: fleet.guard(),
             clock: Arc::new(SystemClock),
             transfer: transfer.clone(),
-            kinds: vec![Arc::new(kind)],
+            kinds,
         })
         .await
         .unwrap();
@@ -954,7 +1223,133 @@ impl World {
             gate,
             transfer,
             engine,
+            vehicles: Arc::new(FakeVehicles::default()),
+            control: OnceLock::new(),
         }
+    }
+
+    /// Starts a rollout of `kind` straight on the engine, one job per `(sysid, payload)`.
+    pub async fn start_kind(
+        &self,
+        kind: &str,
+        policy: RolloutPolicy,
+        targets: &[(u8, Value)],
+    ) -> RolloutId {
+        self.engine
+            .start(NewRollout {
+                kind: kind.to_owned(),
+                policy,
+                targets: targets
+                    .iter()
+                    .map(|(id, payload)| Target {
+                        sysid: sysid(*id),
+                        transfer: TransferTarget::Real,
+                        payload: payload.clone(),
+                        artifacts: Vec::new(),
+                    })
+                    .collect(),
+                created_by: "user:admin".into(),
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A one-job `ai_rollback` rollout for `id`, started straight on the engine.
+    pub async fn start_rollback(&self, id: u8) -> RolloutId {
+        let payload = AiRollbackPayload {
+            workload: WORKLOAD.to_owned(),
+            from_release: Some("release-b".to_owned()),
+            to_release: Some("release-a".to_owned()),
+        };
+        self.start_kind(
+            fleet_deploy::kinds::ai_rollback::KIND,
+            policy(0),
+            &[(id, serde_json::to_value(payload).unwrap())],
+        )
+        .await
+    }
+
+    fn control_router(&self) -> Router {
+        self.control
+            .get_or_init(|| {
+                let rollbacks = AiRollbacks::new(self.engine.clone(), self.vehicles.clone());
+                Api::new(ApiContext::new(self.store.clone(), Arc::new(FakeAuth)))
+                    .nest(PREFIX, self.engine.routes())
+                    .nest(PREFIX, rollbacks.routes())
+                    .into_parts()
+                    .0
+            })
+            .clone()
+    }
+
+    /// One request to the control routes as `actor`.
+    pub async fn control(
+        &self,
+        actor: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        call(self.control_router(), actor, method, path, body).await
+    }
+
+    /// The params of every audit row of `kind`, oldest first, with the row's result.
+    pub async fn audits(&self, kind: &'static str) -> Vec<(Value, String)> {
+        self.store
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT params_json, result FROM audit_events WHERE kind = ?1 ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([kind], |row| {
+                        let params: String = row.get(0)?;
+                        Ok((serde_json::from_str(&params).unwrap(), row.get(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Runs one SQL statement with no parameters straight against the store.
+    pub async fn sql(&self, sql: &'static str) -> usize {
+        self.store
+            .write(Durability::Normal, move |tx| {
+                Ok::<_, StoreError>(tx.execute(sql, [])?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The job as the store has it.
+    pub async fn job(&self, id: &JobId) -> Job {
+        let jobs = self.all_jobs().await;
+        jobs.into_iter()
+            .find(|job| &job.id == id)
+            .unwrap_or_else(|| panic!("no job {id}"))
+    }
+
+    /// Every job of every rollout, by rollout then position.
+    pub async fn all_jobs(&self) -> Vec<Job> {
+        let ids: Vec<String> = self
+            .store
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare("SELECT id FROM rollouts ORDER BY created_at, id")?;
+                let rows = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await
+            .unwrap();
+        let mut jobs = Vec::new();
+        for id in ids {
+            let id: RolloutId = serde_json::from_value(Value::String(id)).unwrap();
+            jobs.extend(self.view(&id).await.jobs);
+        }
+        jobs
     }
 
     pub async fn new(dir: &Path) -> World {
@@ -1229,33 +1624,44 @@ impl Gcs {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(method)
-            .uri(format!("{PREFIX}{path}"))
-            .header(header::HOST, "localhost")
-            .header("x-test-actor", actor);
-        let request = match body {
-            Some(body) => request
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string())),
-            None => request.body(Body::empty()),
-        }
-        .unwrap();
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        call(self.router.clone(), actor, method, path, body).await
     }
 
     pub async fn preview(&self, request: Value) -> (StatusCode, Value) {
         self.call(ADMIN, "POST", "/rollouts/preview", Some(request))
             .await
     }
+}
+
+/// One request to `router` under [`PREFIX`] as `actor`, with the answer's JSON body.
+pub async fn call(
+    router: Router,
+    actor: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("{PREFIX}{path}"))
+        .header(header::HOST, "localhost")
+        .header("x-test-actor", actor);
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A wizard request for `model` to `targets`, all at once.
