@@ -288,8 +288,8 @@ mod tests {
     use super::{RehearsalOutcome, RehearsalProgress, ZoneBound};
 
     fn strict<T: DeserializeOwned + std::fmt::Debug>(bare: Value, extra: &str) {
-        serde_json::from_value::<T>(bare.clone()).unwrap_or_else(|e| panic!("{bare}: {e}"));
         let mut added = bare.clone();
+        serde_json::from_value::<T>(bare).unwrap_or_else(|e| panic!("{added}: {e}"));
         added[extra] = json!(true);
         let parsed = serde_json::from_value::<T>(added.clone());
         assert!(parsed.is_err(), "{added} parsed as {parsed:?}");
