@@ -131,6 +131,8 @@ pub struct LayerFile {
     pub schema: u32,
     pub crs: Option<LayerCrs>,
     pub path: PathBuf,
+    /// The package's manifest extent.
+    pub extent: Vec<GeoPoint>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -542,6 +544,7 @@ impl WorldPackages {
                         artifact_id: artifact.id,
                         schema: artifact.schema,
                         crs: artifact.crs,
+                        extent: row.manifest.extent.clone(),
                     })
             })
             .collect())
@@ -687,7 +690,7 @@ fn stage(
 }
 
 /// The manifest's extent ring, which may or may not repeat its first point at the end.
-fn extent_polygon(extent: &[GeoPoint]) -> Option<ValidPolygon> {
+pub(crate) fn extent_polygon(extent: &[GeoPoint]) -> Option<ValidPolygon> {
     let mut ring: Vec<LonLat> = extent
         .iter()
         .map(|point| LonLat {

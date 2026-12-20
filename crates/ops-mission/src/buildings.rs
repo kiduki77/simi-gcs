@@ -2,9 +2,10 @@
 //! footprints and heights of the buildings in and around a site, read from data kept on this PC
 //! so the operator need not draw them.
 //!
-//! **Source order.** Imported world packages' building layers first, then the V-World building
-//! layers kept on this PC (G4-20) when no package building meets the area, then none. Each
-//! building names its source. A package building layer is read only in payload schema 1 and
+//! **Source order.** Imported world packages' building layers first. A package names every
+//! building inside its manifest extent, so the V-World building layers kept on this PC (G4-20)
+//! add only buildings whose centre lies outside every package extent, and none at all when one
+//! extent encloses the area. Each building names its source. A package building layer is read only in payload schema 1 and
 //! WGS84 degrees, as roads are (G4-04): a GeoJSON FeatureCollection whose properties give
 //! `height_m` in metres or `floors` above ground.
 //!
@@ -17,9 +18,9 @@
 //! centre falls inside one already taken is the same building and is dropped, measured heights
 //! taken first, then estimates, then the unknown.
 //!
-//! **Complete.** The list names every building in the area only when it comes from a world
-//! package, or from kept V-World regions that cover the area with both building layers fetched
-//! and nothing left out by the feature cap. Structure capture refuses to plan around neighbours
+//! **Complete.** The list names every building in the area only when one package extent encloses
+//! the area, or when kept V-World regions cover the area with both building layers fetched and
+//! nothing left out by the feature cap. Structure capture refuses to plan around neighbours
 //! it cannot know (spec appendix C: unknown is never a pass).
 
 use std::future::Future;
@@ -42,7 +43,7 @@ use world_api::{ArtifactKind, Crs};
 use crate::plan::PlanPoint;
 use crate::vworld::layers::{LayerKind, layers_of};
 use crate::vworld::{Bbox, LayerState, Spatial, SpatialError};
-use crate::world_import::{LayerFile, WorldImportError, WorldPackages};
+use crate::world_import::{LayerFile, WorldImportError, WorldPackages, extent_polygon};
 
 /// The height of one floor when only floors are known.
 pub const FLOOR_HEIGHT_M: f64 = 3.3;
@@ -95,10 +96,12 @@ pub enum BuildingSource {
     Manual,
 }
 
-/// Which data the buildings came from.
+/// Which data the buildings came from first. Each building names its own source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildingsFrom {
+    /// A package extent encloses the area or a package building meets it; V-World buildings
+    /// outside the package extents may follow.
     WorldPackage,
     Vworld,
     /// No package building meets the area and no kept V-World building does.
@@ -136,6 +139,15 @@ pub struct BuildingFeature {
     pub properties: Value,
 }
 
+/// One imported package's building layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageBuildings {
+    pub id: String,
+    /// Where the package names every building: its manifest extent.
+    pub extent: ValidPolygon,
+    pub features: Vec<BuildingFeature>,
+}
+
 /// The kept V-World building features meeting a box.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct KeptVworld {
@@ -151,8 +163,8 @@ pub type Reading<'a, T> = Pin<Box<dyn Future<Output = Result<T, BuildingsError>>
 
 /// Where buildings are read.
 pub trait BuildingData: Send + Sync + 'static {
-    /// The features of every readable package building layer, by package id, newest first.
-    fn package_buildings(&self) -> Reading<'_, Vec<(String, Vec<BuildingFeature>)>>;
+    /// Every readable package building layer, newest package first.
+    fn package_buildings(&self) -> Reading<'_, Vec<PackageBuildings>>;
     /// The kept V-World building features meeting `bbox`.
     fn vworld_buildings(&self, bbox: Bbox) -> Reading<'_, KeptVworld>;
 }
@@ -219,16 +231,24 @@ pub struct KeptBuildings {
 }
 
 impl BuildingData for KeptBuildings {
-    fn package_buildings(&self) -> Reading<'_, Vec<(String, Vec<BuildingFeature>)>> {
+    fn package_buildings(&self) -> Reading<'_, Vec<PackageBuildings>> {
         Box::pin(async move {
             let layers = self.packages.layer_files(&ArtifactKind::Buildings).await?;
             let mut out = Vec::new();
             for layer in layers.iter().filter(|layer| readable(layer)) {
+                let Some(extent) = extent_polygon(&layer.extent) else {
+                    tracing::error!(package = %layer.package, "package extent is not a polygon");
+                    continue;
+                };
                 let bytes = tokio::fs::read(&layer.path).await.map_err(|error| {
                     tracing::error!(%error, path = %layer.path.display(), "package building layer");
                     BuildingsError::Storage
                 })?;
-                out.push((layer.package.clone(), features_of(&bytes)?));
+                out.push(PackageBuildings {
+                    id: layer.package.clone(),
+                    extent,
+                    features: features_of(&bytes)?,
+                });
             }
             Ok(out)
         })
@@ -323,17 +343,18 @@ pub async fn buildings_in(
     Ok(candidates)
 }
 
-/// The buildings meeting the box around `points` grown by `margin_m`, from the first source
-/// that has any.
+/// The buildings meeting the box around `points` grown by `margin_m`: package buildings, and
+/// kept V-World buildings outside every package extent unless one extent encloses the box.
 pub(crate) async fn buildings_near(
     points: &[Utmk],
     margin_m: f64,
     data: &dyn BuildingData,
 ) -> Result<BuildingCandidates, BuildingsError> {
     let bbox = bbox_of(points, margin_m);
+    let packages = data.package_buildings().await?;
     let mut taken = Taken::default();
-    for (package, features) in data.package_buildings().await? {
-        for feature in features {
+    for package in &packages {
+        for feature in &package.features {
             if !meets(&feature.geometry, bbox) {
                 continue;
             }
@@ -343,15 +364,19 @@ pub(crate) async fn buildings_near(
                     footprint,
                     height,
                     BuildingSource::WorldPackage {
-                        id: package.clone(),
+                        id: package.id.clone(),
                     },
                 );
             }
         }
     }
-    if !taken.is_empty() {
+    let area = area_of(points, margin_m);
+    if packages.iter().any(|p| encloses(&p.extent, &area)) {
         return Ok(taken.into_candidates(BuildingsFrom::WorldPackage, true));
     }
+    let from_packages = !taken.is_empty();
+    taken.claimed = packages.into_iter().map(|p| p.extent).collect();
+
     let kept = data.vworld_buildings(bbox).await?;
     let mut offers: Vec<(Vec<PlanPoint>, Option<StructureHeight>, BuildingSource)> = Vec::new();
     for (layer, feature_id, fetched_at, feature) in &kept.features {
@@ -379,7 +404,9 @@ pub(crate) async fn buildings_near(
     for (footprint, height, source) in offers {
         taken.offer(footprint, height, source);
     }
-    let source = if taken.is_empty() && !kept.covered {
+    let source = if from_packages {
+        BuildingsFrom::WorldPackage
+    } else if taken.is_empty() && !kept.covered {
         BuildingsFrom::None
     } else {
         BuildingsFrom::Vworld
@@ -387,9 +414,40 @@ pub(crate) async fn buildings_near(
     Ok(taken.into_candidates(source, kept.covered && !kept.truncated))
 }
 
+/// The box around `points` grown by `margin_m` on UTM-K, counter-clockwise.
+fn area_of(points: &[Utmk], margin_m: f64) -> [Utmk; 4] {
+    let (mut west, mut south) = (f64::INFINITY, f64::INFINITY);
+    let (mut east, mut north) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        west = west.min(p.x - margin_m);
+        east = east.max(p.x + margin_m);
+        south = south.min(p.y - margin_m);
+        north = north.max(p.y + margin_m);
+    }
+    [
+        Utmk { x: west, y: south },
+        Utmk { x: east, y: south },
+        Utmk { x: east, y: north },
+        Utmk { x: west, y: north },
+    ]
+}
+
+/// Whether the box lies inside the extent: an extent has no holes, so its edges suffice.
+fn encloses(extent: &ValidPolygon, area: &[Utmk; 4]) -> bool {
+    (0..4).all(|n| {
+        extent
+            .inside_spans(area[n], area[(n + 1) % 4])
+            .complement()
+            .without_shorter_than(1e-6)
+            .is_empty()
+    })
+}
+
 /// Buildings taken so far, each by footprint on UTM-K.
 #[derive(Default)]
 struct Taken {
+    /// Package extents: their buildings are all taken already.
+    claimed: Vec<ValidPolygon>,
     kept: Vec<(
         ValidPolygon,
         Vec<PlanPoint>,
@@ -403,7 +461,8 @@ impl Taken {
         self.kept.is_empty()
     }
 
-    /// Keeps the footprint unless it is not a polygon or its centre falls inside one taken.
+    /// Keeps the footprint unless it is not a polygon or its centre falls inside one taken or a
+    /// claimed extent.
     fn offer(
         &mut self,
         footprint: Vec<PlanPoint>,
@@ -415,7 +474,9 @@ impl Taken {
             return;
         };
         let centre = centroid(polygon.plane());
-        if self.kept.iter().any(|(other, ..)| other.covers(centre)) {
+        if self.claimed.iter().any(|extent| extent.covers(centre))
+            || self.kept.iter().any(|(other, ..)| other.covers(centre))
+        {
             return;
         }
         self.kept.push((polygon, footprint, height, source));

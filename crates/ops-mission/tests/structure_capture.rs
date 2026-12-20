@@ -402,6 +402,97 @@ async fn data_building_matching_the_target_is_not_a_neighbour() {
     )
     .await
     .expect("the target itself does not block its own rings");
+
+    let data = FakeBuildings::none_around();
+    data.vworld(
+        "LT_C_BLDGINFO",
+        "podium",
+        feature(&rect(-30.0, -30.0, 60.0, 50.0), json!({ "height": "15" })),
+    );
+    let refused = plan(
+        &data,
+        intent(json!([orbit(building_a(), STANDOFF, json!([]))])),
+    )
+    .await
+    .expect_err("a building around the target is a neighbour");
+    assert_eq!(refused.code, PlanIssueCode::StructureClearanceViolation);
+    assert_eq!(refused.params["reason"], "neighbour", "{refused:?}");
+    assert_eq!(refused.params["neighbour"]["feature_id"], "podium");
+
+    let taller = 40.0;
+    let data = FakeBuildings::none_around();
+    data.vworld(
+        "LT_C_BLDGINFO",
+        "A",
+        feature(&rect(0.5, 0.5, 29.5, 19.5), json!({ "height": taller })),
+    );
+    let planned = plan(
+        &data,
+        intent(json!([orbit(building_a(), STANDOFF, json!([]))])),
+    )
+    .await
+    .expect("planned");
+    let roof = f64::from(GROUND_M) + taller;
+    let highest_transit = passes(&planned)
+        .iter()
+        .filter(|pass| pass.view == PassView::Transit)
+        .map(|pass| pass.alt.m)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        highest_transit >= roof + 10.0,
+        "transits at {highest_transit} m clear the data's roof at {roof} m, not the request's"
+    );
+}
+
+#[tokio::test]
+async fn package_extent_short_of_the_capture_leaves_the_rest_to_vworld() {
+    let package_extent = rect(-5.0, -5.0, 35.0, 25.0);
+    let close = rect(46.0, 0.0, 56.0, 10.0);
+    let data = FakeBuildings::none_around();
+    data.package_within(
+        "pkg-a-only",
+        &package_extent,
+        vec![feature(&rect(0.0, 0.0, 30.0, 20.0), json!({ "height_m": 20 }))],
+    )
+    .vworld(
+        "LT_C_BLDGINFO",
+        "close",
+        feature(&close, json!({ "height": "30" })),
+    );
+    let refused = plan(
+        &data,
+        intent(json!([orbit(building_a(), STANDOFF, json!([]))])),
+    )
+    .await
+    .expect_err("V-World names the neighbour the package does not reach");
+    assert_eq!(refused.code, PlanIssueCode::StructureClearanceViolation);
+    assert_eq!(refused.params["reason"], "neighbour", "{refused:?}");
+    assert_eq!(refused.params["neighbour"]["feature_id"], "close");
+
+    let found = buildings_in(&site(), &data).await.expect("read");
+    assert_eq!(found.buildings.len(), 2, "{found:?}");
+    assert!(found.complete);
+
+    let data = FakeBuildings::unknown();
+    data.package_within(
+        "pkg-a-only",
+        &package_extent,
+        vec![feature(&rect(0.0, 0.0, 30.0, 20.0), json!({ "height_m": 20 }))],
+    );
+    let refused = plan(
+        &data,
+        intent(json!([orbit(building_a(), STANDOFF, json!([]))])),
+    )
+    .await
+    .expect_err("nothing names the buildings outside the package");
+    assert_eq!(refused.code, PlanIssueCode::StructureClearanceViolation);
+    assert_eq!(refused.params["reason"], "buildings_unknown");
+    assert!(
+        !buildings_in(&site(), &data)
+            .await
+            .expect("read")
+            .complete
+    );
 }
 
 #[tokio::test]

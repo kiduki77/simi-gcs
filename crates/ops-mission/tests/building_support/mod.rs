@@ -5,13 +5,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use ops_mission::buildings::{BuildingData, BuildingFeature, KeptVworld, Reading};
+use ops_mission::buildings::{BuildingData, BuildingFeature, KeptVworld, PackageBuildings, Reading};
 use ops_mission::plan::PlanPoint;
 use ops_mission::survey::world_capture::CaptureWorld;
 use ops_mission::terrain::Terrain;
 use ops_mission::vworld::Bbox;
 use serde_json::{Value, json};
-use simi_geo::{LonLat, Utmk, from_utmk, to_utmk};
+use simi_geo::{LonLat, Utmk, ValidPolygon, from_utmk, to_utmk};
 
 /// The south-west corner of the test buildings, north-east of the upload rig's home.
 pub const ORIGIN: PlanPoint = PlanPoint {
@@ -69,7 +69,7 @@ pub fn feature(outline: &[PlanPoint], properties: Value) -> BuildingFeature {
 
 #[derive(Default)]
 struct Held {
-    packages: Vec<(String, Vec<BuildingFeature>)>,
+    packages: Vec<PackageBuildings>,
     vworld: KeptVworld,
 }
 
@@ -90,12 +90,32 @@ impl FakeBuildings {
         FakeBuildings::default()
     }
 
+    /// A package whose extent reaches a kilometre around [`ORIGIN`].
     pub fn package(&self, id: &str, features: Vec<BuildingFeature>) -> &Self {
-        self.0
-            .lock()
-            .unwrap()
-            .packages
-            .push((id.to_owned(), features));
+        self.package_within(id, &rect(-1000.0, -1000.0, 1000.0, 1000.0), features)
+    }
+
+    pub fn package_within(
+        &self,
+        id: &str,
+        extent: &[PlanPoint],
+        features: Vec<BuildingFeature>,
+    ) -> &Self {
+        let extent = ValidPolygon::from_ring(
+            extent
+                .iter()
+                .map(|p| LonLat {
+                    lon: p.lon_deg,
+                    lat: p.lat_deg,
+                })
+                .collect(),
+        )
+        .expect("an extent");
+        self.0.lock().unwrap().packages.push(PackageBuildings {
+            id: id.to_owned(),
+            extent,
+            features,
+        });
         self
     }
 
@@ -123,7 +143,7 @@ impl FakeBuildings {
 }
 
 impl BuildingData for FakeBuildings {
-    fn package_buildings(&self) -> Reading<'_, Vec<(String, Vec<BuildingFeature>)>> {
+    fn package_buildings(&self) -> Reading<'_, Vec<PackageBuildings>> {
         let packages = self.0.lock().unwrap().packages.clone();
         Box::pin(async move { Ok(packages) })
     }

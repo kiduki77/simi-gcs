@@ -26,7 +26,8 @@
 //! whose low end is less than [`MIN_AGL_M`] over the terrain's ceiling under it (MIS-35), and a
 //! neighbour of unknown height counts as infinitely tall. Neighbours come from the building data
 //! (G4-20, MIS-29); when it cannot name every building around the capture, nothing is planned. A
-//! data building whose centre falls in a target's outline, or the other way round, is that target.
+//! data building whose outline keeps within [`SAME_OUTLINE_M`] of a target's all round is that
+//! target, and its roof counts when it is higher than the request's.
 //! The stretch into the capture from the step before it is the plan check's.
 //!
 //! **Quality.** Walls are sampled on every outline edge and up to the roof. A photo counts a wall
@@ -70,6 +71,8 @@ const CORNER_STEP_RAD: f64 = 20.0 * std::f64::consts::PI / 180.0;
 const CLEARANCE_TOLERANCE_M: f64 = 0.05;
 /// A facade wall's ends must lie this close to the outline.
 const WALL_ON_OUTLINE_M: f64 = 1.0;
+/// A data outline this close to a target's all round is the target, drawn or surveyed apart.
+const SAME_OUTLINE_M: f64 = 1.0;
 const MIN_WALL_M: f64 = 1.0;
 /// Wall samples around one outline and up one wall, at most; never closer than the minimum.
 const WALL_SAMPLES_AROUND: f64 = 400.0;
@@ -249,7 +252,9 @@ pub(crate) async fn plan_structures(
             json!({ "reason": "buildings_unknown", "source": known.source }),
         ));
     }
-    let neighbours: Vec<(ValidPolygon, Option<f64>, BuildingSource)> = known
+    let mut roofs_m: Vec<f64> = targets.iter().map(|t| t.height_m).collect();
+    let mut neighbours: Vec<(ValidPolygon, Option<f64>, BuildingSource)> = Vec::new();
+    let data_buildings = known
         .buildings
         .into_iter()
         .map(|b| (b.footprint, Some(b.height.m), b.source))
@@ -258,16 +263,20 @@ pub(crate) async fn plan_structures(
                 .unknown_height
                 .into_iter()
                 .map(|b| (b.footprint, None, b.source)),
-        )
-        .filter_map(|(footprint, height, source)| {
-            let polygon = polygon_of(&footprint).ok()?;
-            let same = targets.iter().any(|t| {
-                t.footprint.covers(centre(polygon.plane()))
-                    || polygon.covers(centre(t.footprint.plane()))
-            });
-            (!same).then_some((polygon, height, source))
-        })
-        .collect();
+        );
+    for (footprint, height, source) in data_buildings {
+        let Ok(polygon) = polygon_of(&footprint) else {
+            continue;
+        };
+        match targets
+            .iter()
+            .position(|t| same_outline(&t.footprint, &polygon))
+        {
+            // The request's height stands in for a height the data lacks.
+            Some(n) => roofs_m[n] = roofs_m[n].max(height.unwrap_or(f64::NEG_INFINITY)),
+            None => neighbours.push((polygon, height, source)),
+        }
+    }
 
     let grounds_of = read_grounds(terrain, &targets, &neighbours).await?;
     let (target_grounds, neighbour_roofs) = grounds_of;
@@ -275,11 +284,8 @@ pub(crate) async fn plan_structures(
     let safe = targets
         .iter()
         .zip(&target_grounds)
-        .map(|(t, g)| {
-            top_ring(t, g)
-                .0
-                .max(g.base_hi + t.height_m + ROOF_CLEARANCE_M)
-        })
+        .zip(&roofs_m)
+        .map(|((t, g), roof_m)| top_ring(t, g).0.max(g.base_hi + roof_m + ROOF_CLEARANCE_M))
         .fold(f64::NEG_INFINITY, f64::max);
     let mut planned: Vec<Planned> = Vec::new();
     for (n, (t, ground)) in targets.iter().zip(&target_grounds).enumerate() {
@@ -307,10 +313,11 @@ pub(crate) async fn plan_structures(
     let mut obstacles: Vec<Obstacle> = targets
         .iter()
         .zip(&target_grounds)
+        .zip(&roofs_m)
         .enumerate()
-        .map(|(n, (t, g))| Obstacle {
+        .map(|(n, ((t, g), roof_m))| Obstacle {
             footprint: t.footprint.clone(),
-            roof_amsl: g.base_hi + t.height_m,
+            roof_amsl: g.base_hi + roof_m,
             what: json!({ "reason": "target", "target": n }),
         })
         .collect();
@@ -383,6 +390,29 @@ fn polygon_of(footprint: &[PlanPoint]) -> Result<ValidPolygon, simi_geo::Polygon
             })
             .collect(),
     )
+}
+
+/// Whether a data building is the target itself: every point of each outline lies within
+/// [`SAME_OUTLINE_M`] of the other's. A building around or beside the target is a neighbour.
+fn same_outline(target: &ValidPolygon, data: &ValidPolygon) -> bool {
+    let near = |from: &ValidPolygon, to: &ValidPolygon| {
+        let ring = from.plane();
+        ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| {
+            let steps = ((b.x - a.x).hypot(b.y - a.y) / SAME_OUTLINE_M).ceil().max(1.0);
+            (0..steps as usize).all(|k| {
+                let t = k as f64 / steps;
+                let at = Utmk {
+                    x: a.x + t * (b.x - a.x),
+                    y: a.y + t * (b.y - a.y),
+                };
+                to.boundary_distance(at) <= SAME_OUTLINE_M
+            })
+        })
+    };
+    target.covers(centre(data.plane()))
+        && data.covers(centre(target.plane()))
+        && near(target, data)
+        && near(data, target)
 }
 
 fn centre(ring: &[Utmk]) -> Utmk {
