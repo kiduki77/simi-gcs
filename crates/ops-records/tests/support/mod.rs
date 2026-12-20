@@ -1,7 +1,7 @@
-//! One GCS archive for the deletion, archive check, cache and sortie archive tests (G6-10a, G6-11):
-//! vehicle 3's companion listing the sorties a test gives it, the retrieval, release, deletion,
-//! check, cache, export and import routes under one session whose role a test switches, and
-//! helpers that seed and read the store.
+//! One GCS archive for the deletion, archive check, cache, sortie archive and file tests (G6-10a,
+//! G6-11, G6-06): vehicle 3's companion listing the sorties a test gives it, the retrieval,
+//! release, deletion, check, cache, export, import and file routes under one session whose role a
+//! test switches or signs out, a clock a test moves, and helpers that seed and read the store.
 
 #![allow(dead_code)]
 
@@ -10,13 +10,13 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use ops_api::{
-    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, FleetSnapshot, Fresh,
+    Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, Clock, FleetSnapshot, Fresh,
     IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
     VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
@@ -30,6 +30,7 @@ use ops_records::cache::{
 };
 use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
 use ops_records::delete::{AfterCommit, DeletionParts, Deletions};
+use ops_records::files::Files;
 use ops_records::index::{
     self, Archive, ArchiveState, DeviceId, EndReason, Holding, IndexedSortie, RESTORED_MARKER,
     SortieFile, SortieId, SortieIndexRow, SortieKey,
@@ -124,14 +125,21 @@ pub fn bytes_of(files: &[(&str, &[u8])]) -> u64 {
     files.iter().map(|(_, bytes)| bytes.len() as u64).sum()
 }
 
-/// The session every request carries. Tests switch its role.
+/// The session every request carries. Tests switch its role, or sign it out so requests carry none.
 #[derive(Clone)]
-pub struct Session(Arc<Mutex<Role>>);
+pub struct Session {
+    role: Arc<Mutex<Role>>,
+    signed_in: Arc<AtomicBool>,
+}
 
 impl Authenticator for Session {
     fn identify<'a>(&'a self, _: &'a HeaderMap) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
-        let role = *self.0.lock().unwrap();
+        let role = *self.role.lock().unwrap();
+        let signed_in = self.signed_in.load(Ordering::SeqCst);
         Box::pin(async move {
+            if !signed_in {
+                return Ok(None);
+            }
             Ok(Some(Actor::User {
                 id: 7,
                 username: match role {
@@ -153,6 +161,47 @@ pub fn admin() -> Actor {
         id: 7,
         username: "admin".to_owned(),
         role: Role::Admin,
+    }
+}
+
+/// A clock that stands still until a test moves it, for the file tickets.
+pub struct TestClock {
+    start: Stamp,
+    moved: Mutex<Duration>,
+}
+
+impl Default for TestClock {
+    fn default() -> TestClock {
+        TestClock {
+            start: Stamp::now(),
+            moved: Mutex::new(Duration::ZERO),
+        }
+    }
+}
+
+impl TestClock {
+    pub fn advance(&self, by: Duration) {
+        *self.moved.lock().unwrap() += by;
+    }
+
+    /// The wall time now, in Unix milliseconds.
+    pub fn wall_ms(&self) -> i64 {
+        let wall = self
+            .now()
+            .wall
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        i64::try_from(wall.as_millis()).unwrap()
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Stamp {
+        let moved = *self.moved.lock().unwrap();
+        Stamp {
+            wall: self.start.wall + moved,
+            mono: self.start.mono + moved,
+        }
     }
 }
 
@@ -547,6 +596,9 @@ pub struct Gcs {
     pub signer: Arc<TestSigner>,
     pub context: Arc<TestContext>,
     pub hooks: Arc<Hooks>,
+    pub files: Files,
+    /// The file tickets' clock.
+    pub clock: Arc<TestClock>,
     /// `var/sortie-imports` of this GCS.
     pub staging: PathBuf,
     /// The free bytes every volume reports, 1 PiB until a test sets it.
@@ -557,6 +609,7 @@ pub struct Gcs {
     /// `(method, path, assistant class)` of every mounted route.
     pub route_specs: Vec<(String, String, AssistantClass)>,
     role: Arc<Mutex<Role>>,
+    signed_in: Arc<AtomicBool>,
     pause: PauseSlot,
     options: Options,
     pub dir: TempDir,
@@ -674,10 +727,16 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .unwrap();
     let (_, landing) = watch::channel(LandingBook::new());
     let sorties = Sorties::new(store.clone(), Arc::new(companion.clone()), landing);
+    let clock = Arc::new(TestClock::default());
+    let files = Files::new(store.clone(), archive.clone(), clock.clone());
     let role = Arc::new(Mutex::new(Role::Admin));
+    let signed_in = Arc::new(AtomicBool::new(true));
     let api = Api::new(ApiContext::new(
         store.clone(),
-        Arc::new(Session(Arc::clone(&role))),
+        Arc::new(Session {
+            role: Arc::clone(&role),
+            signed_in: Arc::clone(&signed_in),
+        }),
     ))
     .nest(PREFIX, ops_records::retrieval_routes(retrievals.clone()))
     .nest(PREFIX, ops_records::release_routes(retrievals.clone()))
@@ -689,7 +748,8 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .nest(
         PREFIX,
         ops_records::lineage_routes(store.clone(), context.clone()),
-    );
+    )
+    .nest(PREFIX, ops_records::file_routes(files.clone()));
     let route_specs = api
         .routes()
         .map(|info| (info.method.to_string(), info.path.clone(), info.assistant))
@@ -718,12 +778,15 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
         signer,
         context,
         hooks,
+        files,
+        clock,
         staging,
         free_bytes,
         derives,
         deleted,
         route_specs,
         role,
+        signed_in,
         pause,
         options,
         dir,
@@ -744,6 +807,15 @@ impl Gcs {
 
     pub fn act_as(&self, role: Role) {
         *self.role.lock().unwrap() = role;
+    }
+
+    /// Requests carry no session until `sign_in`.
+    pub fn sign_out(&self) {
+        self.signed_in.store(false, Ordering::SeqCst);
+    }
+
+    pub fn sign_in(&self) {
+        self.signed_in.store(true, Ordering::SeqCst);
     }
 
     /// Arms a pause for the next delete task after its commit. The first receiver resolves when

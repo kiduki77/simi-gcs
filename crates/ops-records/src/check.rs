@@ -1092,7 +1092,7 @@ fn hash_file(path: &Path, file: &SortieFile, every: u64, interrupted: &dyn Fn() 
 }
 
 /// What a quick check sees of one file: presence and size.
-fn quick_problem(dir: &Path, file: &SortieFile) -> Option<FileProblem> {
+pub(crate) fn quick_problem(dir: &Path, file: &SortieFile) -> Option<FileProblem> {
     let problem = match std::fs::metadata(dir.join(&file.path)) {
         Ok(found) if !found.is_file() => FileProblemKind::Missing,
         Ok(found) if found.len() != file.bytes => FileProblemKind::Size,
