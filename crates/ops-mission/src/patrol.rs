@@ -253,7 +253,7 @@ impl PatrolIntent {
                     MavCmd::MAV_CMD_NAV_WAYPOINT,
                     point.position,
                     point.alt,
-                    // NaN heading follows the path, so a Yaw action is not undone on the way.
+                    // NaN heading follows the path; 0 would turn a PX4 vehicle north.
                     [0.0, 0.0, 0.0, f32::NAN],
                 ),
                 tag(),
