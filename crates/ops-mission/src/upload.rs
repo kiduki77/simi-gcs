@@ -21,8 +21,9 @@ use ops_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sim_api::rehearsal::RehearsalId;
 use simi_http::{Actor, ApiError, DomainError, EventKind, Params, record_audit};
-use simi_mavlink::{CodecError, MissionCodec, Profile};
+use simi_mavlink::{CodecError, Firmware, MissionCodec, Profile};
 /// The port's own types, for an implementor that does not depend on `simi-mavlink`.
 pub use simi_mavlink::{FirmwareVersion, MissionKind, WireItem};
 use simi_store::rusqlite::{self, OptionalExtension, params};
@@ -33,7 +34,8 @@ use crate::airspace::{self, ExpandedPath};
 use crate::altitude::AltitudePolicy;
 use crate::expand::{OrderedMission, expand};
 use crate::library::{LibraryError, MissionKey};
-use crate::plan::{MissionPlan, PlanPoint};
+use crate::plan::{MissionItem, MissionPlan, PlanPoint};
+use crate::rehearsal::{RehearsedResult, newest_result};
 use crate::safety::fence_rtl::judge_return_fences;
 use crate::safety::push::push_for_upload;
 use crate::safety::rtl::judge_returns;
@@ -42,7 +44,7 @@ use crate::safety::{
 };
 use crate::survey::capture_manifest::CaptureManifest;
 use crate::survey::world_capture;
-use crate::terrain_follow::{HomeSource, follow, home_ground};
+use crate::terrain_follow::{FollowConfig, Followed, HomeGround, HomeSource, follow, home_ground};
 use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
 
 use self::http::UploadApi;
@@ -187,9 +189,62 @@ pub struct MissionUploadRecord {
     /// Unix milliseconds of the first ACCEPTED mission clear after this upload. `null` while the
     /// mission may still be on board.
     pub cleared_at_ms: Option<i64>,
+    /// The newest rehearsal result of the same revision, lane and vehicle.
+    pub rehearsal: UploadRehearsal,
     /// One capture manifest per world capture the lane flies, in flight order (MIS-34). The
     /// sortie archive carries them to Studio.
     pub capture: Vec<CaptureManifest>,
+}
+
+/// The newest rehearsal with a result (`passed` or `failed`) of an upload's revision, lane and
+/// vehicle, as the upload record carries it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UploadRehearsal {
+    pub state: RehearsedState,
+    /// `null` when `none`.
+    pub rehearsal_id: Option<RehearsalId>,
+    /// The operator acknowledged a `failed` rehearsal. Always false otherwise.
+    pub acknowledged: bool,
+}
+
+impl UploadRehearsal {
+    /// What a record before rehearsals carries.
+    fn none() -> UploadRehearsal {
+        UploadRehearsal {
+            state: RehearsedState::None,
+            rehearsal_id: None,
+            acknowledged: false,
+        }
+    }
+
+    /// The record's rehearsal, or 409 `rehearsal_failed` for a failure the operator did not
+    /// acknowledge.
+    fn judge(newest: Option<RehearsedResult>, ack: bool) -> Result<UploadRehearsal, UploadError> {
+        match newest {
+            None => Ok(UploadRehearsal::none()),
+            Some(RehearsedResult { id, passed: true }) => Ok(UploadRehearsal {
+                state: RehearsedState::Passed,
+                rehearsal_id: Some(id),
+                acknowledged: false,
+            }),
+            Some(RehearsedResult { id, passed: false }) if ack => Ok(UploadRehearsal {
+                state: RehearsedState::Failed,
+                rehearsal_id: Some(id),
+                acknowledged: true,
+            }),
+            Some(RehearsedResult { id, passed: false }) => {
+                Err(UploadError::RehearsalFailed { rehearsal_id: id })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RehearsedState {
+    None,
+    Passed,
+    Failed,
 }
 
 /// `sending`: the transfer began and its result is not recorded. `interrupted`: a previous run
@@ -255,7 +310,7 @@ pub struct UploadedItem {
     pub z: Option<f64>,
 }
 
-fn uploaded_items(items: &[WireItem]) -> Vec<UploadedItem> {
+pub(crate) fn uploaded_items(items: &[WireItem]) -> Vec<UploadedItem> {
     items
         .iter()
         .enumerate()
@@ -329,6 +384,9 @@ impl Row {
             let failure: Map<String, Value> = serde_json::from_str(&failure).map_err(corrupt)?;
             outcome.extend(failure);
         }
+        record
+            .entry("rehearsal")
+            .or_insert_with(|| json!(UploadRehearsal::none()));
         record.insert("id".to_owned(), json!(self.id));
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
         record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
@@ -482,6 +540,11 @@ pub enum UploadError {
     /// `Yes` or `Unknown`.
     Airborne(Airborne),
     Busy,
+    /// The newest rehearsal of the revision, lane and vehicle failed and the operator did not
+    /// acknowledge it.
+    RehearsalFailed {
+        rehearsal_id: RehearsalId,
+    },
     InvalidPermit {
         field: &'static str,
         reason: &'static str,
@@ -547,6 +610,7 @@ impl DomainError for UploadError {
             Self::VehicleUnsupported { .. } => "vehicle_unsupported",
             Self::Airborne(_) => "vehicle_airborne",
             Self::Busy | Self::Transfer(MissionError::Busy) => "mission_busy",
+            Self::RehearsalFailed { .. } => "rehearsal_failed",
             Self::InvalidPermit { .. } => "invalid_permit",
             Self::HomeUnknown { .. } => "home_unknown",
             Self::Gate(refusal) => refusal.code,
@@ -594,6 +658,7 @@ impl DomainError for UploadError {
             Self::Unrecorded { error, .. } | Self::ClearUnrecorded { error } => error.status(),
             Self::Airborne(_)
             | Self::Busy
+            | Self::RehearsalFailed { .. }
             | Self::HomeUnknown { .. }
             | Self::Gate(_)
             | Self::Judged(_)
@@ -624,6 +689,7 @@ impl DomainError for UploadError {
                 put("reason", json!(reason));
             }
             Self::HomeUnknown { reason } => put("reason", json!(reason)),
+            Self::RehearsalFailed { rehearsal_id } => put("rehearsal_id", json!(rehearsal_id)),
             Self::Gate(refusal) => params.clone_from(&refusal.params),
             Self::Judged(issues) => {
                 if let Some((issue, _)) = judged(issues) {
@@ -720,35 +786,45 @@ pub(crate) struct UploadOrder {
     pub altitude_permit: Option<Permit>,
     pub choice: OperatorChoice,
     pub acks: Vec<AckWarning>,
+    pub rehearsal_failed_ack: bool,
 }
 
 const UPLOAD: EventKind = EventKind::setting("ops.mission.upload");
+/// An upload after a failed rehearsal the operator acknowledged.
+const REHEARSAL_OVERRIDE: EventKind = EventKind::setting("ops.mission.rehearsal_override");
 
-/// Every step from the vehicle's state to the recorded result, in the order of the design (§3).
-/// The caller holds the vehicle's [`UploadSlot`] and runs this to its end even when its own
-/// caller leaves.
-pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value, ApiError> {
-    let sysid = order.sysid;
-    let state = api
-        .vehicle
-        .state(sysid, Instant::now())
-        .map_err(UploadError::from)?;
-    let firmware = match state.profile {
-        Profile::Unresolved => return Err(UploadError::ProfileUnresolved.into()),
-        Profile::Unsupported { mav_type } => {
-            return Err(UploadError::VehicleUnsupported { mav_type }.into());
-        }
-        Profile::Resolved { firmware } => firmware,
-    };
-    if state.airborne != Airborne::No {
-        return Err(UploadError::Airborne(state.airborne).into());
+/// The vehicle's firmware, once its profile resolved to a supported one.
+pub(crate) fn resolved_firmware(state: &UploadState) -> Result<Firmware, UploadError> {
+    match state.profile {
+        Profile::Unresolved => Err(UploadError::ProfileUnresolved),
+        Profile::Unsupported { mav_type } => Err(UploadError::VehicleUnsupported { mav_type }),
+        Profile::Resolved { firmware } => Ok(firmware),
     }
-    let plan = api
-        .library
-        .revision(order.key.clone(), order.revision)
-        .await?
-        .plan;
+}
 
+/// A plan lane expanded against the vehicle's own home, before any gate.
+pub(crate) struct Ordered {
+    pub home: HomeReading,
+    pub ground: HomeGround,
+    pub ordered: OrderedMission,
+    /// The plan check's warnings.
+    pub warnings: Vec<PlanIssue>,
+    /// The registered fences the plan check read. Always loaded.
+    pub registered: PlanFences,
+    /// Terrain following as the flight's world captures ask it.
+    pub follow: FollowConfig,
+}
+
+/// The vehicle's next home ([`HOME_WAIT`]), the ground under it, the registered fences, the plan
+/// check of `lane` from that home, and the expansion: every step of the upload before its gate.
+pub(crate) async fn ordered_for_vehicle(
+    api: &UploadApi,
+    sysid: Sysid,
+    state: &UploadState,
+    plan: &MissionPlan,
+    lane: Option<&str>,
+) -> Result<Ordered, ApiError> {
+    let firmware = resolved_firmware(state)?;
     let home = match tokio::time::timeout(HOME_WAIT, api.vehicle.next_home(sysid)).await {
         Err(_) => return Err(UploadError::HomeUnknown { reason: "no_home" }.into()),
         Ok(Err(HomeFault::EpochChanged)) => {
@@ -779,7 +855,6 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .await
         .map_err(|issue| UploadError::Judged(vec![issue]))?;
 
-    let lane = order.lane_id.as_deref();
     let registered = api.fences.plan_fences();
     if matches!(registered, PlanFences::NotLoaded) {
         return Err(LibraryError::FencesUnknown.into());
@@ -789,8 +864,8 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         launch: Some(home.position),
         fences: Some(&registered),
     };
-    let issues = validate::for_lane(&plan, lane, &checks);
-    let mut warnings: Vec<PlanIssue> = issues
+    let issues = validate::for_lane(plan, lane, &checks);
+    let warnings: Vec<PlanIssue> = issues
         .iter()
         .filter(|issue| issue.severity == IssueSeverity::Warning)
         .cloned()
@@ -798,28 +873,94 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
     if issues.len() > warnings.len() {
         return Err(LibraryError::InvalidPlan(issues).into());
     }
-    let ordered =
-        expand(&plan, firmware, lane, home.position).map_err(LibraryError::InvalidPlan)?;
+    let ordered = expand(plan, firmware, lane, home.position).map_err(LibraryError::InvalidPlan)?;
+    let follow =
+        world_capture::follow_config(&plan.flight_order(lane.and_then(|id| plan.lane(id))));
+    Ok(Ordered {
+        home,
+        ground,
+        ordered,
+        warnings,
+        registered,
+        follow,
+    })
+}
 
-    api.gate
-        .check(sysid, &ordered)
-        .await
-        .map_err(UploadError::Gate)?;
+/// The mission as the vehicle is sent it.
+pub(crate) struct Encoded {
+    pub followed: Followed,
+    /// Every altitude above home, before the firmware's codec.
+    pub logical: Vec<WireItem>,
+    /// What MISSION_ITEM_INT carries.
+    pub wire: Vec<WireItem>,
+}
 
-    let flight = plan.flight_order(lane.and_then(|id| plan.lane(id)));
+/// Terrain following and the firmware's codec: the upload's steps after its gate.
+pub(crate) async fn encode_for_vehicle(
+    api: &UploadApi,
+    state: &UploadState,
+    ordered: &Ordered,
+) -> Result<Encoded, UploadError> {
     let followed = follow(
-        &ordered.items,
-        &ground,
+        &ordered.ordered.items,
+        &ordered.ground,
         &api.terrain,
-        &world_capture::follow_config(&flight),
+        &ordered.follow,
     )
     .await
     .map_err(UploadError::Judged)?;
-    warnings.extend(followed.warnings.iter().cloned());
     let logical: Vec<WireItem> = followed.items.iter().map(|item| item.item).collect();
     let wire = MissionCodec::for_vehicle(state.profile, state.firmware_version)
         .and_then(|codec| codec.encode(&logical))
         .map_err(UploadError::Codec)?;
+    Ok(Encoded {
+        followed,
+        logical,
+        wire,
+    })
+}
+
+/// Every step from the vehicle's state to the recorded result, in the order of the design (§3).
+/// The caller holds the vehicle's [`UploadSlot`] and runs this to its end even when its own
+/// caller leaves.
+pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value, ApiError> {
+    let sysid = order.sysid;
+    let state = api
+        .vehicle
+        .state(sysid, Instant::now())
+        .map_err(UploadError::from)?;
+    let firmware = resolved_firmware(&state)?;
+    if state.airborne != Airborne::No {
+        return Err(UploadError::Airborne(state.airborne).into());
+    }
+    let plan = api
+        .library
+        .revision(order.key.clone(), order.revision)
+        .await?
+        .plan;
+    let lane = order.lane_id.as_deref();
+    let newest = newest_result(&api.store, &order.key, order.revision, lane, sysid)
+        .await
+        .map_err(|_| UploadError::Storage)?;
+    let rehearsal = UploadRehearsal::judge(newest, order.rehearsal_failed_ack)?;
+
+    let prepared = ordered_for_vehicle(api, sysid, &state, &plan, lane).await?;
+    api.gate
+        .check(sysid, &prepared.ordered)
+        .await
+        .map_err(UploadError::Gate)?;
+    let Encoded {
+        followed,
+        logical,
+        wire,
+    } = encode_for_vehicle(api, &state, &prepared).await?;
+    let Ordered {
+        home,
+        ground,
+        mut warnings,
+        ..
+    } = prepared;
+    warnings.extend(followed.warnings.iter().cloned());
 
     let path = ExpandedPath {
         start: Some(home.position),
@@ -838,7 +979,8 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         sysid.get(),
     )?;
 
-    let flown: Vec<_> = flight.iter().map(|(_, step)| step.item.clone()).collect();
+    let flown = flown_items(&plan, lane);
+    let flight = plan.flight_order(lane.and_then(|id| plan.lane(id)));
     let mut safety = prepare_safety(
         api.safety.as_ref(),
         &api.turns,
@@ -910,6 +1052,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         altitude: altitude.to_json(),
         safety: applied,
         warnings,
+        rehearsal,
         cleared_at_ms: None,
         capture,
         last_verify: None,
@@ -920,10 +1063,23 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         library_key: record.library_key.clone(),
         revision: order.revision,
     };
+    let overridden = record.rehearsal.acknowledged.then(|| {
+        json!({
+            "sysid": sysid.get(),
+            "rehearsal_id": record.rehearsal.rehearsal_id,
+            "library_key": record.library_key,
+            "revision": record.revision,
+        })
+    });
     let id = audits
-        .start(&api.store, &record, move |tx| {
+        .start(&api.store, &record, move |tx, upload_id, actor, target| {
             airspace.audit(tx)?;
-            altitude.audit(tx)
+            altitude.audit(tx)?;
+            if let Some(mut params) = overridden {
+                params["upload_id"] = json!(upload_id);
+                record_audit(tx, actor, REHEARSAL_OVERRIDE, target, &params)?;
+            }
+            Ok(())
         })
         .await?;
 
@@ -1050,15 +1206,23 @@ fn error_onboard(error: &UploadError) -> Onboard {
     }
 }
 
+/// What the vehicle flies of `plan`: head, `lane` and tail.
+pub(crate) fn flown_items(plan: &MissionPlan, lane: Option<&str>) -> Vec<MissionItem> {
+    plan.flight_order(lane.and_then(|id| plan.lane(id)))
+        .into_iter()
+        .map(|(_, step)| step.item.clone())
+        .collect()
+}
+
 /// The plan's named fences, as the onboard fence would carry them.
-fn plan_fences(plan: &MissionPlan) -> Vec<FenceName> {
+pub(crate) fn plan_fences(plan: &MissionPlan) -> Vec<FenceName> {
     plan.fences
         .iter()
         .filter_map(|name| FenceName::new(name))
         .collect()
 }
 
-fn actor_name(actor: &Actor) -> String {
+pub(crate) fn actor_name(actor: &Actor) -> String {
     match actor {
         Actor::User { username, .. } => username.clone(),
         Actor::Service { name, .. } => format!("service:{name}"),
@@ -1071,7 +1235,7 @@ fn unix_ms(at: SystemTime) -> Option<i64> {
         .and_then(|since| i64::try_from(since.as_millis()).ok())
 }
 
-fn now_ms() -> Option<i64> {
+pub(crate) fn now_ms() -> Option<i64> {
     unix_ms(SystemTime::now())
 }
 
@@ -1105,7 +1269,9 @@ impl Audits {
         &self,
         store: &Store,
         record: &MissionUploadRecord,
-        approvals: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + 'static,
+        approvals: impl FnOnce(&rusqlite::Transaction<'_>, i64, &Actor, &str) -> rusqlite::Result<()>
+        + Send
+        + 'static,
     ) -> Result<i64, UploadError> {
         let Ok(Value::Object(mut body)) = serde_json::to_value(record) else {
             return Err(UploadError::Storage);
@@ -1147,7 +1313,7 @@ impl Audits {
                     params![sysid, key, revision, lane, who, started, body, wire],
                 )?;
                 let id = tx.last_insert_rowid();
-                approvals(tx)?;
+                approvals(tx, id, &actor, &target)?;
                 record_audit(tx, &actor, UPLOAD, &target, &audits.params(id, "sending"))?;
                 Ok::<_, StoreError>(id)
             })
@@ -1208,5 +1374,54 @@ impl Audits {
                 upload_id: id,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_from_before_rehearsals_says_none() {
+        let row = Row {
+            id: 7,
+            outcome: "uploaded".to_owned(),
+            failure_json: None,
+            finished_at_ms: Some(2),
+            cleared_at_ms: None,
+            last_verify_json: None,
+            record_json: r#"{"sysid":1}"#.to_owned(),
+            wire_json: "[]".to_owned(),
+        };
+        let record = row.record().unwrap();
+        assert_eq!(
+            record["rehearsal"],
+            json!({ "state": "none", "rehearsal_id": null, "acknowledged": false })
+        );
+    }
+
+    #[test]
+    fn only_an_unacknowledged_failure_refuses() {
+        let id = RehearsalId::parse(&"a".repeat(32)).unwrap();
+        let result = |passed| {
+            Some(RehearsedResult {
+                id: id.clone(),
+                passed,
+            })
+        };
+        assert_eq!(
+            UploadRehearsal::judge(None, true).unwrap(),
+            UploadRehearsal::none()
+        );
+        let passed = UploadRehearsal::judge(result(true), true).unwrap();
+        assert_eq!(passed.state, RehearsedState::Passed);
+        assert!(!passed.acknowledged, "an ack of a pass is ignored");
+        assert!(matches!(
+            UploadRehearsal::judge(result(false), false),
+            Err(UploadError::RehearsalFailed { .. })
+        ));
+        let acknowledged = UploadRehearsal::judge(result(false), true).unwrap();
+        assert_eq!(acknowledged.state, RehearsedState::Failed);
+        assert!(acknowledged.acknowledged);
     }
 }

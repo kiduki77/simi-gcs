@@ -113,6 +113,10 @@ pub struct UploadRequest {
     /// The safety warnings the operator acknowledged.
     #[serde(default)]
     pub ack_warnings: Vec<AckWarning>,
+    /// The operator acknowledges that the newest rehearsal of this revision, lane and vehicle
+    /// failed. Ignored unless it did.
+    #[serde(default)]
+    pub rehearsal_failed_ack: bool,
 }
 
 /// An approval number, as a command's `altitude_permit` takes it.
@@ -175,6 +179,7 @@ async fn upload_vehicle_mission(
         altitude_permit,
         choice,
         acks: body.ack_warnings,
+        rehearsal_failed_ack: body.rehearsal_failed_ack,
     };
     let work = async move {
         let record = upload(&uploads.api, order).await;

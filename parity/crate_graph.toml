@@ -57,7 +57,7 @@ allow = ["simi-wire", "catalog-api"]
 dev = []
 
 [sim-api]
-allow = ["simi-wire", "design-api"]
+allow = ["simi-wire", "design-api", "world-api"]
 dev = []
 
 [record-api]
@@ -77,7 +77,7 @@ allow = ["ops-api", "record-api", "simi-geo", "simi-store", "simi-http"]
 dev = ["simi-identity"]
 
 [ops-mission]
-allow = ["ops-api", "world-api", "design-api", "simi-geo", "simi-mavlink", "simi-store", "simi-http"]
+allow = ["ops-api", "world-api", "design-api", "sim-api", "simi-geo", "simi-mavlink", "simi-store", "simi-http"]
 dev = []
 
 [ops-video]

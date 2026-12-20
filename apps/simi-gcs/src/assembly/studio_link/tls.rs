@@ -2,6 +2,10 @@
 //! and every client must present a self-signed Ed25519 certificate and
 //! prove it holds the key. No CA judges either side: each side pins the
 //! other's certificate fingerprint at pairing.
+//!
+//! The GCS also calls the paired Studio's own listener for rehearsals
+//! ([`StudioTransport`]): the same mutual TLS the other way round, the
+//! Studio's certificate pinned ([`PinnedStudio`]).
 
 use std::fmt;
 use std::io;
@@ -13,22 +17,28 @@ use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
-use rustls::client::danger::HandshakeSignatureValid;
+use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
+use hyper::body::Bytes;
+use hyper_util::rt::TokioIo;
+use ops_mission::rehearsal::{EXCHANGE_TIMEOUT, MAX_RESPONSE_BYTES};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
-use rustls::pki_types::{CertificateDer, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    DigitallySignedStruct, DistinguishedName, Error, PeerIncompatible, ServerConfig,
-    SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error,
+    PeerIncompatible, ServerConfig, SignatureScheme,
 };
 use sha2::{Digest, Sha256};
+use sim_api::BoxFuture;
+use sim_api::client::{Method, Request, Response, Transport, TransportError};
 use simi_identity::GcsIdentity;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::{Instant, Sleep};
-use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 /// A slow or silent client gives up its handshake after this.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -337,5 +347,158 @@ impl Listener for StudioListener {
 impl StudioListener {
     pub fn bound_to(&self) -> SocketAddr {
         self.local_addr
+    }
+}
+
+/// Accepts only the server certificate whose SHA-256 is the pairing's pin,
+/// and a TLS 1.3 handshake its Ed25519 key signed.
+#[derive(Debug)]
+pub struct PinnedStudio {
+    pin: String,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl PinnedStudio {
+    /// `fingerprint` is the hex SHA-256 the pairing stored.
+    pub fn new(fingerprint: &str) -> PinnedStudio {
+        PinnedStudio {
+            pin: fingerprint.to_ascii_lowercase(),
+            algorithms: rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms,
+        }
+    }
+}
+
+/// What [`PinnedStudio`] refuses another certificate with.
+const PIN_REFUSED: Error =
+    Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
+
+impl ServerCertVerifier for PinnedStudio {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        if Fingerprint::of(end_entity).hex() == self.pin {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(PIN_REFUSED)
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        Err(PeerIncompatible::Tls12NotOffered.into())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        if dss.scheme != SignatureScheme::ED25519 {
+            return Err(PeerIncompatible::NoSignatureSchemesInCommon.into());
+        }
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ED25519]
+    }
+}
+
+/// One HTTP/1.1 exchange per connection to the paired Studio's listener,
+/// with the GCS identity certificate and the Studio's pinned. A request
+/// goes out only after the handshake proved the pin.
+pub struct StudioTransport {
+    addr: SocketAddr,
+    connector: TlsConnector,
+}
+
+impl StudioTransport {
+    /// `config` comes from `GcsIdentity::tls_client_config` with a
+    /// [`PinnedStudio`].
+    pub fn new(addr: SocketAddr, config: ClientConfig) -> StudioTransport {
+        StudioTransport {
+            addr,
+            connector: TlsConnector::from(Arc::new(config)),
+        }
+    }
+
+    async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
+        let unreachable = |error: &dyn fmt::Display| TransportError::Unreachable(error.to_string());
+        let tcp = TcpStream::connect(self.addr)
+            .await
+            .map_err(|error| unreachable(&error))?;
+        let name = ServerName::try_from("studio").expect("a DNS name");
+        let tls = self.connector.connect(name, tcp).await.map_err(|error| {
+            let refused = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<Error>())
+                .is_some_and(|inner| *inner == PIN_REFUSED);
+            if refused {
+                TransportError::PeerMismatch
+            } else {
+                unreachable(&error)
+            }
+        })?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .map_err(|error| unreachable(&error))?;
+        tokio::spawn(connection);
+        let method = match request.method {
+            Method::Get => hyper::Method::GET,
+            Method::Post => hyper::Method::POST,
+            Method::Delete => hyper::Method::DELETE,
+        };
+        let mut builder = hyper::Request::builder()
+            .method(method)
+            .uri(&request.path)
+            .header(hyper::header::HOST, self.addr.to_string());
+        if let Some(authorization) = &request.authorization {
+            builder = builder.header(hyper::header::AUTHORIZATION, authorization);
+        }
+        if request.body.is_some() {
+            builder = builder.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
+        let body = Full::new(Bytes::from(request.body.unwrap_or_default()));
+        let outgoing = builder.body(body).map_err(|error| unreachable(&error))?;
+        let answer = sender
+            .send_request(outgoing)
+            .await
+            .map_err(|error| unreachable(&error))?;
+        let status = answer.status().as_u16();
+        // An answer past the cap is read as no body, which no operation takes.
+        let body = match Limited::new(answer.into_body(), MAX_RESPONSE_BYTES)
+            .collect()
+            .await
+        {
+            Ok(collected) => collected.to_bytes().to_vec(),
+            Err(error) if error.is::<LengthLimitError>() => Vec::new(),
+            Err(error) => return Err(unreachable(&error)),
+        };
+        Ok(Response { status, body })
+    }
+}
+
+impl Transport for StudioTransport {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, TransportError>> {
+        Box::pin(async move {
+            tokio::time::timeout(EXCHANGE_TIMEOUT, self.exchange(request))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(TransportError::Unreachable(
+                        "Studio did not answer in time".to_owned(),
+                    ))
+                })
+        })
     }
 }

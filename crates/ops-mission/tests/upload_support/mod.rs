@@ -12,7 +12,8 @@
 //! test put there in its place (another GCS's upload, the firmware's own rewrites). A read can be
 //! held or fail the same way a send can.
 //!
-//! Shared with `apps/simi-gcs/tests` through `#[path]`, so it uses no crate `simi-gcs` lacks.
+//! Shared with `apps/simi-gcs` tests through `#[path]`, so it uses no crate `simi-gcs` lacks, and
+//! reaches `safety_support` as a sibling module.
 
 #![allow(dead_code)]
 
@@ -55,7 +56,7 @@ use tiff::tags::Tag;
 use tokio::sync::watch;
 use tower::ServiceExt;
 
-use crate::safety_support::{FakeVehicle, Rig, S1, Vehicle, operator};
+use super::safety_support::{FakeVehicle, Rig, S1, Vehicle, operator};
 
 pub const PREFIX: &str = "/api/ops/v1";
 pub const UPLOAD: &str = "/api/ops/v1/vehicles/1/mission";
@@ -255,6 +256,9 @@ pub struct FakeUploads {
     home: Mutex<HomeAnswer>,
     states: Mutex<usize>,
     homes: Mutex<usize>,
+    /// HOME_POSITION waits that reached the port, counted before they are held.
+    homes_reached: watch::Sender<usize>,
+    homes_open: watch::Sender<bool>,
     /// Each mission transaction's logical items, as the upload handed them over.
     logical: Mutex<Vec<Vec<WireItem>>>,
     /// Each mission the vehicle stored, as MISSION_ITEM_INT carried it.
@@ -286,6 +290,8 @@ impl FakeUploads {
             home: Mutex::new(HomeAnswer::At(HOME, f64::from(GROUND_M))),
             states: Mutex::new(0),
             homes: Mutex::new(0),
+            homes_reached: watch::Sender::new(0),
+            homes_open: watch::Sender::new(true),
             logical: Mutex::new(Vec::new()),
             received: Mutex::new(Vec::new()),
             faults: Mutex::new(VecDeque::new()),
@@ -325,6 +331,21 @@ impl FakeUploads {
     /// The next transactions fail with these, in order.
     pub fn fail_sends(&self, faults: impl IntoIterator<Item = MissionError>) {
         self.faults.lock().unwrap().extend(faults);
+    }
+
+    /// From now on a HOME_POSITION wait holds before it answers, until released.
+    pub fn hold_homes(&self) {
+        self.homes_open.send_replace(false);
+    }
+
+    pub fn release_homes(&self) {
+        self.homes_open.send_replace(true);
+    }
+
+    /// Waits until `count` HOME_POSITION waits reached the port.
+    pub async fn homes_reached(&self, count: usize) {
+        let mut reached = self.homes_reached.subscribe();
+        let _ = reached.wait_for(|reached| *reached >= count).await;
     }
 
     pub fn hold_sends(&self) {
@@ -456,6 +477,9 @@ impl UploadVehicle for FakeUploads {
         let answer = *self.home.lock().unwrap();
         let (_, _, epoch) = self.current();
         Box::pin(async move {
+            self.homes_reached.send_modify(|reached| *reached += 1);
+            let mut open = self.homes_open.subscribe();
+            let _ = open.wait_for(|open| *open).await;
             match answer {
                 HomeAnswer::At(position, reported_amsl_m) => Ok(HomeReading {
                     position,
@@ -585,11 +609,18 @@ impl AltitudeLimit for FakeLimit {
     }
 }
 
-struct NoFences;
+/// The registered fences the plan check sees. None until a test sets them.
+pub struct FakeFences(Mutex<PlanFences>);
 
-impl FenceSource for NoFences {
+impl FakeFences {
+    pub fn set(&self, fences: PlanFences) {
+        *self.0.lock().unwrap() = fences;
+    }
+}
+
+impl FenceSource for FakeFences {
     fn plan_fences(&self) -> PlanFences {
-        PlanFences::Loaded(Vec::new())
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -608,7 +639,7 @@ impl SpatialHost for AirspaceSetting {
 }
 
 /// Every request is the operator of `safety_support::operator`, who is not an admin.
-struct Operator;
+pub struct Operator;
 
 impl Authenticator for Operator {
     fn identify<'a>(&'a self, _: &'a HeaderMap) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
@@ -679,6 +710,9 @@ pub fn advisory_over_hop() -> (&'static str, Feature) {
 
 pub struct UploadRig {
     pub rig: Rig,
+    /// What the upload routes were built with, for other routes over the same vehicle.
+    pub api: UploadApi,
+    pub fences: Arc<FakeFences>,
     pub uploads: Arc<FakeUploads>,
     pub gate: Arc<FakeGate>,
     pub limit: Arc<FakeLimit>,
@@ -701,6 +735,7 @@ impl UploadRig {
         let limit = Arc::new(FakeLimit(Mutex::new(Ok(AglLimit::new(LIMIT_M).unwrap()))));
         let library = Library::new(rig.store.clone());
         let spatial = SpatialStore::new(rig.store.clone());
+        let fences = Arc::new(FakeFences(Mutex::new(PlanFences::Loaded(Vec::new()))));
         let api = UploadApi {
             vehicle: Arc::clone(&uploads) as Arc<dyn UploadVehicle>,
             gate: Arc::clone(&gate) as Arc<dyn UploadGate>,
@@ -710,17 +745,19 @@ impl UploadRig {
             store: rig.store.clone(),
             cache: rig.cache.clone(),
             library: library.clone(),
-            fences: Arc::new(NoFences),
+            fences: Arc::clone(&fences) as Arc<dyn FenceSource>,
             terrain: ground.terrain.clone(),
             spatial: spatial.clone(),
             spatial_host: Arc::new(AirspaceSetting),
             limit: Arc::clone(&limit) as Arc<dyn AltitudeLimit>,
         };
         let (router, _) = Api::new(ApiContext::new(rig.store.clone(), Arc::new(Operator)))
-            .nest(PREFIX, routes(api))
+            .nest(PREFIX, routes(api.clone()))
             .into_parts();
         UploadRig {
             rig,
+            api,
+            fences,
             uploads,
             gate,
             limit,
@@ -744,31 +781,7 @@ impl UploadRig {
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, "localhost");
-        let body = match body {
-            Some(body) => {
-                request = request.header(header::CONTENT_TYPE, "application/json");
-                Body::from(body.to_string())
-            }
-            None => Body::empty(),
-        };
-        let response = self
-            .router
-            .clone()
-            .oneshot(request.body(body).unwrap())
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        call_router(&self.router, method, path, body).await
     }
 
     /// `POST /vehicles/1/mission`.
@@ -894,6 +907,39 @@ impl UploadRig {
             );
         }
     }
+}
+
+/// One request to `router` as the operator. A body that is not JSON reads as `null`.
+pub async fn call_router(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "localhost");
+    let body = match body {
+        Some(body) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = router
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// The refusal's `code` and `params`.

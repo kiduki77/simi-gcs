@@ -11,7 +11,7 @@ use fleet_registry::{
 };
 use ops_api::{LinkControl, LinkEndpoint, LinkOrigin, LinkRole, LinkSpec, Sysid};
 use serde_json::Value;
-use sim_api::client::{Method, Request, Response, SimClient, Transport};
+use sim_api::client::{Method, Request, Response, SimClient, Transport, TransportError};
 use sim_api::{AttachRequest, AttachStep, SimCompanion, SimHostPort};
 use simi_http::{Api, ApiError, BoxFuture};
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
@@ -163,14 +163,15 @@ struct Tls {
 }
 
 impl Transport for Tls {
-    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, TransportError>> {
         Box::pin(async move {
             let method = match request.method {
                 Method::Get => "GET",
                 Method::Post => "POST",
                 Method::Delete => "DELETE",
             };
-            let headers = [("Authorization", request.authorization.as_str())];
+            let authorization = request.authorization.unwrap_or_default();
+            let headers = [("Authorization", authorization.as_str())];
             let (status, body, _) = self
                 .studio
                 .send(self.addr, method, &request.path, &headers, request.body)

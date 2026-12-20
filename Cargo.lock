@@ -1806,6 +1806,7 @@ name = "ops-mission"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "design-api",
  "encoding_rs",
  "fs4",
  "futures-util",
@@ -1823,6 +1824,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sim-api",
  "simi-geo",
  "simi-http",
  "simi-mavlink",
@@ -2555,6 +2557,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "utoipa",
+ "world-api",
 ]
 
 [[package]]

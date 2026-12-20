@@ -23,6 +23,8 @@
 //!   points added where the ground rises.
 //! - [`upload`]: one lane of a saved plan uploaded to one vehicle, and the uploads recorded, under
 //!   `/api/ops/v1/vehicles/{sysid}/mission`.
+//! - [`rehearsal`]: the same lane flown by the paired Studio in simulation before the upload,
+//!   under `/api/ops/v1/missions/{key}/rehearsals`.
 //! - [`basemap`]: background map tiles kept for offline use and place search, under
 //!   `/api/ops/v1/basemap`.
 //! - [`vworld`]: V-World airspace, building and road layers kept for offline use, under
@@ -41,6 +43,7 @@ pub mod library;
 pub mod library_http;
 pub mod plan;
 pub mod qgc;
+pub mod rehearsal;
 pub mod road_zones;
 pub mod safety;
 pub mod separation;

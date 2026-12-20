@@ -86,6 +86,7 @@ async fn issue(server: &TestServer, name: &str, peer: &str) -> (ServiceToken, St
                 name: name.to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: peer.to_owned(),
+                studio_addr: None,
             },
         )
         .await
@@ -313,6 +314,7 @@ async fn an_issuer_who_lost_the_admin_role_issues_nothing() {
                     name: "studio-a".to_owned(),
                     scope: TokenScope::SimAttach,
                     peer_fingerprint: PEER.to_owned(),
+                    studio_addr: None,
                 },
             )
             .await;
@@ -339,6 +341,7 @@ async fn two_live_studios_cannot_share_a_name() {
                 name: " studio-a ".to_owned(),
                 scope: TokenScope::SimAttach,
                 peer_fingerprint: "ee".to_owned(),
+                studio_addr: None,
             },
         )
         .await;
