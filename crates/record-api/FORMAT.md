@@ -93,9 +93,11 @@ Studio가 모델 하나의 시뮬레이션 검증 결과에 서명해 내보내�
 | `InvalidCertificate` | 인증서가 DER로 읽히지 않는다 |
 | `SignatureInvalid` | 서명이 인증서 키로 맞지 않는다 |
 
-# 소티 보관 묶음 형식 (`.simisortie`, 판 1)
+# 소티 보관 묶음 형식 (`.simisortie`, 판 2)
 
-GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GCS가 들여오고 Simi Studio가 읽는다. 정의와 함수는 `record-api`의 `archive` 모듈이다. GCS는 `write`로 쓰고 `open`과 `VerifiedArchive::extract`로 읽는다. 시험 파일은 `tests/fixtures/minimal.simisortie`이고, 그 파일이 풀리는 내용은 `tests/fixtures/minimal.expected.json`이다. 이 파일은 `write`가 시험의 입력으로 만든 것이다. 판을 올리는 단위는 이 파일을 `minimal-v1.simisortie`로 남긴다.
+GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GCS가 들여오고 Simi Studio가 읽는다. 정의와 함수는 `record-api`의 `archive` 모듈이다. GCS는 `write`로 쓰고 `open`과 `VerifiedArchive::extract`로 읽는다. 판 2는 판 1에 사진별 촬영 기록(`captures.jsonl`)과 카메라 보정 파일(`calibration/<name>.json`)을 더한다. `write`는 언제나 판 2를 쓰고, `open`은 판 1과 판 2를 읽는다.
+
+시험 파일은 둘이다. `tests/fixtures/minimal.simisortie`는 판 2이고 풀리는 내용은 `tests/fixtures/minimal.expected.json`이다. 이 파일은 시험이 손으로 짠 판 2 묶음이고, `write`가 같은 입력으로 같은 바이트를 만든다. `tests/fixtures/minimal-v1.simisortie`는 판 1 그대로 남긴 파일이고 풀리는 내용은 `tests/fixtures/minimal-v1.expected.json`이다.
 
 ## 그릇
 
@@ -112,7 +114,7 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
 ```json
 {
   "format": "simi-sortie-archive",
-  "version": 1,
+  "version": 2,
   "export_id": "<32 소문자 hex>",
   "created_at_ms": 1765200000000,
   "exporter": { "gcs_id": "gcs-…", "software_version": "…" },
@@ -138,7 +140,8 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
 }
 ```
 
-- 알고리즘은 Ed25519 하나다. 서명하는 바이트는 `simi-sortie-archive-v1\0`(`DOMAIN`) 뒤에 `manifest.json`의 바이트를 이은 것이다. GCS 키로는 `GcsIdentity::sign_record(RecordDomain::SortieArchiveV1, ..)`가 이 서명을 만든다.
+- `signature.json`의 `version`은 매니페스트 판과 따로 센다(`SIGNATURE_VERSION`). 판 2 묶음도 1이다. 다른 값은 `UnsupportedVersion { version, max: 1 }`로 거절한다.
+- 알고리즘은 Ed25519 하나다. 서명하는 바이트는 `simi-sortie-archive-v1\0`(`DOMAIN`) 뒤에 `manifest.json`의 바이트를 이은 것이다. 판 2도 같은 앞머리를 쓴다. 매니페스트의 `version`이 서명된 바이트 안에 있어서 판을 바꿔 끼울 수 없다. GCS 키로는 `GcsIdentity::sign_record(RecordDomain::SortieArchiveV1, ..)`가 이 서명을 만든다.
 - 서명자는 인증서 DER의 sha256(소문자 16진수)으로 부른다. 믿을지는 읽는 쪽이 정한다.
 - 서명이 `manifest.json`을 덮고 매니페스트가 모든 항목의 sha256을 적으므로, 서명은 묶음의 모든 바이트를 덮는다.
 
@@ -151,6 +154,8 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
 - `gcs_events.jsonl`은 그 소티의 sysid가 무장부터 해제까지 GCS가 기록한 사건이다. 줄마다 `{at_wall, kind, origin, params}`다.
 - `cameras.json`은 `{basis: "mounted_at_export", cameras: [{station, component, part_id, revision, spec}]}`다. 장착 이력이 아니라 내보낼 때 달린 카메라다. `spec`은 카탈로그 판의 JSON 그대로다.
 - `flown_plan.json`은 `{firmware, uploaded_at_ms, source, items}`다. `items`는 올린 `MISSION_ITEM_INT`의 필드이고 실수는 f64다.
+- `captures.jsonl`은 판 2에만 있다. 사진 한 장에 줄 하나(`CaptureRecord`)이고 `seq` 순서다. 파일은 128 MiB(`MAX_CAPTURES_BYTES`), 줄 하나는 4 KiB(`MAX_CAPTURE_LINE_BYTES`)까지다.
+- `calibration/<name>.json`은 판 2에만 있다. `<name>`은 `<part_id>@<revision>`이고 파일 하나는 64 KiB(`MAX_CALIBRATION_BYTES`), 소티 하나에 16개(`MAX_CALIBRATIONS`)까지다.
 
 ```json
 {
@@ -160,7 +165,10 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
   "holding_at_source": "all",
   "files": [ { "path": "events.jsonl", "role": "events", "sha256": "…", "bytes": 79 } ],
   "omitted": [ { "path": "video/0001.mp4", "role": "video", "sha256": "…", "bytes": 1024 } ],
-  "context": { "gcs_events": {"status": "included"}, "cameras": {"status": "included"}, "flown_plan": {"status": "none"} }
+  "context": {
+    "gcs_events": {"status": "included"}, "cameras": {"status": "included"}, "flown_plan": {"status": "none"},
+    "captures": {"status": "included", "calibrations": ["sony__ilx-lr1@1"]}
+  }
 }
 ```
 
@@ -169,7 +177,56 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
 - `source_sysid`는 내보낸 GCS의 색인 sysid이고 모르면 `null`이다. 들여온 GCS의 색인 sysid도 이 값이다.
 - 들여온 GCS의 `holding`은 `omitted`가 비고 `holding_at_source`가 `all`일 때만 `all`이다.
 - `context`의 상태는 `included`(항목이 있다), `none`(넣을 것이 없다), `unavailable`(내보낸 GCS가 알 수 없었다) 가운데 하나다. `included`인 것만 항목이 있다.
-- 들여온 소티를 다시 내보내면 `files`와 `omitted`는 지금 색인과 고른 매체로 새로 짠다. 출처 필드(`origin`, `source_sysid`, 무장과 해제 시각, `end_reason`, `holding_at_source`)와 세 맥락 파일은 처음 들여온 그대로다.
+- `context.captures`는 판 2에만 있다. `calibrations`는 곁에 있는 보정 파일 이름을 이름 순서로 적는다. `status`가 `included`가 아니면 비어 있다. 판 1의 `sortie.json`은 `captures` 없이 읽고 `{status: "unavailable", calibrations: []}`로 본다.
+- 들여온 소티를 다시 내보내면 `files`와 `omitted`는 지금 색인과 고른 매체로 새로 짠다. 출처 필드(`origin`, `source_sysid`, 무장과 해제 시각, `end_reason`, `holding_at_source`)와 맥락 파일(촬영 기록과 보정 파일 포함)은 처음 들여온 그대로다. 들여온 GCS는 촬영 기록을 다시 만들지 않는다.
+
+## 촬영 기록 (`captures.jsonl`, `CaptureRecord`)
+
+정의는 `record-api`의 `capture` 모듈이다. 모든 키가 있고 값이 없으면 `null`이다.
+
+```json
+{
+  "image": { "name": "photos/0001.jpg", "sha256": "…" },
+  "sortie": { "device_id": "dx-0123456789ABCDEF", "sortie_id": "3-20261208T101500Z", "generation": 2 },
+  "seq": 0,
+  "trigger": { "kind": "camera_feedback", "fc_seq": 7 },
+  "time": { "utc_ns": 1765189000123456789, "source": "gnss_pps", "sigma_ms": 0.5 },
+  "position": { "lat_deg": 37.5, "lon_deg": 127.0, "h_ellipsoid_m": 76.25, "alt_amsl_m": 50.0, "sigma_h_m": 0.02, "sigma_v_m": 0.35, "fix": "rtk_fixed" },
+  "attitude": { "vehicle_q": [1.0, 0.0, 0.0, 0.0], "gimbal": { "q": [0.7071, 0.0, -0.7071, 0.0], "frame": "earth" }, "sigma_deg": 0.5 },
+  "camera": { "part_id": "sony__ilx-lr1", "revision": 1, "serial": null, "calibration": "sony__ilx-lr1@1" },
+  "exposure": { "shutter_s": 0.001, "iso": 100, "aperture": 5.6, "focus_m": null },
+  "motion": { "speed_mps": 10.0, "est_blur_px": 0.73, "distance_m": 50.0, "distance_basis": "above_home" },
+  "profile": null,
+  "plan_point": { "upload_id": 12, "mission_seq": 1 },
+  "confidence": { "table": 1, "pose": 1.0, "time": 1.0, "image": 0.9, "overall": 0.9, "reasons": [] }
+}
+```
+
+- `image.name`은 그 소티의 `files`나 `omitted`에 있는 사진 경로다. `sha256`은 그 파일의 값이다.
+- `seq`는 0부터 늘어난다. 시각이 있는 사진이 시각 순서로 먼저 오고, 시각이 없는 사진은 그 뒤에 `image.name`의 바이트 순서로 온다.
+- `trigger.kind`는 `camera_feedback`(비행 제어기가 셔터를 알렸다), `companion_log`(동반 컴퓨터의 셔터 기록), `exif_only`(셔터 기록과 이어지지 않은 사진) 가운데 하나다.
+- `time.source`는 높은 것부터 `gnss_pps`, `companion_ntp`, `system_time_anchor`, `exif_clock`이다. 있는 것 가운데 가장 높은 원천을 쓴다. 시각대가 없는 EXIF 시각은 원천이 아니다.
+- `position.h_ellipsoid_m`은 WGS84 타원체고다. AMSL에 EGM2008 지오이드고를 더한 값이고, 지오이드 격자 밖이면 `position`이 `null`이다. `sigma_v_m`은 지오이드 오차 0.3 m를 포함한다.
+- `position.fix`는 `rtk_fixed`, `rtk_float`, `dgps`, `gnss3d`, `degraded`, `unknown` 가운데 하나다.
+- 사원수는 `[w, x, y, z]`다. `vehicle_q`는 기체에서 NED로, `gimbal.q`는 짐벌에서 `frame`(`body`, `earth`, `mixed`)으로 돌린다.
+- `motion.distance_basis`는 `focus`(EXIF 피사체 거리)거나 `above_home`(이륙 지점 위 높이를 카메라 내려다본 각의 sin으로 나눈 값, 각의 하한 10°)다.
+- `profile`은 아직 언제나 `null`이다.
+- `confidence`의 점수는 0부터 1까지다. `overall`은 `pose`, `time`, `image` 가운데 가장 낮은 값이다. `table`은 점수를 낸 신뢰도 표의 판이다. `reasons`는 점수를 깎은 까닭이고 닫힌 목록이다. `rtk_float`, `no_rtk`, `position_missing`, `sigma_from_table`, `pose_gap`, `attitude_missing`, `gimbal_missing`, `geoid_out_of_coverage`, `time_from_anchor`, `time_from_exif`, `time_unknown`, `speed_unknown`, `blur_high`, `blur_unknown`, `high_iso`, `exif_unreadable`, `camera_unknown`, `camera_ambiguous`가 있다.
+
+## 보정 파일 (`calibration/<name>.json`)
+
+```json
+{
+  "name": "sony__ilx-lr1@1", "part_id": "sony__ilx-lr1", "revision": 1,
+  "basis": "catalog_nominal", "model": "pinhole",
+  "image_width_px": 9504, "image_height_px": 6336,
+  "fx_px": 6400.0, "fy_px": 6400.0, "cx_px": 4752.0, "cy_px": 3168.0,
+  "k": [0.0, 0.0, 0.0], "p": [0.0, 0.0], "shutter": "rolling"
+}
+```
+
+- `basis`가 `catalog_nominal`이면 카탈로그 사양에서 구한 명목 값이다. 초점거리를 센서 크기로 나눠 화소로 바꾸고, 주점은 영상 가운데, 왜곡은 0이다.
+- `shutter`는 `global`, `mechanical`, `rolling` 가운데 하나다.
 
 ## 검사 순서
 
@@ -178,12 +235,14 @@ GCS가 보관한 소티를 묶어 서명해 내보내는 파일이다. 다른 GC
 - 묶음 안의 이름은 경로로 쓰지 않는다. 각 항목 이름은 매니페스트의 소티와 `sortie.json`의 경로로 계산한 이름과 같아야 한다.
 - 디렉터리, 심볼릭 링크, 암호화된 항목, Stored와 Deflate가 아닌 압축은 거절한다.
 - 압축률 상한은 없다. 서명된 크기와 들여오는 쪽의 디스크 검사가 풀린 크기를 막는다. 그래서 쓰는 쪽은 언제나 자기가 쓴 파일을 읽는다.
+- 소티의 항목은 정확히 `sortie.json`, 적힌 파일, `included`인 맥락 파일, `context.captures.calibrations`가 적은 보정 파일이다. 적혔는데 없는 항목은 `missing_entry`, `sortie.json`이 적지 않은 항목은 `unlisted_entry`, 적힌 sha256이나 크기와 다른 항목은 `listing`이다. 보정 파일 이름이 `<part_id>@<revision>` 꼴이 아니거나 이름 순서가 아니면 `sortie_json`이다.
+- `captures.jsonl`의 줄은 `open`이 읽지 않는다. 들여오는 GCS가 줄마다 파싱하고, 이 소티와 그 사진을 가리키는지, `seq`가 늘어나는지, 카메라가 적힌 보정 파일을 가리키는지 본다. 어긋나면 맥락 파일 오류(`listing`)로 거절한다.
 
 | 오류 | 뜻 |
 |---|---|
 | `Invalid { reason }` | 모양이 틀렸다. `reason`은 `size_mismatch`, `too_large`, `not_zip`, `manifest`, `signature`, `entry_name`, `entry_kind`, `duplicate_entry`, `unlisted_entry`, `missing_entry`, `sortie_key`, `sortie_json`, `file_path`, `listing` 가운데 하나다 |
 | `NotThisFormat` | `format`이 다른 단어다 |
-| `UnsupportedVersion { version, max }` | 이 판이 읽지 않는 `version`이다 |
+| `UnsupportedVersion { version, max }` | 이 판이 읽지 않는 매니페스트 `version`(`max: 2`)이나 `signature.json` `version`(`max: 1`)이다 |
 | `SignatureInvalid` | 서명이 인증서 키로 맞지 않는다 |
 | `EntryCorrupt { name }` | 항목의 바이트가 서명된 sha256과 다르다 |
 | `Output { kind }` | `extract`가 출력에 쓰지 못했다 |

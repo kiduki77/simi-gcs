@@ -1,4 +1,5 @@
-//! Acceptance tests for the `simi-sortie-archive` v1 file (design G6-11, rows F1-F5).
+//! Acceptance tests for the `simi-sortie-archive` file: v1 (design G6-11, rows F1-F5) and v2 with
+//! capture records (design G6-18, rows A2-A4).
 //!
 //! Hostile archives are built by hand with the `zip` crate and signed with `ed25519-dalek`,
 //! independent of `archive::write`, so every malformed archive can be produced. ZIP header fields
@@ -13,16 +14,23 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signer, SigningKey, Verifier};
 use record_api::archive::{
     self, ArchiveError, ArchiveFile, ArchiveInputs, ArchiveManifest, ArchivedCamera, CameraBasis,
-    CamerasJson, ContextPart, ContextStatus, DOMAIN, EndReason, Exporter, Firmware, FlownPlan,
-    GcsEventLine, Holding, InvalidReason, MAX_JSON_BYTES, MAX_SORTIES, MAX_TOTAL_BYTES,
-    MediaChoice, MissionItem, Origin, PlanSource, SortieContext, SortieInput, SortieJson,
+    CamerasJson, CapturesPart, ContextPart, ContextStatus, DOMAIN, EndReason, Exporter, Firmware,
+    FlownPlan, GcsEventLine, Holding, InvalidReason, MAX_JSON_BYTES, MAX_SORTIES, MAX_TOTAL_BYTES,
+    ManifestEntry, ManifestSortie, MediaChoice, MissionItem, Origin, PlanSource, SortieContext,
+    SortieInput, SortieJson,
+};
+use record_api::capture::{
+    CalibrationBasis, CalibrationFile, CameraModel, CameraRef, CaptureConfidence, CaptureRecord,
+    CaptureSet, CaptureTime, DistanceBasis, Exposure, GimbalFrame, GimbalQ, ImageRef,
+    MeasuredAttitude, MeasuredPosition, Motion, PlanPointRef, PositionFix, ShutterKind, TimeSource,
+    TriggerSource,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use simi_identity::{GcsIdentity, RecordDomain};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
 
 const FIXTURE_DEVICE: &str = "dx-0123456789ABCDEF";
 const FIXTURE_SORTIE: &str = "3-20261208T101500Z";
@@ -41,6 +49,7 @@ const FC_LOG: &[u8] = &[
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
 const PHOTO: &[u8] = &[0xff, 0xd8, 0xff, 0xd9];
+const CALIBRATION: &str = "sony__ilx-lr1@1";
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -141,7 +150,122 @@ fn fixture_sortie() -> SortieJson {
             gcs_events: included(),
             cameras: included(),
             flown_plan: included(),
+            captures: CapturesPart {
+                status: ContextStatus::Included,
+                calibrations: vec![CALIBRATION.to_owned()],
+            },
         },
+    }
+}
+
+/// `fixture_sortie` as the v1 fixture holds it: no `captures` part.
+fn fixture_sortie_v1_json() -> Value {
+    let mut sortie = serde_json::to_value(fixture_sortie()).unwrap();
+    sortie["context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("captures");
+    sortie
+}
+
+/// A record with every key set.
+fn fixture_record() -> CaptureRecord {
+    CaptureRecord {
+        image: ImageRef {
+            name: "photos/0001.jpg".to_owned(),
+            sha256: sha_hex(PHOTO),
+        },
+        sortie: ManifestSortie {
+            device_id: FIXTURE_DEVICE.to_owned(),
+            sortie_id: FIXTURE_SORTIE.to_owned(),
+            generation: FIXTURE_GENERATION,
+        },
+        seq: 0,
+        trigger: TriggerSource::CameraFeedback { fc_seq: 7 },
+        time: Some(CaptureTime {
+            utc_ns: 1_765_189_000_123_456_789,
+            source: TimeSource::GnssPps,
+            sigma_ms: 0.5,
+        }),
+        position: Some(MeasuredPosition {
+            lat_deg: 37.5,
+            lon_deg: 127.0,
+            h_ellipsoid_m: 76.25,
+            alt_amsl_m: 50.0,
+            sigma_h_m: 0.02,
+            sigma_v_m: 0.35,
+            fix: PositionFix::RtkFixed,
+        }),
+        attitude: Some(MeasuredAttitude {
+            vehicle_q: [1.0, 0.0, 0.0, 0.0],
+            gimbal: Some(GimbalQ {
+                q: [
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    0.0,
+                    -std::f64::consts::FRAC_1_SQRT_2,
+                    0.0,
+                ],
+                frame: GimbalFrame::Earth,
+            }),
+            sigma_deg: 0.5,
+        }),
+        camera: Some(CameraRef {
+            part_id: "sony__ilx-lr1".to_owned(),
+            revision: 1,
+            serial: None,
+            calibration: CALIBRATION.to_owned(),
+        }),
+        exposure: Exposure {
+            shutter_s: Some(0.001),
+            iso: Some(100),
+            aperture: Some(5.6),
+            focus_m: None,
+        },
+        motion: Motion {
+            speed_mps: Some(10.0),
+            est_blur_px: Some(0.73),
+            distance_m: Some(50.0),
+            distance_basis: Some(DistanceBasis::AboveHome),
+        },
+        profile: None,
+        plan_point: Some(PlanPointRef {
+            upload_id: Some(12),
+            mission_seq: 1,
+        }),
+        confidence: CaptureConfidence {
+            table: 1,
+            pose: 1.0,
+            time: 1.0,
+            image: 0.9,
+            overall: 0.9,
+            reasons: Vec::new(),
+        },
+    }
+}
+
+fn fixture_calibration() -> CalibrationFile {
+    CalibrationFile {
+        name: CALIBRATION.to_owned(),
+        part_id: "sony__ilx-lr1".to_owned(),
+        revision: 1,
+        basis: CalibrationBasis::CatalogNominal,
+        model: CameraModel::Pinhole,
+        image_width_px: 9504,
+        image_height_px: 6336,
+        fx_px: 6400.0,
+        fy_px: 6400.0,
+        cx_px: 4752.0,
+        cy_px: 3168.0,
+        k: [0.0; 3],
+        p: [0.0; 2],
+        shutter: ShutterKind::Rolling,
+    }
+}
+
+fn fixture_captures() -> CaptureSet {
+    CaptureSet {
+        records: vec![fixture_record()],
+        calibrations: vec![fixture_calibration()],
     }
 }
 
@@ -217,6 +341,7 @@ fn fixture_inputs(key: &Key) -> ArchiveInputs {
             gcs_events: Some(fixture_events()),
             cameras: Some(fixture_cameras()),
             flown_plan: Some(fixture_plan()),
+            captures: Some(fixture_captures()),
         }],
     }
 }
@@ -236,16 +361,31 @@ fn jsonl_bytes<T: serde::Serialize>(lines: &[T]) -> Vec<u8> {
     bytes
 }
 
-/// Every entry of the fixture except `manifest.json` and `signature.json`, by name.
+/// Every entry of the v2 fixture except `manifest.json` and `signature.json`, by name.
 fn fixture_entries() -> BTreeMap<String, Vec<u8>> {
-    let mut entries = BTreeMap::new();
-    for (path, _, bytes) in fixture_files() {
-        entries.insert(format!("{FIXTURE_PREFIX}files/{path}"), bytes.to_vec());
-    }
+    let mut entries = fixture_entries_v1();
     entries.insert(
         format!("{FIXTURE_PREFIX}sortie.json"),
         json_bytes(&fixture_sortie()),
     );
+    entries.insert(
+        format!("{FIXTURE_PREFIX}captures.jsonl"),
+        jsonl_bytes(&fixture_captures().records),
+    );
+    entries.insert(
+        format!("{FIXTURE_PREFIX}calibration/{CALIBRATION}.json"),
+        json_bytes(&fixture_calibration()),
+    );
+    entries
+}
+
+/// Every entry of the v1 fixture except `manifest.json`, `signature.json` and `sortie.json`, by
+/// name.
+fn fixture_entries_v1() -> BTreeMap<String, Vec<u8>> {
+    let mut entries = BTreeMap::new();
+    for (path, _, bytes) in fixture_files() {
+        entries.insert(format!("{FIXTURE_PREFIX}files/{path}"), bytes.to_vec());
+    }
     entries.insert(
         format!("{FIXTURE_PREFIX}gcs_events.jsonl"),
         jsonl_bytes(&fixture_events()),
@@ -293,10 +433,10 @@ fn view(verified: &archive::VerifiedArchive<Cursor<Vec<u8>>>) -> Value {
 #[test]
 fn the_v1_fixture_verifies_and_is_reproducible() {
     let key = Key::from_seed(fixture_seed());
-    let fixture = std::fs::read(fixture_path("minimal.simisortie"))
-        .expect("tests/fixtures/minimal.simisortie is committed");
+    let fixture = std::fs::read(fixture_path("minimal-v1.simisortie"))
+        .expect("tests/fixtures/minimal-v1.simisortie is committed");
     let expected: Value =
-        serde_json::from_slice(&std::fs::read(fixture_path("minimal.expected.json")).unwrap())
+        serde_json::from_slice(&std::fs::read(fixture_path("minimal-v1.expected.json")).unwrap())
             .unwrap();
     assert_eq!(
         expected["signer_fingerprint"],
@@ -305,10 +445,14 @@ fn the_v1_fixture_verifies_and_is_reproducible() {
     );
 
     // The file, read with the zip crate and ed25519 alone.
-    let entries = fixture_entries();
+    let entries = fixture_entries_v1();
+    let sortie_json = format!("{FIXTURE_PREFIX}sortie.json");
     let mut zip = ZipArchive::new(Cursor::new(fixture.clone())).expect("a ZIP");
     let mut names: Vec<String> = vec!["manifest.json".to_owned(), "signature.json".to_owned()];
-    names.extend(entries.keys().cloned());
+    let mut listed: Vec<String> = entries.keys().cloned().collect();
+    listed.push(sortie_json.clone());
+    listed.sort();
+    names.extend(listed);
     let stored: Vec<String> = (0..zip.len())
         .map(|at| entry_name(&zip.by_index(at).unwrap()))
         .collect();
@@ -358,6 +502,12 @@ fn the_v1_fixture_verifies_and_is_reproducible() {
     for (name, bytes) in &entries {
         assert_eq!(&read(&mut zip, name), bytes, "{name}");
     }
+    let sortie: Value = serde_json::from_slice(&read(&mut zip, &sortie_json)).unwrap();
+    assert_eq!(
+        sortie,
+        fixture_sortie_v1_json(),
+        "sortie.json has no captures part"
+    );
 
     // The reader.
     let mut verified = archive::open(Cursor::new(fixture.clone())).expect("the fixture verifies");
@@ -368,8 +518,209 @@ fn the_v1_fixture_verifies_and_is_reproducible() {
         assert_eq!(&out, bytes, "{name}");
         assert_eq!(written, bytes.len() as u64);
     }
+}
 
-    // The writer, from the same inputs.
+/// The ZIP [`archive::write`] makes of these entries, in this order: a stream, JSON deflated and
+/// the rest stored, every entry stamped 1980-01-01 and mode 0644.
+fn stream_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new_stream(Vec::new());
+    for (name, bytes) in entries {
+        let method = if is_json(name) {
+            CompressionMethod::Deflated
+        } else {
+            CompressionMethod::Stored
+        };
+        let options = SimpleFileOptions::default()
+            .compression_method(method)
+            .last_modified_time(DateTime::DEFAULT)
+            .system(System::Unix)
+            .unix_permissions(0o644)
+            .large_file(false);
+        zip.start_file(name.as_str(), options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// `signature.json` as the writer serializes it, keys in this order.
+fn signature_bytes(version: u32, certificate: &[u8], signature: &[u8]) -> Vec<u8> {
+    format!(
+        "{{\"format\":\"simi-sortie-archive-signature\",\"version\":{version},\"signer\":{{\"certificate\":\"{}\"}},\"signature\":\"{}\"}}",
+        b64(certificate),
+        b64(signature)
+    )
+    .into_bytes()
+}
+
+/// The v2 fixture built by hand from [`fixture_entries`]: manifest version 2, `signature.json`
+/// version 1, signed over the unchanged v1 [`DOMAIN`].
+fn hand_built_v2(key: &Key) -> Vec<u8> {
+    let entries = fixture_entries();
+    let manifest = ArchiveManifest {
+        format: "simi-sortie-archive".to_owned(),
+        version: 2,
+        export_id: EXPORT_ID.to_owned(),
+        created_at_ms: CREATED_AT_MS,
+        exporter: Exporter {
+            gcs_id: key.identity.gcs_id().to_owned(),
+            software_version: "fixture".to_owned(),
+        },
+        media: MediaChoice {
+            photos: true,
+            video: false,
+        },
+        sorties: vec![ManifestSortie {
+            device_id: FIXTURE_DEVICE.to_owned(),
+            sortie_id: FIXTURE_SORTIE.to_owned(),
+            generation: FIXTURE_GENERATION,
+        }],
+        entries: entries
+            .iter()
+            .map(|(name, bytes)| ManifestEntry {
+                name: name.clone(),
+                sha256: sha_hex(bytes),
+                bytes: bytes.len() as u64,
+            })
+            .collect(),
+    };
+    let manifest = json_bytes(&manifest);
+    let signature = key.signing.sign(&[DOMAIN, manifest.as_slice()].concat());
+    let mut zipped = vec![
+        ("manifest.json".to_owned(), manifest),
+        (
+            "signature.json".to_owned(),
+            signature_bytes(1, &key.certificate, &signature.to_bytes()),
+        ),
+    ];
+    zipped.extend(entries);
+    stream_zip(&zipped)
+}
+
+/// The view of a v2 archive: the v1 view plus each sortie's capture records and calibration
+/// files, parsed.
+fn view_v2(verified: &mut archive::VerifiedArchive<Cursor<Vec<u8>>>) -> Value {
+    let mut view = view(verified);
+    let mut captures = serde_json::Map::new();
+    let mut calibrations = serde_json::Map::new();
+    for sortie in verified.sorties.clone() {
+        let prefix = sortie.prefix();
+        let mut out = Vec::new();
+        verified
+            .extract(&format!("{prefix}captures.jsonl"), &mut out)
+            .expect("captures.jsonl extracts");
+        let records: Vec<Value> = out
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        captures.insert(prefix.clone(), Value::Array(records));
+        for name in &sortie.context.captures.calibrations {
+            let entry = format!("{prefix}calibration/{name}.json");
+            let mut out = Vec::new();
+            verified
+                .extract(&entry, &mut out)
+                .expect("the calibration extracts");
+            calibrations.insert(entry, serde_json::from_slice(&out).unwrap());
+        }
+    }
+    view["captures"] = Value::Object(captures);
+    view["calibrations"] = Value::Object(calibrations);
+    view
+}
+
+/// Writes `minimal.simisortie` and `minimal.expected.json` from [`hand_built_v2`]. Run it only
+/// when the v2 contract changes, with `cargo test -p record-api -- --ignored`.
+#[test]
+#[ignore = "rewrites the committed v2 fixture"]
+fn regenerate_v2_fixture() {
+    let key = fixture_key();
+    let bytes = hand_built_v2(&key);
+    let entries = fixture_entries();
+    let manifest: Value = {
+        let mut zip = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        let mut out = Vec::new();
+        zip.by_name("manifest.json")
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        serde_json::from_slice(&out).unwrap()
+    };
+    let parse = |name: String| -> Value { serde_json::from_slice(&entries[&name]).unwrap() };
+    let expected = json!({
+        "signer_fingerprint": key.fingerprint(),
+        "manifest": manifest,
+        "sorties": [parse(format!("{FIXTURE_PREFIX}sortie.json"))],
+        "captures": {
+            FIXTURE_PREFIX: [parse(format!("{FIXTURE_PREFIX}captures.jsonl"))],
+        },
+        "calibrations": {
+            format!("{FIXTURE_PREFIX}calibration/{CALIBRATION}.json"):
+                parse(format!("{FIXTURE_PREFIX}calibration/{CALIBRATION}.json")),
+        },
+    });
+    std::fs::write(fixture_path("minimal.simisortie"), &bytes).unwrap();
+    let mut text = serde_json::to_string_pretty(&expected).unwrap();
+    text.push('\n');
+    std::fs::write(fixture_path("minimal.expected.json"), text).unwrap();
+}
+
+/// G6-18 A2: a v1 archive still opens, its sortie read with captures `unavailable`.
+#[test]
+fn v1_archive_still_opens() {
+    let fixture = std::fs::read(fixture_path("minimal-v1.simisortie")).unwrap();
+    let key = fixture_key();
+    assert!(
+        stream_zip(
+            &ZipEntries::of(&fixture)
+                .into_iter()
+                .map(|entry| (entry.name, entry.bytes))
+                .collect::<Vec<_>>()
+        ) == fixture,
+        "the hand-built stream layout reproduces the v1 fixture, so it can build the v2 one"
+    );
+    let verified = archive::open(Cursor::new(fixture)).expect("a v1 archive opens");
+    assert_eq!(verified.manifest.version, 1);
+    assert_eq!(
+        verified.sorties[0].context.captures,
+        CapturesPart {
+            status: ContextStatus::Unavailable,
+            calibrations: Vec::new(),
+        },
+        "a v1 sortie.json reads with captures unavailable"
+    );
+    assert_eq!(verified.sorties[0].context.gcs_events, included());
+    assert_eq!(verified.sorties[0].files, fixture_sortie().files);
+
+    let opened = opens("a hand-built v1 archive", &draft().build(&key));
+    assert_eq!(
+        opened.sorties[0].context.captures.status,
+        ContextStatus::Unavailable
+    );
+}
+
+/// G6-18 A3.
+#[test]
+fn captures_fixture_matches() {
+    let key = fixture_key();
+    let fixture = std::fs::read(fixture_path("minimal.simisortie"))
+        .expect("tests/fixtures/minimal.simisortie is committed");
+    let expected: Value =
+        serde_json::from_slice(&std::fs::read(fixture_path("minimal.expected.json")).unwrap())
+            .unwrap();
+    assert!(
+        hand_built_v2(&key) == fixture,
+        "the committed fixture is the hand-built v2 archive"
+    );
+    assert_eq!(expected["manifest"]["version"], 2);
+
+    let mut verified = archive::open(Cursor::new(fixture.clone())).expect("the v2 fixture opens");
+    assert_eq!(view_v2(&mut verified), expected);
+    for (name, bytes) in fixture_entries() {
+        let mut out = Vec::new();
+        verified.extract(&name, &mut out).unwrap();
+        assert_eq!(out, bytes, "{name}");
+    }
+
     let written = archive::write(
         &fixture_inputs(&key),
         fixture_file_reader,
@@ -380,10 +731,10 @@ fn the_v1_fixture_verifies_and_is_reproducible() {
         },
         Vec::new(),
     )
-    .expect("the writer takes the fixture inputs");
+    .expect("the writer takes the v2 fixture inputs");
     assert!(
         written == fixture,
-        "the writer reproduces the fixture bytes"
+        "the writer reproduces the v2 fixture bytes, captures and calibration included"
     );
 }
 
@@ -414,6 +765,28 @@ struct DraftSortie {
     listed_bytes: BTreeMap<String, u64>,
     /// The listed sha256 of a file path, when it should differ from its real digest.
     listed_sha256: BTreeMap<String, String>,
+    /// A v2 sortie's captures; `None` writes a v1 `sortie.json`.
+    captures: Option<DraftCaptures>,
+}
+
+/// The captures of a hand-built v2 sortie.
+#[derive(Clone)]
+struct DraftCaptures {
+    /// `context.captures` of `sortie.json`.
+    part: Value,
+    /// `captures.jsonl`, `None` for no entry.
+    jsonl: Option<Vec<u8>>,
+    /// `(name, bytes)` of each `calibration/<name>.json`.
+    calibrations: Vec<(String, Vec<u8>)>,
+}
+
+/// The fixture's captures as a hand-built sortie carries them.
+fn draft_captures() -> DraftCaptures {
+    DraftCaptures {
+        part: json!({"status": "included", "calibrations": [CALIBRATION]}),
+        jsonl: Some(jsonl_bytes(&fixture_captures().records)),
+        calibrations: vec![(CALIBRATION.to_owned(), json_bytes(&fixture_calibration()))],
+    }
 }
 
 impl DraftSortie {
@@ -442,6 +815,14 @@ impl DraftSortie {
     }
 
     fn sortie_json(&self) -> Value {
+        let mut sortie = self.sortie_json_v1();
+        if let Some(captures) = &self.captures {
+            sortie["context"]["captures"] = captures.part.clone();
+        }
+        sortie
+    }
+
+    fn sortie_json_v1(&self) -> Value {
         json!({
             "device_id": self.device,
             "sortie_id": self.sortie,
@@ -481,6 +862,17 @@ impl DraftSortie {
             &format!("{prefix}cameras.json"),
             &json_bytes(&fixture_cameras()),
         ));
+        if let Some(captures) = &self.captures {
+            if let Some(jsonl) = &captures.jsonl {
+                entries.push(file_entry(&format!("{prefix}captures.jsonl"), jsonl));
+            }
+            for (name, bytes) in &captures.calibrations {
+                entries.push(file_entry(
+                    &format!("{prefix}calibration/{name}.json"),
+                    bytes,
+                ));
+            }
+        }
         entries
     }
 }
@@ -517,6 +909,8 @@ struct Draft {
     listed_bytes: BTreeMap<String, u64>,
     /// Spaces after the manifest's JSON, inside the signed bytes.
     manifest_padding: usize,
+    /// `signature.json`'s `version`.
+    signature_version: u32,
 }
 
 fn draft() -> Draft {
@@ -533,6 +927,7 @@ fn draft() -> Draft {
                 .collect(),
             listed_bytes: BTreeMap::new(),
             listed_sha256: BTreeMap::new(),
+            captures: None,
         }],
         manifest_sorties: None,
         extra: Vec::new(),
@@ -540,7 +935,16 @@ fn draft() -> Draft {
         missing: Vec::new(),
         listed_bytes: BTreeMap::new(),
         manifest_padding: 0,
+        signature_version: 1,
     }
+}
+
+/// [`draft`] as a v2 archive with the fixture's captures.
+fn draft_v2() -> Draft {
+    let mut draft = draft();
+    draft.version = 2;
+    draft.sortie().captures = Some(draft_captures());
+    draft
 }
 
 impl Draft {
@@ -618,7 +1022,7 @@ impl Draft {
         let signature = key.signing.sign(&[DOMAIN, manifest.as_slice()].concat());
         let signature = serde_json::to_vec(&json!({
             "format": "simi-sortie-archive-signature",
-            "version": 1,
+            "version": self.signature_version,
             "signer": {"certificate": b64(&key.certificate)},
             "signature": b64(&signature.to_bytes()),
         }))
@@ -872,10 +1276,10 @@ fn unknown_versions_are_refused() {
     opens("version 1", &draft().build(&key));
 
     let mut newer = draft();
-    newer.version = 2;
+    newer.version = 3;
     assert_eq!(
         archive::open(Cursor::new(newer.build(&key))).err(),
-        Some(ArchiveError::UnsupportedVersion { version: 2, max: 1 })
+        Some(ArchiveError::UnsupportedVersion { version: 3, max: 2 })
     );
 
     let mut other = draft();
@@ -1117,5 +1521,95 @@ fn bombs_stop_at_the_signed_size() {
             reason: InvalidReason::TooLarge
         }),
         "more than 200 sorties"
+    );
+}
+
+/// G6-18 A4.
+#[test]
+fn captures_entries_checked() {
+    let key = fixture_key();
+    assert_eq!(
+        DOMAIN, b"simi-sortie-archive-v1\0",
+        "v2 keeps the v1 signature domain; the manifest's version is inside the signed bytes"
+    );
+    let base = opens(
+        "a v2 archive signed over the v1 domain",
+        &draft_v2().build(&key),
+    );
+    assert_eq!(base.manifest.version, 2);
+    assert_eq!(
+        base.sorties[0].context.captures,
+        CapturesPart {
+            status: ContextStatus::Included,
+            calibrations: vec![CALIBRATION.to_owned()],
+        }
+    );
+    let captures = format!("{FIXTURE_PREFIX}captures.jsonl");
+    assert_eq!(
+        base.entries[&captures],
+        jsonl_bytes(&fixture_captures().records)
+    );
+
+    let mut no_captures = draft_v2();
+    no_captures.sortie().captures.as_mut().unwrap().jsonl = None;
+    assert_eq!(
+        first_error(&no_captures.build(&key)),
+        Some(ArchiveError::Invalid {
+            reason: InvalidReason::MissingEntry
+        }),
+        "captures included without captures.jsonl"
+    );
+
+    let mut unlisted = draft_v2();
+    unlisted
+        .sortie()
+        .captures
+        .as_mut()
+        .unwrap()
+        .calibrations
+        .push((
+            "sony__ilx-lr1@2".to_owned(),
+            json_bytes(&fixture_calibration()),
+        ));
+    assert_eq!(
+        first_error(&unlisted.build(&key)),
+        Some(ArchiveError::Invalid {
+            reason: InvalidReason::UnlistedEntry
+        }),
+        "a signed calibration entry that context.captures.calibrations does not name"
+    );
+
+    for name in [
+        "sony__ilx-lr1",
+        "../sony__ilx-lr1@1",
+        "sony__ilx-lr1@x",
+        "CON@1",
+    ] {
+        let mut bad = draft_v2();
+        let captures = bad.sortie().captures.as_mut().unwrap();
+        captures.part = json!({"status": "included", "calibrations": [name]});
+        captures.calibrations = Vec::new();
+        assert_eq!(
+            first_error(&bad.build(&key)),
+            Some(ArchiveError::Invalid {
+                reason: InvalidReason::SortieJson
+            }),
+            "calibration name {name}"
+        );
+    }
+
+    let mut newer = draft_v2();
+    newer.version = 3;
+    assert_eq!(
+        first_error(&newer.build(&key)),
+        Some(ArchiveError::UnsupportedVersion { version: 3, max: 2 })
+    );
+
+    let mut signature = draft_v2();
+    signature.signature_version = 2;
+    assert_eq!(
+        first_error(&signature.build(&key)),
+        Some(ArchiveError::UnsupportedVersion { version: 2, max: 1 }),
+        "signature.json keeps its own version"
     );
 }

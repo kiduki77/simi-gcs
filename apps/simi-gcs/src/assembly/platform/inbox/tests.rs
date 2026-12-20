@@ -832,6 +832,7 @@ async fn every_notice_kind_is_listed() {
         "storage_low",
         "storage_recovered",
         "signup_requested",
+        "clock_anchor",
     ]);
     let names: BTreeSet<String> = EventKindName::ALL
         .iter()
@@ -914,6 +915,17 @@ async fn every_notice_kind_is_listed() {
             "storage_recovered",
             gcs_event(EventKind::StorageRecovered { free_bytes: 3 }),
         ),
+        (
+            "clock_anchor",
+            vehicle_event(
+                1,
+                EventKind::ClockAnchor {
+                    fc_boot_ns: 1,
+                    utc_ns: 2,
+                    sigma_ns: 3,
+                },
+            ),
+        ),
     ];
     let mut covered: BTreeSet<&str> = recorded.iter().map(|(name, _)| *name).collect();
     covered.insert("signup_requested");
@@ -948,8 +960,8 @@ async fn every_notice_kind_is_listed() {
     .collect();
     assert_eq!(
         listed, expected,
-        "exactly the six notice kinds; armed, mode, source, cleared, storage and a non-offline \
-         status change never appear"
+        "exactly the six notice kinds; armed, mode, source, cleared, storage, clock anchors and a \
+         non-offline status change never appear"
     );
     assert_eq!(page["unread"], 7);
 
