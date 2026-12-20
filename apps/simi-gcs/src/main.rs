@@ -17,7 +17,7 @@ use fleet_config::{Profiles, VehicleConfigs};
 use fleet_models::FleetModels;
 use fleet_registry::Registry;
 use simi_identity::GcsIdentity;
-use simi_store::Store;
+use simi_store::{MigrationSet, Store};
 use tokio::sync::watch;
 
 use crate::assembly::agents::{AgentPairing, AgentProvisioners, ConfigCompanions, RegistryAgents};
@@ -32,6 +32,7 @@ use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::inbox::Inbox;
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::model_files::{ModelFiles, ModelFilesParts};
+use crate::assembly::platform::restore::{self, ApplyOutcome, RestoreParts, Restores};
 use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
 use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
@@ -54,6 +55,29 @@ reset-password  Gives <username> a temporary password, printed once, to be
 openapi         Prints the OpenAPI document of every route and exits.";
 
 type Error = Box<dyn std::error::Error>;
+
+/// Every migration set of this binary, in the order `serve` applies them. A restore checks and
+/// migrates a backup's database with the same list.
+pub(crate) const MIGRATIONS: &[MigrationSet] = &[
+    simi_http::MIGRATIONS,
+    accounts::MIGRATIONS,
+    assistant::MIGRATIONS,
+    catalog::MIGRATIONS,
+    fleet_config::MIGRATIONS,
+    fleet_deploy::MIGRATIONS,
+    fleet_models::MIGRATIONS,
+    fleet_registry::MIGRATIONS,
+    ops_link::MIGRATIONS,
+    ops_mission::MIGRATIONS,
+    ops_records::MIGRATIONS,
+    simi_store::lineage::MIGRATIONS,
+    ops_vehicle::fence::MIGRATIONS,
+    assembly::platform::settings::MIGRATIONS,
+    assembly::platform::first_run::MIGRATIONS,
+    assembly::platform::retention::MIGRATIONS,
+    assembly::platform::backup::MIGRATIONS,
+    assembly::platform::inbox::MIGRATIONS,
+];
 
 /// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still
 /// run. Only abandoned I/O is left by then, such as a read stuck on a hung share.
@@ -138,32 +162,16 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let var = root.join("var");
     std::fs::create_dir_all(&var)?;
     let _log_writer = logging::init(&root.join("logs"))?;
+    // A pending restore swaps its files in before anything below opens one.
+    match restore::apply_pending(&var, MIGRATIONS).await? {
+        ApplyOutcome::NothingPending => {}
+        outcome => tracing::info!(?outcome, "pending restore handled"),
+    }
     let config = GcsConfig::load(&var.join("gcs-config.json"))?;
 
     let secrets = simi_secrets::Secrets::open(var.join("gcs-secrets.json"))?;
     let store = Store::open(&var.join("gcs.db"))?;
-    store
-        .migrate(&[
-            simi_http::MIGRATIONS,
-            accounts::MIGRATIONS,
-            assistant::MIGRATIONS,
-            catalog::MIGRATIONS,
-            fleet_config::MIGRATIONS,
-            fleet_deploy::MIGRATIONS,
-            fleet_models::MIGRATIONS,
-            fleet_registry::MIGRATIONS,
-            ops_link::MIGRATIONS,
-            ops_mission::MIGRATIONS,
-            ops_records::MIGRATIONS,
-            simi_store::lineage::MIGRATIONS,
-            ops_vehicle::fence::MIGRATIONS,
-            assembly::platform::settings::MIGRATIONS,
-            assembly::platform::first_run::MIGRATIONS,
-            assembly::platform::retention::MIGRATIONS,
-            assembly::platform::backup::MIGRATIONS,
-            assembly::platform::inbox::MIGRATIONS,
-        ])
-        .await?;
+    store.migrate(MIGRATIONS).await?;
     ops_mission::upload::mark_interrupted(&store).await?;
     ops_mission::rehearsal::mark_interrupted(&store).await?;
     let catalog = Catalog::new(store.clone());
@@ -192,7 +200,8 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         signing,
     )
     .await?;
-    let links = LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now());
+    let links_since = tokio::time::Instant::now();
+    let links = LinksHeard::new(ops.manager.vehicle_links(), links_since);
     let (sortie_cache, filler) =
         assembly::records::start_sortie_cache(&store, &var, &registry, &ops).await?;
     let agent = FleetAgent::open(
@@ -305,7 +314,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         &ops,
         &var,
         NetworkBinding::of(&config),
-        restart,
+        restart.clone(),
     );
     let terrain = assembly::terrain::terrain(
         &var,
@@ -348,6 +357,16 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         models.clone(),
         ops.guard.clone(),
     ));
+    let restores = Restores::new(RestoreParts::product(
+        store.clone(),
+        backups.clone(),
+        &var,
+        MIGRATIONS,
+        ops.guard.clone(),
+        LinksHeard::new(ops.manager.vehicle_links(), links_since),
+        restart,
+        &accounts,
+    ));
     let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
@@ -385,6 +404,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             retention: &retention,
             backups: &backups,
             exports: &exports,
+            restores: &restores,
             model_files: &model_files,
             host: &host,
             first_run: &first_run,
@@ -471,6 +491,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     }
     transfer_task.abort();
     exports.stop().await;
+    restores.stop().await;
     model_files.stop().await;
     backups.stop().await;
     retention.stop().await;
@@ -584,6 +605,13 @@ async fn serve_studio_link(
 }
 
 fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
+    if let Some(restore_id) = restore::pending_restore_id(&root.join("var"))? {
+        return Err(format!(
+            "restore {restore_id} is pending: the next start replaces var/gcs.db, so a password \
+             set now would be lost. Start the GCS to apply the restore, then reset the password."
+        )
+        .into());
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_target(false)
@@ -681,24 +709,7 @@ async fn print_openapi() -> Result<(), Error> {
         },
     );
     let catalog = Catalog::new(store.clone());
-    store
-        .migrate(&[
-            assistant::MIGRATIONS,
-            fleet_config::MIGRATIONS,
-            fleet_deploy::MIGRATIONS,
-            fleet_models::MIGRATIONS,
-            fleet_registry::MIGRATIONS,
-            ops_link::MIGRATIONS,
-            ops_mission::MIGRATIONS,
-            ops_records::MIGRATIONS,
-            simi_store::lineage::MIGRATIONS,
-            ops_vehicle::fence::MIGRATIONS,
-            assembly::platform::first_run::MIGRATIONS,
-            assembly::platform::retention::MIGRATIONS,
-            assembly::platform::backup::MIGRATIONS,
-            assembly::platform::inbox::MIGRATIONS,
-        ])
-        .await?;
+    store.migrate(MIGRATIONS).await?;
     // The sweep at open reads the models table, so it opens after the migrations.
     let models = FleetModels::open(
         store.clone(),
@@ -827,6 +838,16 @@ async fn print_openapi() -> Result<(), Error> {
         models.clone(),
         ops.guard.clone(),
     ));
+    let restores = Restores::new(RestoreParts::product(
+        store.clone(),
+        backups.clone(),
+        dir.path(),
+        MIGRATIONS,
+        ops.guard.clone(),
+        LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now()),
+        RestartRequest::new().0,
+        &accounts,
+    ));
     let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
@@ -865,6 +886,7 @@ async fn print_openapi() -> Result<(), Error> {
             retention: &retention,
             backups: &backups,
             exports: &exports,
+            restores: &restores,
             model_files: &model_files,
             host: &host,
             first_run: &first_run,
