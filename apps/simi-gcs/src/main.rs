@@ -279,7 +279,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         Arc::new(accounts.clone()),
         scrape_token,
     );
-    let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
+    let assistant = assembly::assistant::assistant(
+        store.clone(),
+        secrets.clone(),
+        assembly::assistant::mcp_target(&config),
+    );
     assistant.connect_voice(voice::Voice::open(
         voice::VoiceConfig {
             model_dir: var.join("speech-model"),
@@ -730,7 +734,11 @@ async fn print_openapi() -> Result<(), Error> {
         fleet_config::ProvisioningTiming::default(),
     )
     .await?;
-    let assistant = assembly::assistant::assistant(store.clone(), secrets.clone());
+    let assistant = assembly::assistant::assistant(
+        store.clone(),
+        secrets.clone(),
+        assembly::assistant::mcp_target(&GcsConfig::default()),
+    );
     let host = Host::new(
         store.clone(),
         dir.path(),

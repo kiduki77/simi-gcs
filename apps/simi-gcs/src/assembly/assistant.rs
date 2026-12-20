@@ -1,41 +1,33 @@
 //! The assistant as this server runs it. The provider CLIs run in the operator's desktop shell
-//! (G7-04), which this server cannot reach yet, so every provider says so: its state is unknown
-//! and a turn finds no provider. Nothing pretends a provider is usable.
+//! (G7-04), reached over the shell's bridge pipe. Both adapters share one connection; while the
+//! shell does not answer, every provider says so and a turn finds no provider.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use assistant::{
-    Assistant, BoxFuture, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-    ProviderStatus, Providers,
-};
-use simi_secrets::{Secret, Secrets};
+use assistant::shell::{ClaudeCode, Codex, McpTarget, ShellBridge};
+use assistant::{Assistant, Providers};
+use simi_secrets::Secrets;
 use simi_store::Store;
 
-struct ShellNotConnected;
+use crate::config::GcsConfig;
 
-impl Provider for ShellNotConnected {
-    fn status<'a>(&'a self, _: Option<&'a Secret>) -> BoxFuture<'a, ProviderStatus> {
-        Box::pin(async { ProviderStatus::Unreachable })
-    }
-
-    fn answer<'a>(
-        &'a self,
-        _: ProviderRequest,
-        _: Option<Secret>,
-    ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>> {
-        Box::pin(async { Err(ProviderFailure::Unreachable) })
+/// Where this server serves the MCP route a bridged CLI calls.
+pub fn mcp_target(config: &GcsConfig) -> McpTarget {
+    McpTarget {
+        listen: config.listen,
+        http_port: config.http_port,
     }
 }
 
-pub fn assistant(store: Store, secrets: Secrets) -> Assistant {
-    let shell: Arc<dyn Provider> = Arc::new(ShellNotConnected);
+pub fn assistant(store: Store, secrets: Secrets, mcp: McpTarget) -> Assistant {
+    let bridge = ShellBridge::installed(mcp);
     Assistant::new(
         store,
         secrets,
         Providers {
-            claude_code: Arc::clone(&shell),
-            codex: shell,
+            claude_code: Arc::new(ClaudeCode::new(Arc::clone(&bridge))),
+            codex: Arc::new(Codex::new(bridge)),
         },
         Arc::new(SystemTime::now),
     )

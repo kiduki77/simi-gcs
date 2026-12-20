@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "tokio"] }
 base64 = "0.22"
+cli-sandbox = { path = "../cli-sandbox" }
 ct2rs-sys = { version = "0.12.0", default-features = false, features = ["dnnl"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
@@ -30,10 +31,11 @@ unicode-normalization = "0.1.26"
 utoipa = "6.0.0"
 
 [target.'cfg(windows)'.dependencies]
+interprocess = { version = "2.4", features = ["tokio"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
 
 [dev-dependencies]
-cli-sandbox = { path = "../cli-sandbox" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] }
