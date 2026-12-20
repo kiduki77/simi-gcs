@@ -69,9 +69,6 @@ const WORLD_MARGIN_M: f64 = 500.0;
 
 const REHEARSAL: EventKind = EventKind::setting("ops.mission.rehearsal");
 
-// ---------------------------------------------------------------------------------------------
-// Ports.
-
 /// The Studio this GCS paired with, as the rehearsal reaches it.
 pub trait StudioPairing: Send + Sync {
     /// The newest live pairing.
@@ -139,9 +136,6 @@ pub struct RehearsalApi {
     pub designs: Arc<dyn RehearsalDesigns>,
     pub worlds: Arc<dyn RehearsalWorlds>,
 }
-
-// ---------------------------------------------------------------------------------------------
-// The view.
 
 /// One rehearsal as `GET /missions/{key}/rehearsals` lists it, `POST` answers it, and the stream
 /// sends it as `ops` `rehearsal`.
@@ -288,9 +282,6 @@ impl RehearsalBook {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The verdict.
-
 /// The one judgment of a result Studio reported: `passed` only when the run landed with nothing
 /// breached and room above the ground and every structure. Every other result fails with each
 /// reason. `blocking` tells whether a zone the request carried needs an approval number.
@@ -356,9 +347,6 @@ fn judged(result: RehearsalResult, request: &RehearsalRequest) -> RehearsalStatu
         RehearsalStatus::Failed { result, reasons }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Refusals.
 
 /// Why a rehearsal was refused before its row, beyond the upload's own refusals.
 #[derive(Debug, Clone, PartialEq)]
@@ -454,9 +442,6 @@ pub(crate) fn check_wind(wind: Option<&WindA1>) -> Result<(), RequestError> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// One rehearsal at a time per key.
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RehearsalKey {
     library_key: MissionKey,
@@ -504,9 +489,6 @@ fn fresh_id() -> RehearsalId {
     getrandom::fill(&mut bytes).expect("the OS random source is available");
     RehearsalId::parse(&hex::encode(bytes)).expect("32 lowercase hex digits")
 }
-
-// ---------------------------------------------------------------------------------------------
-// The service.
 
 /// The rehearsal routes and the book the stream reads. Cheap to clone.
 #[derive(Clone)]
@@ -1021,9 +1003,6 @@ fn kept_request(request: &RehearsalRequest, coverage: AirspaceCoverage) -> Strin
     kept["airspace_coverage"] = json!(coverage);
     kept.to_string()
 }
-
-// ---------------------------------------------------------------------------------------------
-// The rows.
 
 /// The `running` row and its audit, in one durable transaction before Studio is called.
 async fn insert_row(
