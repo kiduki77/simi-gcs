@@ -8,6 +8,8 @@
 //! - [`plan`]: `MissionPlan` v1, the document the screen edits and the library stores.
 //! - [`safety`]: the mission safety settings written to a vehicle and checked before a mission
 //!   entry, under `/api/ops/v1/vehicles/{sysid}/mission/safety`.
+//! - [`endurance`]: how long a lane flies and the battery left at touchdown, from the vehicle's
+//!   design, under `/api/ops/v1/missions/endurance`.
 //! - [`expand`]: one lane of a plan to logical MAVLink items for one firmware.
 //! - [`patrol`]: patrol routes, their expansion lap by lap or as a loop, and the map from the items
 //!   sent to each point and lap.
@@ -37,6 +39,7 @@
 pub mod airspace;
 pub mod altitude;
 pub mod basemap;
+pub mod endurance;
 pub mod expand;
 pub mod file;
 mod flight;

@@ -17,7 +17,7 @@ mod cells;
 mod clash;
 mod coverage;
 mod cross;
-mod dynamics;
+pub(crate) mod dynamics;
 pub(crate) mod geom;
 mod layers;
 mod lines;
