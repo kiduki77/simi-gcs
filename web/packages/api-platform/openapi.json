@@ -3803,7 +3803,7 @@
     },
     "/api/platform/v1/restore": {
       "post": {
-        "operationId": "post_restore",
+        "operationId": "post_backup_restore",
         "requestBody": {
           "content": {
             "multipart/form-data": {

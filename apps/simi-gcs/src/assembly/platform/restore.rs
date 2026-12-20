@@ -1190,7 +1190,7 @@ impl DomainError for RestoreError {
 pub fn routes(restores: Restores) -> Routes {
     Routes::new()
         .route(
-            simi_http::handler!(post_restore),
+            simi_http::handler!(post_backup_restore),
             RouteSpec {
                 auth: Auth::Public,
                 audit: Audit::NotAudited(
@@ -1222,7 +1222,7 @@ pub fn routes(restores: Restores) -> Routes {
         (status = 507, description = "`insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes`"),
     ),
 )]
-async fn post_restore(
+async fn post_backup_restore(
     State(restores): State<Restores>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,

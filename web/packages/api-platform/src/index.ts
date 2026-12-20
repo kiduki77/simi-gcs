@@ -417,7 +417,7 @@ export interface paths {
          * Checks a backup and restarts the GCS to restore it, unless a vehicle may be armed. With no
          *     admin, only a local request with the install token in `X-Setup-Token`.
          */
-        post: operations["post_restore"];
+        post: operations["post_backup_restore"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2650,7 +2650,7 @@ export interface operations {
             };
         };
     };
-    post_restore: {
+    post_backup_restore: {
         parameters: {
             query?: never;
             header?: never;
