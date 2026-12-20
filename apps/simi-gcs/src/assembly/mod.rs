@@ -17,6 +17,7 @@ mod rehearsal;
 pub mod roi_preview;
 mod safety;
 pub mod sim_host;
+pub mod software;
 mod spatial;
 mod stream;
 pub mod studio_link;
@@ -86,8 +87,10 @@ pub struct Domains<'a> {
     pub work_profiles: &'a fleet_config::WorkProfiles,
     /// The deploy engine. Applies work profiles and deploys AI models.
     pub deploy: &'a fleet_deploy::Engine,
-    /// The AI model deploy wizard.
+    /// The deploy wizard's start, AI models and drone software.
     pub ai_rollouts: &'a fleet_deploy::kinds::ai_model::AiRollouts,
+    /// The drone software library, its trusted keys and the compatibility table.
+    pub software: &'a fleet_deploy::kinds::software::SoftwareUpdates,
     /// One vehicle's rollback, and each vehicle's AI frame on the stream.
     pub ai_control: &'a ai_deploy::AiControl,
     pub registry: &'a fleet_registry::Registry,
@@ -154,6 +157,7 @@ pub fn assemble(
         work_profiles,
         deploy,
         ai_rollouts,
+        software,
         ai_control,
         registry,
         agent,
@@ -350,6 +354,7 @@ pub fn assemble(
         .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, work_profiles.routes())
         .nest(FLEET_API, ai_rollouts.routes())
+        .nest(FLEET_API, software.routes())
         .nest(FLEET_API, deploy.routes())
         .nest(FLEET_API, ai_control.rollbacks.routes())
         .nest(

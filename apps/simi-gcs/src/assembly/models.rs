@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use accounts::Accounts;
 use fleet_agent::{FleetAgent, PairedAgent};
+use fleet_deploy::kinds::software::SoftwareReport;
 use fleet_models::{
     Asked, CertificateFingerprint, ModelDeployments, Observed, OpenJob, PortUnavailable, Ports,
     RecordSigners, Refreshed, SignerTrust, VehicleAi, VehicleFacts, VehicleKind,
@@ -62,15 +63,19 @@ impl CapabilityAgents for AgentCapabilities {
 struct Cached {
     device_id: String,
     observed: Observed,
+    /// The software fields of the same answer, when it was a report.
+    software: Option<SoftwareReport>,
     at: Instant,
 }
 
 /// One registered vehicle as a read of the registry sees it.
-struct Registered {
-    vehicle: VehicleAi,
+pub(crate) struct Registered {
+    pub(crate) vehicle: VehicleAi,
     /// The paired companion to ask, with its device id. `None` when there is none, or when the
     /// stored device cannot be asked (then `vehicle.observed` says so).
-    companion: Option<(String, PairedAgent)>,
+    pub(crate) companion: Option<(String, PairedAgent)>,
+    /// The software fields of the cached report.
+    pub(crate) software: Option<SoftwareReport>,
 }
 
 /// Registered vehicles and the last capability report of each, cached in memory per
@@ -93,6 +98,14 @@ fn aged(observed: &Observed, age: Duration) -> Observed {
         Observed::Unreadable { at_ms, .. } => Observed::Unreadable { at_ms, age },
         Observed::Seen { report, at_ms, .. } => Observed::Seen { report, at_ms, age },
         other @ (Observed::NoCompanion | Observed::Never) => other,
+    }
+}
+
+/// The software fields of an answer that is a report.
+fn software_from(answer: &CapabilityAnswer) -> Option<SoftwareReport> {
+    match answer {
+        CapabilityAnswer::Answered { status: 200, body } => SoftwareReport::from_capabilities(body),
+        _ => None,
     }
 }
 
@@ -132,7 +145,7 @@ impl RegistryFacts {
 
     /// Every registered vehicle with what is known of it now. A cached report of another device
     /// is dropped.
-    fn registered(&self) -> Vec<Registered> {
+    pub(crate) fn registered(&self) -> Vec<Registered> {
         let vehicles = self.registry.vehicles();
         let mut cache = self.cache.lock().expect("facts cache lock");
         vehicles
@@ -153,6 +166,7 @@ impl RegistryFacts {
                     return Registered {
                         vehicle,
                         companion: None,
+                        software: None,
                     };
                 };
                 if cache
@@ -169,13 +183,16 @@ impl RegistryFacts {
                     return Registered {
                         vehicle,
                         companion: None,
+                        software: None,
                     };
                 };
-                vehicle.observed = cache.get(&sysid.get()).map_or(Observed::Never, |cached| {
+                let cached = cache.get(&sysid.get());
+                vehicle.observed = cached.map_or(Observed::Never, |cached| {
                     aged(&cached.observed, cached.at.elapsed())
                 });
                 Registered {
                     vehicle,
+                    software: cached.and_then(|cached| cached.software.clone()),
                     companion: Some((device.device_id, agent)),
                 }
             })
@@ -222,6 +239,71 @@ impl RegistryFacts {
         let _ = tokio::time::timeout_at(deadline, asks).await;
         outcomes.into_inner().expect("refresh outcome lock")
     }
+
+    /// Asks the companions of the registered vehicles `wanted` picks, then reads every
+    /// registered vehicle. Each row carries how its ask went: `None` for a vehicle with no
+    /// companion, and for one not wanted.
+    pub(crate) async fn refresh_where(
+        &self,
+        wanted: impl Fn(u8) -> bool,
+        per_vehicle: Duration,
+        overall: Duration,
+    ) -> Vec<(Registered, Option<Asked>)> {
+        let registered = self.registered();
+        let agents: Vec<(usize, PairedAgent)> = registered
+            .iter()
+            .enumerate()
+            .filter(|(_, registered)| wanted(registered.vehicle.sysid))
+            .filter_map(|(at, registered)| {
+                registered
+                    .companion
+                    .as_ref()
+                    .map(|(_, agent)| (at, agent.clone()))
+            })
+            .collect();
+        let outcomes = self.ask(&agents, per_vehicle, overall).await;
+        let mut asked: Vec<Option<Asked>> = registered
+            .iter()
+            .map(|registered| match registered.vehicle.observed {
+                Observed::NoCompanion => None,
+                _ if !wanted(registered.vehicle.sysid) => None,
+                _ => Some(Asked::Unreachable),
+            })
+            .collect();
+        {
+            let mut cache = self.cache.lock().expect("facts cache lock");
+            for ((at, _), outcome) in agents.iter().zip(outcomes) {
+                asked[*at] = Some(match outcome {
+                    Outcome::NotAsked => Asked::NotAsked,
+                    Outcome::TimedOut => Asked::TimedOut,
+                    Outcome::Answered {
+                        answer,
+                        at_ms,
+                        at: arrived,
+                    } => match observed_from(&answer, at_ms) {
+                        None => Asked::Unreachable,
+                        Some(observed) => {
+                            let (device_id, _) = registered[*at]
+                                .companion
+                                .as_ref()
+                                .expect("only companions are asked");
+                            cache.insert(
+                                registered[*at].vehicle.sysid,
+                                Cached {
+                                    device_id: device_id.clone(),
+                                    observed,
+                                    software: software_from(&answer),
+                                    at: arrived,
+                                },
+                            );
+                            Asked::Reached
+                        }
+                    },
+                });
+            }
+        }
+        self.registered().into_iter().zip(asked).collect()
+    }
 }
 
 impl VehicleFacts for RegistryFacts {
@@ -240,60 +322,10 @@ impl VehicleFacts for RegistryFacts {
         overall: Duration,
     ) -> BoxFuture<'_, Result<Refreshed, PortUnavailable>> {
         Box::pin(async move {
-            let registered = self.registered();
-            let agents: Vec<(usize, PairedAgent)> = registered
-                .iter()
-                .enumerate()
-                .filter_map(|(at, registered)| {
-                    registered
-                        .companion
-                        .as_ref()
-                        .map(|(_, agent)| (at, agent.clone()))
-                })
-                .collect();
-            let outcomes = self.ask(&agents, per_vehicle, overall).await;
-            let mut asked: Vec<Option<Asked>> = registered
-                .iter()
-                .map(|registered| match registered.vehicle.observed {
-                    Observed::NoCompanion => None,
-                    _ => Some(Asked::Unreachable),
-                })
-                .collect();
-            {
-                let mut cache = self.cache.lock().expect("facts cache lock");
-                for ((at, _), outcome) in agents.iter().zip(outcomes) {
-                    asked[*at] = Some(match outcome {
-                        Outcome::NotAsked => Asked::NotAsked,
-                        Outcome::TimedOut => Asked::TimedOut,
-                        Outcome::Answered {
-                            answer,
-                            at_ms,
-                            at: arrived,
-                        } => match observed_from(&answer, at_ms) {
-                            None => Asked::Unreachable,
-                            Some(observed) => {
-                                let (device_id, _) = registered[*at]
-                                    .companion
-                                    .as_ref()
-                                    .expect("only companions are asked");
-                                cache.insert(
-                                    registered[*at].vehicle.sysid,
-                                    Cached {
-                                        device_id: device_id.clone(),
-                                        observed,
-                                        at: arrived,
-                                    },
-                                );
-                                Asked::Reached
-                            }
-                        },
-                    });
-                }
-            }
-            let rows = self.registered();
-            Ok(rows
+            Ok(self
+                .refresh_where(|_| true, per_vehicle, overall)
+                .await
                 .into_iter()
-                .zip(asked)
                 .map(|(registered, asked)| (registered.vehicle, asked))
                 .collect())
         })
@@ -397,4 +429,4 @@ pub fn unavailable_ports() -> Ports {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
