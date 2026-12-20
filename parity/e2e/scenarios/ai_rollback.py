@@ -88,8 +88,8 @@ def _package(version: str) -> tuple[bytes, bytes]:
 
 
 def _deploy(gcs: Gcs, stack, version: str) -> str:
-    """Uploads, approves and deploys a model to the disarmed vehicle until the agent commits it.
-    Returns the sha256 of its `model.onnx`."""
+    """Uploads, approves and deploys a model to the disarmed vehicle until the agent commits it
+    and the GCS records the job as succeeded. Returns the sha256 of its `model.onnx`."""
     package, onnx_bytes = _package(version)
     model = gcs.upload(f"detector-{version}.dxmodel", package)["sha256"]
     status, record = gcs.call("POST", f"/api/fleet/v1/models/{model}/bench-records",
@@ -106,7 +106,8 @@ def _deploy(gcs: Gcs, stack, version: str) -> str:
     status, started = gcs.call("POST", "/api/fleet/v1/rollouts",
                                {"request": _request(model), "expected": preview["applicable"]})
     assert status == 201, started
-    request_id = f"gcs-{started['jobs'][0]['job_id']}"
+    job_id = started["jobs"][0]["job_id"]
+    request_id = f"gcs-{job_id}"
 
     def ended() -> bool:
         job = _agent_job(stack, request_id)
@@ -115,6 +116,15 @@ def _deploy(gcs: Gcs, stack, version: str) -> str:
     _wait(ended, f"model {version} committed")
     job = _agent_job(stack, request_id)
     assert job["state"] == "committed", job
+
+    # The GCS learns of the commit on its own later poll, and until then it holds the vehicle
+    # busy: a preview or rollback sent in between is refused. Wait for the GCS job to end too.
+    def recorded() -> bool:
+        status, gcs_job = gcs.call("GET", f"/api/fleet/v1/jobs/{job_id}")
+        assert status == 200, gcs_job
+        return gcs_job["state"] == "succeeded"
+
+    _wait(recorded, f"the GCS records model {version}")
     blob = hashlib.sha256(onnx_bytes).hexdigest()
     active = _active_slot(stack)
     assert active is not None and active["blob_sha256"] == blob, active
