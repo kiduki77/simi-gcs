@@ -1,41 +1,33 @@
 //! The assistant as this server runs it. The provider CLIs run in the operator's desktop shell
-//! (G7-04), which this server cannot reach yet, so every provider says so: its state is unknown
-//! and a turn finds no provider. Nothing pretends a provider is usable.
+//! (G7-04), reached over the shell's bridge pipe. Both adapters share one connection; while the
+//! shell does not answer, every provider says so and a turn finds no provider.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use assistant::{
-    Assistant, BoxFuture, Provider, ProviderAnswer, ProviderFailure, ProviderRequest,
-    ProviderStatus, Providers,
-};
-use simi_secrets::{Secret, Secrets};
+use assistant::shell::{ClaudeCode, Codex, McpTarget, ShellBridge};
+use assistant::{Assistant, Providers};
+use simi_secrets::Secrets;
 use simi_store::Store;
 
-struct ShellNotConnected;
+use crate::config::GcsConfig;
 
-impl Provider for ShellNotConnected {
-    fn status<'a>(&'a self, _: Option<&'a Secret>) -> BoxFuture<'a, ProviderStatus> {
-        Box::pin(async { ProviderStatus::Unreachable })
-    }
-
-    fn answer<'a>(
-        &'a self,
-        _: ProviderRequest,
-        _: Option<Secret>,
-    ) -> BoxFuture<'a, Result<ProviderAnswer, ProviderFailure>> {
-        Box::pin(async { Err(ProviderFailure::Unreachable) })
+/// Where this server serves the MCP route a bridged CLI calls.
+pub fn mcp_target(config: &GcsConfig) -> McpTarget {
+    McpTarget {
+        listen: config.listen,
+        http_port: config.http_port,
     }
 }
 
-pub fn assistant(store: Store, secrets: Secrets) -> Assistant {
-    let shell: Arc<dyn Provider> = Arc::new(ShellNotConnected);
+pub fn assistant(store: Store, secrets: Secrets, mcp: McpTarget) -> Assistant {
+    let bridge = ShellBridge::installed(mcp);
     Assistant::new(
         store,
         secrets,
         Providers {
-            claude_code: Arc::clone(&shell),
-            codex: shell,
+            claude_code: Arc::new(ClaudeCode::new(Arc::clone(&bridge))),
+            codex: Arc::new(Codex::new(bridge)),
         },
         Arc::new(SystemTime::now),
     )
@@ -1342,5 +1334,367 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{mission}");
         let lanes = mission["plan"]["lanes"].as_array().unwrap();
         assert_eq!(lanes.len(), 2, "one lane per vehicle: {mission}");
+    }
+
+    /// The assembled server against the desktop shell's rules (G7-04).
+    mod shell_rules {
+        use std::io;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use assistant::shell::{
+            ANSWER_SCHEMA, ClaudeCode, Codex, Dial, Dialed, McpTarget, SHELL_EXE, ShellBridge,
+        };
+        use assistant::{INSTRUCTIONS, ProviderRequest};
+        use cli_sandbox::bridge::{
+            Allowed, BridgeRequest, Cli, Connection, McpRequest, ServerFrame, Step,
+            decode_client_frame, encode_server_frame, plan, read_frame, test_vectors,
+        };
+        use tokio::io::AsyncWriteExt;
+
+        use super::*;
+        use crate::config::GcsConfig;
+
+        /// Windows' limit on a command line, in UTF-16 units.
+        const COMMAND_LINE_UNITS: usize = 32_767;
+
+        /// `arg` as Windows quotes it on a command line.
+        fn quoted(arg: &str) -> String {
+            if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+                return arg.to_owned();
+            }
+            let mut out = String::from('"');
+            let mut backslashes = 0;
+            for c in arg.chars() {
+                if c == '\\' {
+                    backslashes += 1;
+                } else {
+                    if c == '"' {
+                        out.extend(std::iter::repeat_n('\\', backslashes + 1));
+                    }
+                    backslashes = 0;
+                }
+                out.push(c);
+            }
+            out.extend(std::iter::repeat_n('\\', backslashes));
+            out.push('"');
+            out
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn real_turn_fits_the_shell_rules() {
+            assert_eq!(
+                cli_sandbox::bridge::MCP_PATH,
+                MCP_PATH,
+                "the shell lets a CLI reach the route this server serves"
+            );
+            let (prober, served, cookie, _) = probed().await;
+            let listed = prober
+                .turn(
+                    &served.router,
+                    &cookie,
+                    &mut None,
+                    vec![json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" })],
+                )
+                .await;
+            let mut names: Vec<String> = listed[0]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                .collect();
+            names.sort();
+            assert!(!names.is_empty());
+            assert!(names.len() <= 128, "{} tools", names.len());
+            let request: ProviderRequest = prober.seen.lock().unwrap().last().cloned().unwrap();
+            let mut sent = request.tools.expect("tools are on").tool_names;
+            sent.sort();
+            assert_eq!(sent, names, "the turn names exactly the tools it offers");
+
+            let user = "u".repeat(64);
+            let run_dir = PathBuf::from(format!(
+                r"C:\Users\{user}\AppData\Local\Simi GCS\assistant-runs\run-4294967295-18446744073709551615-340282366920938463463374607431768211455"
+            ));
+            let claude = BridgeRequest::ClaudeStream {
+                model: "claude-sonnet-5-5".to_owned(),
+                system: INSTRUCTIONS.to_owned(),
+                schema: ANSWER_SCHEMA.to_owned(),
+                mcp: Some(McpRequest {
+                    url: format!("http://127.0.0.1:8000{MCP_PATH}"),
+                    credential: "0123456789abcdef0123456789abcdef".to_owned(),
+                    tool_names: names,
+                }),
+            };
+            let planned = plan(&claude, &Allowed { gcs_port: 8000 }, &run_dir)
+                .unwrap_or_else(|reason| panic!("the shell refuses the real turn: {reason}"));
+            let exe = format!(r"C:\Users\{user}\.local\bin\claude.exe");
+            let line: Vec<String> = std::iter::once(exe.as_str())
+                .chain(planned.args().iter().map(String::as_str))
+                .map(quoted)
+                .collect();
+            let units = line.join(" ").encode_utf16().count();
+            assert!(
+                units < COMMAND_LINE_UNITS,
+                "{units} UTF-16 units on the command line"
+            );
+        }
+
+        /// Every log line of this test binary.
+        fn captured_logs() -> &'static Mutex<Vec<u8>> {
+            static LOGS: OnceLock<&'static Mutex<Vec<u8>>> = OnceLock::new();
+            LOGS.get_or_init(|| {
+                let logs: &'static Mutex<Vec<u8>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+                let subscriber = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::TRACE)
+                    .with_ansi(false)
+                    .with_writer(move || LogWriter(logs))
+                    .finish();
+                tracing::subscriber::set_global_default(subscriber).unwrap();
+                logs
+            })
+        }
+
+        struct LogWriter(&'static Mutex<Vec<u8>>);
+
+        impl io::Write for LogWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                io::Write::write(&mut *self.0.lock().unwrap(), buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn lines_naming(logs: &Mutex<Vec<u8>>, needle: &str) -> Vec<String> {
+            String::from_utf8_lossy(&logs.lock().unwrap())
+                .lines()
+                .filter(|line| line.contains(needle))
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// An installed desktop shell: Claude is logged in, Codex is not installed, and every
+        /// Claude turn is answered once its prompt is in.
+        struct Shell {
+            exe: PathBuf,
+            frames: Mutex<Vec<Value>>,
+            dials: AtomicUsize,
+        }
+
+        impl Shell {
+            fn opens(&self, op: &str) -> Vec<Value> {
+                self.frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|frame| frame["t"] == "open" && frame["request"]["op"] == op)
+                    .map(|frame| frame["request"].clone())
+                    .collect()
+            }
+        }
+
+        struct ShellDial(Arc<Shell>);
+
+        impl Dial for ShellDial {
+            fn dial(&self) -> assistant::BoxFuture<'_, io::Result<Dialed>> {
+                Box::pin(async move {
+                    self.0.dials.fetch_add(1, Ordering::SeqCst);
+                    let (client, server) = tokio::io::duplex(1 << 20);
+                    tokio::spawn(serve_shell(Arc::clone(&self.0), server));
+                    Ok(Dialed {
+                        stream: Box::new(client),
+                        server_exe: Some(self.0.exe.clone()),
+                    })
+                })
+            }
+        }
+
+        async fn serve_shell(shell: Arc<Shell>, stream: tokio::io::DuplexStream) {
+            let (mut reader, mut writer) = tokio::io::split(stream);
+            let mut connection = Connection::new("0.1.0", "pilot");
+            let mut answering: Vec<u32> = Vec::new();
+            let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+                "result": "", "structured_output": { "reply": "네.", "facts": [],
+                "guesses": [], "next_checks": [] } });
+            loop {
+                let Ok(Some(body)) = read_frame(&mut reader).await else {
+                    return;
+                };
+                shell
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                let Ok(frame) = decode_client_frame(&body) else {
+                    return;
+                };
+                let mut replies = Vec::new();
+                match connection.step(frame, answering.len()) {
+                    Step::Reply(frame) => replies.push(frame),
+                    Step::Close => return,
+                    Step::Start { s, request } => match request {
+                        BridgeRequest::Status { cli } => {
+                            let index = if cli == Cli::Claude { 0 } else { 1 };
+                            let data = test_vectors()["status_results"]["valid"][index].clone();
+                            replies.push(ServerFrame::Result { s, data });
+                        }
+                        BridgeRequest::ClaudeStream { .. } => {
+                            answering.push(s);
+                            replies.push(ServerFrame::Started {
+                                s,
+                                cli_version: Some("2.1.326".to_owned()),
+                                catalog_sha: None,
+                            });
+                        }
+                        _ => replies.push(ServerFrame::Refused {
+                            s,
+                            reason: "not_installed".to_owned(),
+                        }),
+                    },
+                    Step::Stdin { s, .. } | Step::CloseStdin { s } | Step::Kill { s } => {
+                        if let Some(at) = answering.iter().position(|live| *live == s) {
+                            answering.remove(at);
+                            replies.push(ServerFrame::Out {
+                                s,
+                                data: result.to_string(),
+                                eol: true,
+                            });
+                            replies.push(ServerFrame::Exit {
+                                s,
+                                code: Some(0),
+                                killed: false,
+                            });
+                        }
+                    }
+                }
+                for reply in replies {
+                    let bytes = encode_server_frame(&reply).unwrap();
+                    if writer.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+
+        async fn set_tools(router: &axum::Router, cookie: &str, tools: bool) {
+            let (status, _, mut settings) = call(
+                router,
+                "GET",
+                "/api/assistant/v1/settings",
+                Some(cookie),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{settings}");
+            settings["enabled"]["claude_code"] = json!(true);
+            for task in ["lookup", "explain", "summary", "image"] {
+                settings["routes"][task]["tools"] = json!(tools);
+                settings["routes"][task]["provider"] = json!("claude_code");
+            }
+            let (status, _, body) = call(
+                router,
+                "PUT",
+                "/api/assistant/v1/settings",
+                Some(cookie),
+                Some(settings),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+
+        async fn ask(router: &axum::Router, cookie: &str) -> (StatusCode, Value) {
+            let (status, _, reply) = call(
+                router,
+                "POST",
+                "/api/assistant/v1/turns",
+                Some(cookie),
+                Some(json!({
+                    "utterance": "기체 목록 보여 줘",
+                    "conversation_id": null,
+                    "utc_offset_minutes": 540,
+                    "context": { "route": "/gcs/ops", "sysid": null, "sortie": null },
+                })),
+            )
+            .await;
+            (status, reply)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_mcp_url_the_shell_refuses_is_unreachable() {
+            let logs = captured_logs();
+            let installed = tempfile::tempdir().unwrap();
+            let exe = installed.path().join(SHELL_EXE);
+            std::fs::write(&exe, b"").unwrap();
+            let refused = [
+                GcsConfig {
+                    http_port: 8001,
+                    ..GcsConfig::default()
+                },
+                GcsConfig {
+                    listen: IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    ..GcsConfig::default()
+                },
+                GcsConfig {
+                    listen: IpAddr::V4(Ipv4Addr::new(192, 168, 0, 10)),
+                    ..GcsConfig::default()
+                },
+            ];
+            for config in refused {
+                let shell = Arc::new(Shell {
+                    exe: exe.clone(),
+                    frames: Mutex::new(Vec::new()),
+                    dials: AtomicUsize::new(0),
+                });
+                let mcp = McpTarget {
+                    listen: config.listen,
+                    http_port: config.http_port,
+                };
+                let dial = Arc::new(ShellDial(Arc::clone(&shell)));
+                let served = serve_with(
+                    Arc::new(fleet_of([observed_vehicle(SYSID, Stamp::now())])),
+                    |store, secrets| {
+                        let bridge = ShellBridge::new(dial, exe.clone(), mcp);
+                        Assistant::new(
+                            store,
+                            secrets,
+                            Providers {
+                                claude_code: Arc::new(ClaudeCode::new(Arc::clone(&bridge))),
+                                codex: Arc::new(Codex::new(bridge)),
+                            },
+                            Arc::new(std::time::SystemTime::now),
+                        )
+                    },
+                )
+                .await;
+                let cookie = login(&served.router).await;
+                set_tools(&served.router, &cookie, true).await;
+                let logged = lines_naming(logs, "mcp.url").len();
+
+                let (status, error) = ask(&served.router, &cookie).await;
+                assert_eq!(
+                    status,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "{config:?}: {error}"
+                );
+                assert_eq!(error["code"], "assistant_unreachable", "{config:?}");
+                assert_eq!(
+                    shell.opens("claude_stream"),
+                    Vec::<Value>::new(),
+                    "{config:?}: no turn is opened with a URL the shell refuses"
+                );
+                let named = lines_naming(logs, "mcp.url");
+                assert_eq!(named.len(), logged + 1, "{config:?}: {named:?}");
+
+                set_tools(&served.router, &cookie, false).await;
+                let (status, reply) = ask(&served.router, &cookie).await;
+                assert_eq!(status, StatusCode::OK, "{config:?}: {reply}");
+                let opened = shell.opens("claude_stream");
+                assert_eq!(opened.len(), 1, "{config:?}");
+                assert_eq!(opened[0]["mcp"], Value::Null, "{config:?}");
+                assert!(shell.dials.load(Ordering::SeqCst) > 0);
+            }
+        }
     }
 }

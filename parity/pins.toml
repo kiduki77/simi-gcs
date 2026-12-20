@@ -46,3 +46,9 @@ gcs = "tests/fleet/vectors-collect-live.json"
 sha256 = "058a62a4275873f614eb613a4fcc96816e1abff30d824800ab869c14f58da14a"
 dir = "crates/simi-geo/vectors"
 drone = "tests/vectors-geo.json"
+
+# The desktop shell's assistant bridge vectors (G7-04). GCS-only: the old shell and backend shared them.
+[vectors."assistant_bridge_vectors.json"]
+sha256 = "e193fde40ad94d8515f048872616857f4f05845f47dfcbd144025701417b4b62"
+dir = "crates/cli-sandbox/vectors"
+gcs = "deploy/windows/desktop_app/shell/tests/fixtures/assistant_bridge_vectors.json"

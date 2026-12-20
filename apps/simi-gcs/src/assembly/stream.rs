@@ -1950,7 +1950,11 @@ pub(crate) mod tests {
     }
 
     async fn serve(fleet: Arc<Fleet>) -> Served {
-        serve_with(fleet, super::super::assistant::assistant).await
+        serve_with(fleet, |store, secrets| {
+            let mcp = super::super::assistant::mcp_target(&crate::config::GcsConfig::default());
+            super::super::assistant::assistant(store, secrets, mcp)
+        })
+        .await
     }
 
     pub(crate) async fn serve_with(

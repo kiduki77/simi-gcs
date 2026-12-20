@@ -21,6 +21,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+pub mod bridge;
 #[cfg(windows)]
 mod windows;
 

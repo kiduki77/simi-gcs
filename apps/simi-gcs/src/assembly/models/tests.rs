@@ -820,10 +820,10 @@ fn onnx_model(n: u32) -> Vec<u8> {
 }
 
 async fn served() -> Served {
-    serve_with(
-        Arc::new(fleet_of(Vec::new())),
-        crate::assembly::assistant::assistant,
-    )
+    serve_with(Arc::new(fleet_of(Vec::new())), |store, secrets| {
+        let mcp = crate::assembly::assistant::mcp_target(&crate::config::GcsConfig::default());
+        crate::assembly::assistant::assistant(store, secrets, mcp)
+    })
     .await
 }
 
