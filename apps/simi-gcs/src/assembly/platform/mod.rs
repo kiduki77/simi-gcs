@@ -10,6 +10,7 @@ pub mod listener;
 pub mod model_files;
 pub mod network;
 pub mod removable;
+pub mod restore;
 pub mod retention;
 pub mod settings;
 pub mod system_check;
