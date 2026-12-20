@@ -1,5 +1,6 @@
-//! `simi-sortie-archive` v1 (`.simisortie`): held sorties exported by one GCS, signed with its key,
-//! and read by any GCS and by Simi Studio.
+//! `simi-sortie-archive` v2 (`.simisortie`): held sorties exported by one GCS, signed with its key,
+//! and read by any GCS and by Simi Studio. v2 adds each sortie's capture records and calibration
+//! files; [`open`] still reads v1.
 //!
 //! A ZIP whose `manifest.json` lists every other entry with its sha256 and size, and whose
 //! `signature.json` signs `manifest.json`. Names in the archive are never paths: a reader computes
@@ -16,6 +17,8 @@ use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use simi_wire::sortie::{SortieFilePath, SortieId as WireSortieId};
+
+use crate::capture::CaptureSet;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
@@ -24,8 +27,10 @@ pub use crate::model_validation::CertificateFingerprint;
 
 pub const FORMAT: &str = "simi-sortie-archive";
 pub const SIGNATURE_FORMAT: &str = "simi-sortie-archive-signature";
-pub const VERSION: u32 = 1;
-/// What the signature covers before `manifest.json`'s bytes.
+/// The manifest version [`write`] writes. [`open`] reads every version from 1 up to it.
+pub const VERSION: u32 = 2;
+/// What the signature covers before `manifest.json`'s bytes. v2 keeps the v1 domain: the
+/// manifest's own `version` is inside the signed bytes.
 pub const DOMAIN: &[u8] = b"simi-sortie-archive-v1\0";
 pub const MANIFEST_ENTRY: &str = "manifest.json";
 pub const SIGNATURE_ENTRY: &str = "signature.json";
@@ -111,6 +116,70 @@ pub struct SortieJson {
     /// Files the exporter holds or knows of that this archive leaves out, in path order.
     pub omitted: Vec<ArchiveFile>,
     pub context: SortieContext,
+}
+
+impl SortieJson {
+    /// Parses `sortie.json` of an archive whose manifest has `version`. A v1 `sortie.json` has no
+    /// `captures` part and reads with captures `unavailable`.
+    pub fn from_slice(bytes: &[u8], version: u32) -> serde_json::Result<SortieJson> {
+        if version == 1 {
+            serde_json::from_slice::<SortieJsonV1>(bytes).map(SortieJson::from)
+        } else {
+            serde_json::from_slice(bytes)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SortieJsonV1 {
+    device_id: String,
+    sortie_id: String,
+    generation: u64,
+    origin: Origin,
+    source_sysid: Option<u8>,
+    armed_at_ms: Option<i64>,
+    disarmed_at_ms: Option<i64>,
+    end_reason: EndReason,
+    holding_at_source: Holding,
+    files: Vec<ArchiveFile>,
+    omitted: Vec<ArchiveFile>,
+    context: SortieContextV1,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SortieContextV1 {
+    gcs_events: ContextPart,
+    cameras: ContextPart,
+    flown_plan: ContextPart,
+}
+
+impl From<SortieJsonV1> for SortieJson {
+    fn from(v1: SortieJsonV1) -> SortieJson {
+        SortieJson {
+            device_id: v1.device_id,
+            sortie_id: v1.sortie_id,
+            generation: v1.generation,
+            origin: v1.origin,
+            source_sysid: v1.source_sysid,
+            armed_at_ms: v1.armed_at_ms,
+            disarmed_at_ms: v1.disarmed_at_ms,
+            end_reason: v1.end_reason,
+            holding_at_source: v1.holding_at_source,
+            files: v1.files,
+            omitted: v1.omitted,
+            context: SortieContext {
+                gcs_events: v1.context.gcs_events,
+                cameras: v1.context.cameras,
+                flown_plan: v1.context.flown_plan,
+                captures: CapturesPart {
+                    status: ContextStatus::Unavailable,
+                    calibrations: Vec::new(),
+                },
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,7 +355,7 @@ pub struct SortieInput {
     pub gcs_events: Option<Vec<GcsEventLine>>,
     pub cameras: Option<CamerasJson>,
     pub flown_plan: Option<FlownPlan>,
-    pub captures: Option<crate::capture::CaptureSet>,
+    pub captures: Option<CaptureSet>,
 }
 
 /// `sortie.json`, `gcs_events.jsonl`, `cameras.json` and `flown_plan.json` of a sortie.
@@ -321,6 +390,36 @@ impl SortieJson {
     pub fn file_entry(&self, path: &str) -> String {
         format!("{}{FILES_DIR}{path}", self.prefix())
     }
+
+    /// The entry name of the calibration file `name`.
+    pub fn calibration_entry(&self, name: &str) -> String {
+        format!("{}{CALIBRATION_DIR}{name}.json", self.prefix())
+    }
+}
+
+/// `<part_id>@<revision>`: a catalog part id (1 to 100 of `a-z`, `0-9`, `-`, `_`, starting with a
+/// letter or digit) and a revision from 1 without leading zeros.
+pub fn is_calibration_name(name: &str) -> bool {
+    let Some((part_id, revision)) = name.split_once('@') else {
+        return false;
+    };
+    let part = part_id.len() <= 100
+        && part_id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && part_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    let revision = !revision.starts_with('0')
+        && revision.bytes().all(|b| b.is_ascii_digit())
+        && revision.parse::<u32>().is_ok_and(|revision| revision >= 1);
+    part && revision
+}
+
+/// The calibration name of a camera: `<part_id>@<revision>`.
+pub fn calibration_name(part_id: &str, revision: u32) -> String {
+    format!("{part_id}@{revision}")
 }
 
 /// Why [`write`] stopped. The output then holds no central directory, so no reader accepts it.
@@ -376,9 +475,9 @@ pub enum InvalidReason {
     EntryKind,
     /// One entry name twice in the ZIP or in the manifest.
     DuplicateEntry,
-    /// A ZIP entry the manifest does not list.
+    /// A ZIP entry the manifest does not list, or a sortie entry its `sortie.json` does not.
     UnlistedEntry,
-    /// A listed entry the ZIP lacks.
+    /// A listed entry the ZIP lacks, or an entry `sortie.json` lists that the manifest lacks.
     MissingEntry,
     /// A device id not in its one spelling, a sortie id that is not a vehicle's, generation 0, or
     /// one key twice.
@@ -387,8 +486,8 @@ pub enum InvalidReason {
     SortieJson,
     /// A file path that is not portable, a digest that is not hex, or two paths on one file.
     FilePath,
-    /// A sortie's entries that are not exactly its `sortie.json`, its listed files with their
-    /// digests and sizes, and its included context files.
+    /// A sortie entry whose digest or size is not what `sortie.json` lists, or inputs whose
+    /// context values disagree with their statuses.
     Listing,
 }
 
@@ -589,7 +688,25 @@ fn check_files(files: &[ArchiveFile], omitted: &[ArchiveFile]) -> Result<(), Inv
 
 fn check_sortie(sortie: &SortieJson) -> Result<(), InvalidReason> {
     check_key(&sortie.device_id, &sortie.sortie_id, sortie.generation)?;
-    check_files(&sortie.files, &sortie.omitted)
+    check_files(&sortie.files, &sortie.omitted)?;
+    check_captures_part(&sortie.context.captures)
+}
+
+/// Calibration names only beside included captures, each a calibration name, at most
+/// [`MAX_CALIBRATIONS`], in strict name order.
+fn check_captures_part(part: &CapturesPart) -> Result<(), InvalidReason> {
+    let names = &part.calibrations;
+    let listed = part.status == ContextStatus::Included || names.is_empty();
+    let ordered = names.windows(2).all(|pair| pair[0] < pair[1]);
+    if listed
+        && ordered
+        && names.len() <= MAX_CALIBRATIONS
+        && names.iter().all(|name| is_calibration_name(name))
+    {
+        Ok(())
+    } else {
+        Err(InvalidReason::SortieJson)
+    }
 }
 
 /// One entry the writer puts after `manifest.json` and `signature.json`.
@@ -653,6 +770,12 @@ fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
         if !agrees(context.gcs_events, input.gcs_events.is_some())
             || !agrees(context.cameras, input.cameras.is_some())
             || !agrees(context.flown_plan, input.flown_plan.is_some())
+            || !agrees(
+                ContextPart {
+                    status: context.captures.status,
+                },
+                input.captures.is_some(),
+            )
         {
             return Err(InvalidReason::Listing);
         }
@@ -679,6 +802,9 @@ fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
                 json_bytes(plan),
             ));
         }
+        if let Some(captures) = &input.captures {
+            planned.extend(plan_captures(sortie, captures)?);
+        }
         for file in &sortie.files {
             planned.push(Planned {
                 name: sortie.file_entry(&file.path),
@@ -700,6 +826,52 @@ fn plan(inputs: &ArchiveInputs) -> Result<Vec<Planned<'_>>, InvalidReason> {
         || json_too_large
     {
         return Err(InvalidReason::TooLarge);
+    }
+    Ok(planned)
+}
+
+/// `captures.jsonl` and the calibration files of a sortie, each under its cap, the calibrations
+/// exactly the ones `context.captures` names.
+fn plan_captures(
+    sortie: &SortieJson,
+    captures: &CaptureSet,
+) -> Result<Vec<Planned<'static>>, InvalidReason> {
+    let names: Vec<&str> = captures
+        .calibrations
+        .iter()
+        .map(|calibration| calibration.name.as_str())
+        .collect();
+    let named = captures.calibrations.iter().all(|calibration| {
+        calibration.name == calibration_name(&calibration.part_id, calibration.revision)
+    });
+    if !named || names != sortie.context.captures.calibrations {
+        return Err(InvalidReason::Listing);
+    }
+    let mut jsonl = Vec::new();
+    for record in &captures.records {
+        let line = json_bytes(record);
+        if line.len() as u64 + 1 > MAX_CAPTURE_LINE_BYTES {
+            return Err(InvalidReason::TooLarge);
+        }
+        jsonl.extend(line);
+        jsonl.push(b'\n');
+    }
+    if jsonl.len() as u64 > MAX_CAPTURES_BYTES {
+        return Err(InvalidReason::TooLarge);
+    }
+    let mut planned = vec![planned_bytes(
+        format!("{}{CAPTURES}", sortie.prefix()),
+        jsonl,
+    )];
+    for calibration in &captures.calibrations {
+        let bytes = json_bytes(calibration);
+        if bytes.len() as u64 > MAX_CALIBRATION_BYTES {
+            return Err(InvalidReason::TooLarge);
+        }
+        planned.push(planned_bytes(
+            sortie.calibration_entry(&calibration.name),
+            bytes,
+        ));
     }
     Ok(planned)
 }
@@ -829,7 +1001,7 @@ pub fn write_observed<W: Write>(
     let signature = sign(&manifest_bytes);
     let signature_bytes = json_bytes(&SignatureFile {
         format: SIGNATURE_FORMAT.to_owned(),
-        version: VERSION,
+        version: SIGNATURE_VERSION,
         signer: SignatureSigner {
             certificate: URL_SAFE_NO_PAD.encode(certificate_der),
         },
@@ -1026,7 +1198,7 @@ pub fn open<R: Read + Seek>(reader: R) -> Result<VerifiedArchive<R>, ArchiveErro
     if header.format != FORMAT {
         return Err(ArchiveError::NotThisFormat);
     }
-    if header.version != u64::from(VERSION) {
+    if !(1..=u64::from(VERSION)).contains(&header.version) {
         return Err(ArchiveError::UnsupportedVersion {
             version: u32::try_from(header.version).unwrap_or(u32::MAX),
             max: VERSION,
@@ -1064,12 +1236,24 @@ pub fn open<R: Read + Seek>(reader: R) -> Result<VerifiedArchive<R>, ArchiveErro
             .ok_or(invalid(InvalidReason::MissingEntry))?;
         let (at, rest) =
             split_entry(&entry.name, &prefixes).ok_or(invalid(InvalidReason::EntryName))?;
+        let v2 = manifest.version >= 2;
+        let calibration = rest
+            .strip_prefix(CALIBRATION_DIR)
+            .and_then(|file| file.strip_suffix(".json"))
+            .filter(|name| v2 && is_calibration_name(name));
         let known = [SORTIE_JSON, GCS_EVENTS, CAMERAS, FLOWN_PLAN].contains(&rest)
+            || (v2 && rest == CAPTURES)
+            || calibration.is_some()
             || rest
                 .strip_prefix(FILES_DIR)
                 .is_some_and(|path| path.parse::<SortieFilePath>().is_ok());
         if !known {
             return Err(invalid(InvalidReason::EntryName));
+        }
+        let over_cap = (rest == CAPTURES && entry.bytes > MAX_CAPTURES_BYTES)
+            || (calibration.is_some() && entry.bytes > MAX_CALIBRATION_BYTES);
+        if over_cap {
+            return Err(invalid(InvalidReason::TooLarge));
         }
         if plain_entry(&zip, index)? != entry.bytes {
             return Err(invalid(InvalidReason::SizeMismatch));
@@ -1090,8 +1274,8 @@ pub fn open<R: Read + Seek>(reader: R) -> Result<VerifiedArchive<R>, ArchiveErro
             let mut entry = zip.by_index(names[&name]).map_err(|_| corrupt(&name))?;
             copy_verified(&mut entry, &name, &sha256, bytes, &mut out)?;
         }
-        let sortie: SortieJson =
-            serde_json::from_slice(&out).map_err(|_| invalid(InvalidReason::SortieJson))?;
+        let sortie = SortieJson::from_slice(&out, manifest.version)
+            .map_err(|_| invalid(InvalidReason::SortieJson))?;
         if sortie.device_id != listed.device_id
             || sortie.sortie_id != listed.sortie_id
             || sortie.generation != listed.generation
@@ -1152,10 +1336,10 @@ fn verify_signature<R: Read + Seek>(
     if signature.format != SIGNATURE_FORMAT {
         return Err(ArchiveError::NotThisFormat);
     }
-    if signature.version != VERSION {
+    if signature.version != SIGNATURE_VERSION {
         return Err(ArchiveError::UnsupportedVersion {
             version: signature.version,
-            max: VERSION,
+            max: SIGNATURE_VERSION,
         });
     }
     let certificate = URL_SAFE_NO_PAD
@@ -1221,7 +1405,8 @@ fn split_entry<'a>(name: &'a str, prefixes: &HashMap<String, usize>) -> Option<(
 }
 
 /// The sortie's entries are exactly its `sortie.json`, one entry per listed file with the listed
-/// digest and size, and one per context file whose status is `included`.
+/// digest and size, one per context file whose status is `included`, and one per calibration
+/// file `context.captures` names.
 fn check_listing(
     sortie: &SortieJson,
     prefix: &str,
@@ -1238,23 +1423,29 @@ fn check_listing(
             expected.insert(format!("{prefix}{name}"), None);
         }
     }
+    if sortie.context.captures.status == ContextStatus::Included {
+        expected.insert(format!("{prefix}{CAPTURES}"), None);
+    }
+    for name in &sortie.context.captures.calibrations {
+        expected.insert(sortie.calibration_entry(name), None);
+    }
     for file in &sortie.files {
         expected.insert(
             sortie.file_entry(&file.path),
             Some((file.sha256.as_str(), file.bytes)),
         );
     }
-    if expected.len() != entries.len() {
-        return Err(invalid(InvalidReason::Listing));
-    }
     for entry in entries {
         match expected.get(&entry.name) {
-            None => return Err(invalid(InvalidReason::Listing)),
+            None => return Err(invalid(InvalidReason::UnlistedEntry)),
             Some(Some((sha256, bytes))) if *sha256 != entry.sha256 || *bytes != entry.bytes => {
                 return Err(invalid(InvalidReason::Listing));
             }
             Some(_) => {}
         }
+    }
+    if expected.len() != entries.len() {
+        return Err(invalid(InvalidReason::MissingEntry));
     }
     Ok(())
 }

@@ -3746,7 +3746,8 @@
           "archive_problems_found",
           "storage_low",
           "storage_recovered",
-          "signup_requested"
+          "signup_requested",
+          "clock_anchor"
         ],
         "type": "string"
       },
@@ -17595,7 +17596,8 @@
                 "archive_problems_found",
                 "storage_low",
                 "storage_recovered",
-                "signup_requested"
+                "signup_requested",
+                "clock_anchor"
               ],
               "type": "string"
             }

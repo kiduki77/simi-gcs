@@ -22,10 +22,11 @@ use axum::response::{IntoResponse, Response};
 use http_body::Body as _;
 use ops_api::Sysid;
 use record_api::archive::{
-    self, ArchiveError, ArchiveFile, ArchiveInputs, CameraBasis, CamerasJson, ContextPart,
-    ContextStatus, Exporter, GcsEventLine, MediaChoice, SortieInput, SortieJson, VerifiedArchive,
-    WriteError,
+    self, ArchiveError, ArchiveFile, ArchiveInputs, CameraBasis, CamerasJson, CapturesPart,
+    ContextPart, ContextStatus, Exporter, GcsEventLine, MediaChoice, SortieInput, SortieJson,
+    VerifiedArchive, WriteError,
 };
+use record_api::capture::{CalibrationFile, CaptureRecord, CaptureSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use simi_http::{Actor, BoxFuture, DomainError, EventKind, Role, record_audit};
@@ -38,6 +39,7 @@ use utoipa::{IntoParams, ToSchema};
 pub use record_api::archive::{ArchivedCamera, Firmware, FlownPlan, MissionItem, PlanSource};
 
 use crate::RecordsError;
+use crate::capture_join::{self, Anchor, JoinInput};
 use crate::index::{
     self, Archive, ArchiveState, DeviceId, Holding, IndexedSortie, SortieFile, SortieId, SortieKey,
     SortieKeyRef,
@@ -487,15 +489,21 @@ struct StoredContext {
     gcs_events: Option<Vec<GcsEventLine>>,
     cameras: Option<CamerasJson>,
     flown_plan: Option<FlownPlan>,
+    captures: Option<CaptureSet>,
 }
 
-/// One held sortie an export reads, with the context an import left or the GCS events of its
-/// window.
+/// One held sortie an export reads, with the context an import left, or the GCS events of its
+/// window and the clock anchors its capture join reads.
 struct ExportSource {
     held: IndexedSortie,
     stored: Option<StoredContext>,
     events: Vec<GcsEventLine>,
+    anchors: Vec<Anchor>,
 }
+
+/// How far before arming and after disarming an export reads the sysid's clock anchors: the
+/// anchor log writes one a minute, and a short sortie may fall between two.
+pub const ANCHOR_READ_MARGIN_MS: i64 = 10 * 60 * 1000;
 
 fn unreadable(column: &'static str) -> StoreError {
     StoreError::from(simi_store::rusqlite::Error::FromSqlConversionFailure(
@@ -519,6 +527,20 @@ pub(crate) fn parse_events(text: &str) -> Option<Vec<GcsEventLine>> {
         .collect()
 }
 
+/// The record lines of a `captures.jsonl`, `None` when one does not parse.
+fn parse_captures(text: &str) -> Option<Vec<CaptureRecord>> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// `sortie.json` as an import kept it: the current form, or a v1 one without captures.
+fn parse_stored_sortie(text: &str) -> Option<SortieJson> {
+    SortieJson::from_slice(text.as_bytes(), archive::VERSION)
+        .or_else(|_| SortieJson::from_slice(text.as_bytes(), 1))
+        .ok()
+}
+
 fn stored_context(
     conn: &Connection,
     key: &SortieKey,
@@ -526,8 +548,8 @@ fn stored_context(
 ) -> Result<Option<StoredContext>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT sortie_json, gcs_events, cameras, flown_plan FROM sortie_context
-             WHERE device_id = ?1 AND sortie_id = ?2 AND generation = ?3",
+            "SELECT sortie_json, gcs_events, cameras, flown_plan, captures, calibrations
+             FROM sortie_context WHERE device_id = ?1 AND sortie_id = ?2 AND generation = ?3",
             params![
                 key.device.as_str(),
                 key.sortie.as_str(),
@@ -539,23 +561,66 @@ fn stored_context(
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((sortie, events, cameras, plan)) = row else {
+    let Some((sortie, events, cameras, plan, captures, calibrations)) = row else {
         return Ok(None);
     };
     let gcs_events = match events {
         Some(text) => Some(parse_events(&text).ok_or_else(|| unreadable("gcs_events"))?),
         None => None,
     };
+    let records = match captures {
+        Some(text) => Some(parse_captures(&text).ok_or_else(|| unreadable("captures"))?),
+        None => None,
+    };
+    let calibrations: Option<Vec<CalibrationFile>> = parse_text(calibrations, "calibrations")?;
+    let captures = records.map(|records| CaptureSet {
+        records,
+        calibrations: calibrations.unwrap_or_default(),
+    });
     Ok(Some(StoredContext {
-        sortie: serde_json::from_str(&sortie).map_err(|_| unreadable("sortie_json"))?,
+        sortie: parse_stored_sortie(&sortie).ok_or_else(|| unreadable("sortie_json"))?,
         gcs_events,
         cameras: parse_text(cameras, "cameras")?,
         flown_plan: parse_text(plan, "flown_plan")?,
+        captures,
     }))
+}
+
+/// The `clock_anchor` events of `sysid` logged between the times, in time order. A row whose
+/// params do not read is no anchor.
+pub(crate) fn window_anchors(
+    conn: &Connection,
+    sysid: Sysid,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<Anchor>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT params_json FROM gcs_events
+         WHERE sysid = ?1 AND kind = 'clock_anchor' AND at_wall BETWEEN ?2 AND ?3
+         ORDER BY at_wall, at_mono, id",
+    )?;
+    let rows = statement.query_map(params![sysid.get(), from_ms, to_ms], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut anchors = Vec::new();
+    for row in rows {
+        let params: serde_json::Value = serde_json::from_str(&row?).unwrap_or_default();
+        let anchor = (|| {
+            Some(Anchor {
+                fc_boot_ns: params.get("fc_boot_ns")?.as_u64()?,
+                utc_ns: params.get("utc_ns")?.as_i64()?,
+                sigma_ns: params.get("sigma_ns")?.as_u64()?,
+            })
+        })();
+        anchors.extend(anchor);
+    }
+    Ok(anchors)
 }
 
 /// The GCS events of `sysid` inside the window, in time order.
@@ -844,16 +909,23 @@ impl SortieArchives {
                     };
                     let row = &held.row;
                     let stored = stored_context(conn, key, row.generation)?;
-                    let events = match (row.sysid, row.armed_at_ms, row.disarmed_at_ms) {
-                        (Some(sysid), Some(armed), Some(disarmed)) if stored.is_none() => {
-                            window_events(conn, sysid, armed, disarmed)?
-                        }
-                        _ => Vec::new(),
+                    let (events, anchors) = match (row.sysid, row.armed_at_ms, row.disarmed_at_ms) {
+                        (Some(sysid), Some(armed), Some(disarmed)) if stored.is_none() => (
+                            window_events(conn, sysid, armed, disarmed)?,
+                            window_anchors(
+                                conn,
+                                sysid,
+                                armed.saturating_sub(ANCHOR_READ_MARGIN_MS),
+                                disarmed.saturating_add(ANCHOR_READ_MARGIN_MS),
+                            )?,
+                        ),
+                        _ => (Vec::new(), Vec::new()),
                     };
                     sources.push(ExportSource {
                         held,
                         stored,
                         events,
+                        anchors,
                     });
                 }
                 Ok::<_, StoreError>(Ok(sources))
@@ -894,7 +966,11 @@ impl SortieArchives {
                     .iter()
                     .filter(|part| part.status == ContextStatus::Included)
                     .count();
-                (1 + included + input.sortie.files.len()) as u64
+                let captures = input
+                    .captures
+                    .as_ref()
+                    .map_or(0, |captures| 1 + captures.calibrations.len());
+                (1 + included + captures + input.sortie.files.len()) as u64
             })
             .sum();
         let bytes: u64 = sorties
@@ -1047,6 +1123,7 @@ impl SortieArchives {
             held,
             stored,
             events,
+            anchors,
         } = source;
         let row = &held.row;
         let files: Vec<ArchiveFile> = held
@@ -1101,12 +1178,15 @@ impl SortieArchives {
                 source.context.clone(),
             );
             sortie.omitted = omitted.into_values().collect();
+            let captures = stored
+                .captures
+                .filter(|_| sortie.context.captures.status == ContextStatus::Included);
             return SortieInput {
                 sortie,
                 gcs_events: stored.gcs_events,
                 cameras: stored.cameras,
                 flown_plan: stored.flown_plan,
-                captures: None,
+                captures,
             };
         }
         let context = self.parts().context.as_ref();
@@ -1115,6 +1195,15 @@ impl SortieArchives {
             Some(sysid) => context.cameras(sysid).await,
             None => None,
         };
+        let flown = own_flown_upload(context, row).await;
+        let (captures_status, captures) = self
+            .join_captures(
+                &held,
+                cameras.clone().unwrap_or_default(),
+                anchors,
+                flown.upload_id,
+            )
+            .await;
         let (cameras_status, cameras) = match cameras {
             None => (ContextStatus::Unavailable, None),
             Some(cameras) if cameras.is_empty() => (ContextStatus::Absent, None),
@@ -1126,7 +1215,7 @@ impl SortieArchives {
                 }),
             ),
         };
-        let (plan_status, flown_plan) = match own_flown_plan(context, row).await {
+        let (plan_status, flown_plan) = match flown.plan {
             FlownPlanAnswer::Flown(plan) => (ContextStatus::Included, Some(plan)),
             FlownPlanAnswer::NoPlan => (ContextStatus::Absent, None),
             FlownPlanAnswer::Unavailable => (ContextStatus::Unavailable, None),
@@ -1147,9 +1236,15 @@ impl SortieArchives {
                 gcs_events: status(events_status),
                 cameras: status(cameras_status),
                 flown_plan: status(plan_status),
-                captures: archive::CapturesPart {
-                    status: ContextStatus::Unavailable,
-                    calibrations: Vec::new(),
+                captures: CapturesPart {
+                    status: captures_status,
+                    calibrations: captures.as_ref().map_or_else(Vec::new, |captures| {
+                        captures
+                            .calibrations
+                            .iter()
+                            .map(|calibration| calibration.name.clone())
+                            .collect()
+                    }),
                 },
             },
         );
@@ -1159,7 +1254,45 @@ impl SortieArchives {
             gcs_events,
             cameras,
             flown_plan,
-            captures: None,
+            captures,
+        }
+    }
+
+    /// The capture records of an own sortie, joined on a blocking thread. A sortie without
+    /// photos has none; a join that fails or passes the caps leaves them `unavailable`, and the
+    /// export goes on.
+    async fn join_captures(
+        &self,
+        held: &IndexedSortie,
+        cameras: Vec<ArchivedCamera>,
+        anchors: Vec<Anchor>,
+        flown_upload_id: Option<i64>,
+    ) -> (ContextStatus, Option<CaptureSet>) {
+        let dir = self
+            .parts()
+            .retrievals
+            .parts()
+            .archive
+            .generation_dir(&held.row.key, held.row.generation);
+        let input = JoinInput {
+            sortie: held.clone(),
+            dir,
+            cameras,
+            anchors,
+            flown_upload_id,
+        };
+        let joined = tokio::task::spawn_blocking(move || capture_join::join(&input)).await;
+        match joined {
+            Ok(Ok(set)) if set.records.is_empty() => (ContextStatus::Absent, None),
+            Ok(Ok(set)) => (ContextStatus::Included, Some(set)),
+            Ok(Err(error)) => {
+                tracing::warn!(sortie = %held.row.key.sortie, ?error, "capture records unavailable");
+                (ContextStatus::Unavailable, None)
+            }
+            Err(error) => {
+                tracing::error!(%error, "the capture join stopped");
+                (ContextStatus::Unavailable, None)
+            }
         }
     }
 }
@@ -1240,6 +1373,8 @@ struct Offered {
     gcs_events: Option<String>,
     cameras: Option<String>,
     flown_plan: Option<String>,
+    /// `captures.jsonl` verbatim, and the calibration files as one JSON array.
+    captures: Option<(String, String)>,
 }
 
 /// The flat staging name of an entry, so no archive name is ever a path.
@@ -1874,6 +2009,7 @@ impl SortieArchives {
             offered.gcs_events.clone(),
             offered.cameras.clone(),
             offered.flown_plan.clone(),
+            offered.captures.clone().unzip(),
         );
         let outcome = if replacing.is_some() {
             "replaced"
@@ -1907,8 +2043,8 @@ impl SortieArchives {
                     tx.execute(
                         "INSERT OR REPLACE INTO sortie_context (device_id, sortie_id, generation,
                          signer_fingerprint, trust, archive_sha256, sortie_json, gcs_events,
-                         cameras, flown_plan, imported_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                         cameras, flown_plan, imported_at_ms, captures, calibrations)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
                             commit_key.device.as_str(),
                             commit_key.sortie.as_str(),
@@ -1921,6 +2057,8 @@ impl SortieArchives {
                             texts.2,
                             texts.3,
                             now,
+                            texts.4.0,
+                            texts.4.1,
                         ],
                     )?;
                     import_audit(
@@ -2137,6 +2275,19 @@ fn extract_all<R: Read + io::Seek>(
         if !parses {
             return Err(context());
         }
+        let captures = if sortie.context.captures.status == ContextStatus::Included {
+            let jsonl = text(archive::CAPTURES, true)?.unwrap_or_default();
+            let mut calibrations = Vec::new();
+            for name in &sortie.context.captures.calibrations {
+                let entry = sortie.calibration_entry(name);
+                let file = String::from_utf8(read(&entry)?).map_err(|_| context())?;
+                calibrations.push(file);
+            }
+            let kept = offered_captures(&sortie, &jsonl, &calibrations).ok_or_else(context)?;
+            Some((jsonl, kept))
+        } else {
+            None
+        };
         let sortie_text = text(archive::SORTIE_JSON, true)?.unwrap_or_default();
         offered.push(Offered {
             sortie,
@@ -2144,9 +2295,59 @@ fn extract_all<R: Read + io::Seek>(
             gcs_events,
             cameras,
             flown_plan,
+            captures,
         });
     }
     Ok(offered)
+}
+
+/// Checks an offered sortie's capture records and calibration files, and returns the
+/// calibrations as the one JSON array `sortie_context` keeps. Every line parses, names this
+/// sortie and a photo it lists in `files` or `omitted`, `seq` rises, a camera names a listed
+/// calibration, and each calibration file is the one its name says.
+fn offered_captures(sortie: &SortieJson, jsonl: &str, calibrations: &[String]) -> Option<String> {
+    let names = &sortie.context.captures.calibrations;
+    let files: HashSet<&str> = sortie
+        .files
+        .iter()
+        .chain(&sortie.omitted)
+        .map(|file| file.path.as_str())
+        .collect();
+    let lines_fit = jsonl.is_empty()
+        || jsonl.ends_with('\n')
+            && jsonl
+                .split_terminator('\n')
+                .all(|line| (line.len() as u64) < archive::MAX_CAPTURE_LINE_BYTES);
+    if !lines_fit {
+        return None;
+    }
+    let records = parse_captures(jsonl)?;
+    let mut last_seq = None;
+    for record in &records {
+        let ours = record.sortie.device_id == sortie.device_id
+            && record.sortie.sortie_id == sortie.sortie_id
+            && record.sortie.generation == sortie.generation;
+        let rising = last_seq.is_none_or(|last| record.seq > last);
+        let camera = record.camera.as_ref().is_none_or(|camera| {
+            camera.calibration == archive::calibration_name(&camera.part_id, camera.revision)
+                && names.contains(&camera.calibration)
+        });
+        if !ours || !rising || !camera || !files.contains(record.image.name.as_str()) {
+            return None;
+        }
+        last_seq = Some(record.seq);
+    }
+    let mut parsed = Vec::with_capacity(calibrations.len());
+    for (name, text) in names.iter().zip(calibrations) {
+        let file: CalibrationFile = serde_json::from_str(text).ok()?;
+        let named =
+            file.name == *name && archive::calibration_name(&file.part_id, file.revision) == *name;
+        if !named {
+            return None;
+        }
+        parsed.push(file);
+    }
+    serde_json::to_string(&parsed).ok()
 }
 
 async fn clear(staging: &Path) {

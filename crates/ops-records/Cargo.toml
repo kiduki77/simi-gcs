@@ -7,12 +7,16 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
+# Camera specs of the mounted cameras, for capture records.
+catalog-api = { path = "../catalog-api" }
 # Free space of the archive volume. The line apps/simi-gcs already uses.
 fs4 = { version = "1.1.1", default-features = false }
 # Export ids from the OS. The line the other domain crates use.
 getrandom = "0.4.4"
 # The export stream's response body. The line axum already pulls in.
 http-body = "1.1.0"
+# EXIF of capture photos (exposure, ISO, camera clock). BSD-2-Clause, no unsafe code.
+kamadak-exif = "0.6.1"
 ops-api = { path = "../ops-api" }
 record-api = { path = "../record-api" }
 serde = { version = "1", features = ["derive"] }
@@ -27,8 +31,6 @@ tracing = "0.1"
 utoipa = "6.0.0"
 
 [dev-dependencies]
-# Camera specs of the mounted cameras, for capture records.
-catalog-api = { path = "../catalog-api" }
 base64 = "0.22"
 http-body-util = "0.1.5"
 simi-identity = { path = "../simi-identity" }

@@ -56,7 +56,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0006_auto_release",
         "0007_retrieval_job_ids",
         "0008_sortie_deletions",
-        "0009_sortie_context"
+        "0009_sortie_context",
+        "0010_sortie_context_captures"
     ]
 );
 

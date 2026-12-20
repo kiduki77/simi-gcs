@@ -58,6 +58,8 @@ use crate::transport::{Connect, EndpointConnector};
 const EVENT_QUEUE: usize = 4_096;
 const REQUEST_QUEUE: usize = 256;
 const FRAME_BROADCAST: usize = 4_096;
+/// Clock anchors and resets a slow reader may lag by. One anchor per vehicle and link every 5 s.
+const ANCHOR_BROADCAST: usize = 256;
 const STORE_QUEUE: usize = 256;
 /// How often [`LinkManager::signing_observations`] changes, at most.
 pub const SIGNING_OBSERVATIONS_EVERY: Duration = Duration::from_millis(250);
@@ -160,6 +162,7 @@ pub struct LinkManager {
     statuses: watch::Receiver<Vec<LinkStatus>>,
     vehicles: watch::Receiver<VehicleLinks>,
     frames: broadcast::Sender<MavlinkFrame>,
+    anchors: broadcast::Sender<ops_api::AnchorFeed>,
     observations: watch::Receiver<SigningObservations>,
     store: mpsc::Sender<StoreOp>,
     shared: SharedSigning,
@@ -293,6 +296,7 @@ impl LinkManager {
         let (statuses_tx, statuses) = watch::channel(Vec::new());
         let (vehicles_tx, vehicles) = watch::channel(VehicleLinks::default());
         let (frames, _) = broadcast::channel(FRAME_BROADCAST);
+        let (anchors, _) = broadcast::channel(ANCHOR_BROADCAST);
         let (observations_tx, observations) = watch::channel(SigningObservations::new());
         let (store, store_ops) = mpsc::channel(STORE_QUEUE);
         tokio::spawn(run_store(config.signing_timestamps, store_ops));
@@ -328,6 +332,8 @@ impl LinkManager {
             observations_due: observed_table.then(|| clock() + SIGNING_OBSERVATIONS_EVERY),
             observations: observations_tx,
             heard_real: BTreeSet::new(),
+            gates: BTreeMap::new(),
+            anchors: anchors.clone(),
             frames: frames.clone(),
             statuses: statuses_tx,
             vehicles: vehicles_tx,
@@ -338,6 +344,7 @@ impl LinkManager {
             statuses,
             vehicles,
             frames,
+            anchors,
             observations,
             store,
             shared,
@@ -353,7 +360,7 @@ impl LinkManager {
     /// TIMESYNC anchors of each sysid from links its identity gate allows, and a reset on every
     /// gate change.
     pub fn clock_anchors(&self) -> broadcast::Receiver<ops_api::AnchorFeed> {
-        todo!("G6-18: TIMESYNC clock anchors")
+        self.anchors.subscribe()
     }
 
     pub fn vehicle_links(&self) -> watch::Receiver<VehicleLinks> {
@@ -670,6 +677,9 @@ struct Actor<F> {
     /// The sysids a link other than a sim link has heard. A sim link never speaks for one of
     /// them again, and its vehicle is never forgotten for a sim's.
     heard_real: BTreeSet<Sysid>,
+    /// The identity gate of each routed sysid as last published. A change resets its anchors.
+    gates: BTreeMap<Sysid, Gate>,
+    anchors: broadcast::Sender<ops_api::AnchorFeed>,
     frames: broadcast::Sender<MavlinkFrame>,
     statuses: watch::Sender<Vec<LinkStatus>>,
     vehicles: watch::Sender<VehicleLinks>,
@@ -1496,6 +1506,31 @@ where
                     entry.signing.insert(sysid, phase);
                 }
             }
+            LinkEvent::TimeSync {
+                link,
+                sysid,
+                fc_boot_ns,
+                utc_ns,
+                sigma_ns,
+                received,
+            } => {
+                // Spec A-15: only a link the identity gate allows speaks for the sysid's clock.
+                let trusted = self.admits(link, sysid)
+                    && self.routes.candidate(sysid, link).is_some()
+                    && self.identities.gate(sysid).allows(link);
+                if trusted {
+                    let _ = self
+                        .anchors
+                        .send(ops_api::AnchorFeed::Anchor(ops_api::ClockAnchor {
+                            sysid,
+                            link,
+                            fc_boot_ns,
+                            utc_ns,
+                            sigma_ns,
+                            received,
+                        }));
+                }
+            }
         }
     }
 
@@ -1835,6 +1870,17 @@ where
             .map(|sysid| (sysid, self.identities.gate(sysid)))
             .collect();
         self.close_refused_exchanges(&gates);
+        let changed: BTreeSet<Sysid> = self
+            .gates
+            .keys()
+            .chain(gates.keys())
+            .filter(|sysid| self.gates.get(sysid) != gates.get(sysid))
+            .copied()
+            .collect();
+        for sysid in changed {
+            let _ = self.anchors.send(ops_api::AnchorFeed::Reset(sysid));
+        }
+        self.gates.clone_from(&gates);
         self.muted = Arc::new(self.identities.conflicted());
         for entry in self.links.values_mut() {
             let wanted = match entry.spec.origin {
