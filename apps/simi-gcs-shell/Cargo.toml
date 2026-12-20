@@ -1,0 +1,19 @@
+[package]
+name = "simi-gcs-shell"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cli-sandbox = { path = "../../crates/cli-sandbox" }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

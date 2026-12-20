@@ -23,7 +23,7 @@ simi-http = { path = "../simi-http" }
 simi-secrets = { path = "../simi-secrets" }
 simi-store = { path = "../simi-store" }
 time = "0.3.55"
-tokio = { version = "1.54.1", default-features = false, features = ["macros", "sync", "time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 unicode-normalization = "0.1.26"
@@ -33,10 +33,11 @@ utoipa = "6.0.0"
 windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
 
 [dev-dependencies]
+cli-sandbox = { path = "../cli-sandbox" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [lints]

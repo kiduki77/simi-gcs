@@ -1,0 +1,1347 @@
+{
+ "_about": "Shared by the shell (Rust) and backend (Python) tests. argv is what both sides run; <EXE> and <RUN> stand for the CLI and the run folder.",
+ "gcs_port": 8000,
+ "process_requests": [
+  {
+   "name": "claude stream with gcs tools",
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "You answer in JSON.",
+    "schema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "argv": [
+    "<EXE>",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "<RUN>\\mcp.json",
+    "--allowedTools",
+    "mcp__gcs__find_sorties",
+    "mcp__gcs__vehicle_status",
+    "--permission-prompts",
+    "none",
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--system-prompt-file",
+    "<RUN>\\system.md",
+    "--json-schema={\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "--model=claude-sonnet-5-5"
+   ],
+   "env": {},
+   "files": {
+    "mcp.json": {
+     "mcpServers": {
+      "gcs": {
+       "type": "http",
+       "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+       "headers": {
+        "Authorization": "Bearer ccccccccccccccccccccccccccccccccccccccccccc"
+       }
+      }
+     }
+    },
+    "system.md": "You answer in JSON."
+   }
+  },
+  {
+   "name": "claude stream without tools (also the one-shot ask)",
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "You answer in JSON.",
+    "schema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "mcp": null
+   },
+   "argv": [
+    "<EXE>",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--permission-prompts",
+    "none",
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--system-prompt-file",
+    "<RUN>\\system.md",
+    "--json-schema={\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "--model=claude-sonnet-5-5"
+   ],
+   "env": {},
+   "files": {
+    "system.md": "You answer in JSON."
+   }
+  },
+  {
+   "name": "claude stream with gcs but no tools allowed",
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "You answer in JSON.",
+    "schema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": []
+    }
+   },
+   "argv": [
+    "<EXE>",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "<RUN>\\mcp.json",
+    "--permission-prompts",
+    "none",
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--system-prompt-file",
+    "<RUN>\\system.md",
+    "--json-schema={\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "--model=claude-sonnet-5-5"
+   ],
+   "env": {},
+   "files": {
+    "mcp.json": {
+     "mcpServers": {
+      "gcs": {
+       "type": "http",
+       "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+       "headers": {
+        "Authorization": "Bearer ccccccccccccccccccccccccccccccccccccccccccc"
+       }
+      }
+     }
+    },
+    "system.md": "You answer in JSON."
+   }
+  },
+  {
+   "name": "claude stream on the ipv6 loopback",
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "You answer in JSON.",
+    "schema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "mcp": {
+     "url": "http://[::1]:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "argv": [
+    "<EXE>",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "<RUN>\\mcp.json",
+    "--allowedTools",
+    "mcp__gcs__find_sorties",
+    "mcp__gcs__vehicle_status",
+    "--permission-prompts",
+    "none",
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--system-prompt-file",
+    "<RUN>\\system.md",
+    "--json-schema={\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "--model=claude-sonnet-5-5"
+   ],
+   "env": {},
+   "files": {
+    "mcp.json": {
+     "mcpServers": {
+      "gcs": {
+       "type": "http",
+       "url": "http://[::1]:8000/api/v1/assistant/mcp",
+       "headers": {
+        "Authorization": "Bearer ccccccccccccccccccccccccccccccccccccccccccc"
+       }
+      }
+     }
+    },
+    "system.md": "You answer in JSON."
+   }
+  },
+  {
+   "name": "codex exec with gcs tools",
+   "request": {
+    "op": "codex_exec",
+    "model": "gpt-5.6-terra",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "argv": [
+    "<EXE>",
+    "exec",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--json",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "view_image",
+    "--disable",
+    "hooks",
+    "--disable",
+    "memories",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "goals",
+    "-c",
+    "web_search=\"disabled\"",
+    "-c",
+    "tools.experimental_request_user_input.enabled=false",
+    "-c",
+    "sandbox_mode=\"read-only\"",
+    "-c",
+    "model=\"gpt-5.6-terra\"",
+    "-c",
+    "model_catalog_json=\"<RUN>\\\\catalog.json\"",
+    "-c",
+    "mcp_servers.gcs.url=\"http://127.0.0.1:8000/api/v1/assistant/mcp\"",
+    "-c",
+    "mcp_servers.gcs.bearer_token_env_var=\"GCS_ASSISTANT_MCP_TOKEN\"",
+    "-c",
+    "mcp_servers.gcs.default_tools_approval_mode=\"approve\"",
+    "-"
+   ],
+   "env": {
+    "GCS_ASSISTANT_MCP_TOKEN": "ccccccccccccccccccccccccccccccccccccccccccc"
+   },
+   "files": {}
+  },
+  {
+   "name": "codex exec without tools",
+   "request": {
+    "op": "codex_exec",
+    "model": "gpt-5.6-terra",
+    "mcp": null
+   },
+   "argv": [
+    "<EXE>",
+    "exec",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--json",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "view_image",
+    "--disable",
+    "hooks",
+    "--disable",
+    "memories",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "goals",
+    "-c",
+    "web_search=\"disabled\"",
+    "-c",
+    "tools.experimental_request_user_input.enabled=false",
+    "-c",
+    "sandbox_mode=\"read-only\"",
+    "-c",
+    "model=\"gpt-5.6-terra\"",
+    "-c",
+    "model_catalog_json=\"<RUN>\\\\catalog.json\"",
+    "-"
+   ],
+   "env": {},
+   "files": {}
+  },
+  {
+   "name": "codex probe with gcs tools",
+   "request": {
+    "op": "codex_probe",
+    "model": "gpt-5.6-terra",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "argv": [
+    "<EXE>",
+    "debug",
+    "prompt-input",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "view_image",
+    "--disable",
+    "hooks",
+    "--disable",
+    "memories",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "goals",
+    "-c",
+    "web_search=\"disabled\"",
+    "-c",
+    "tools.experimental_request_user_input.enabled=false",
+    "-c",
+    "sandbox_mode=\"read-only\"",
+    "-c",
+    "model=\"gpt-5.6-terra\"",
+    "-c",
+    "model_catalog_json=\"<RUN>\\\\catalog.json\"",
+    "-c",
+    "mcp_servers.gcs.url=\"http://127.0.0.1:8000/api/v1/assistant/mcp\"",
+    "-c",
+    "mcp_servers.gcs.bearer_token_env_var=\"GCS_ASSISTANT_MCP_TOKEN\"",
+    "-c",
+    "mcp_servers.gcs.default_tools_approval_mode=\"approve\""
+   ],
+   "env": {
+    "GCS_ASSISTANT_MCP_TOKEN": "ccccccccccccccccccccccccccccccccccccccccccc",
+    "CODEX_HOME": "<RUN>\\home"
+   },
+   "files": {}
+  },
+  {
+   "name": "codex probe without tools",
+   "request": {
+    "op": "codex_probe",
+    "model": "gpt-5.6-terra",
+    "mcp": null
+   },
+   "argv": [
+    "<EXE>",
+    "debug",
+    "prompt-input",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "view_image",
+    "--disable",
+    "hooks",
+    "--disable",
+    "memories",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "goals",
+    "-c",
+    "web_search=\"disabled\"",
+    "-c",
+    "tools.experimental_request_user_input.enabled=false",
+    "-c",
+    "sandbox_mode=\"read-only\"",
+    "-c",
+    "model=\"gpt-5.6-terra\"",
+    "-c",
+    "model_catalog_json=\"<RUN>\\\\catalog.json\""
+   ],
+   "env": {
+    "CODEX_HOME": "<RUN>\\home"
+   },
+   "files": {}
+  }
+ ],
+ "refused_requests": [
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude sonnet",
+    "system": "s",
+    "schema": "{}",
+    "mcp": null
+   },
+   "reason": "invalid_argument:model"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "--settings",
+    "system": "s",
+    "schema": "{}",
+    "mcp": null
+   },
+   "reason": "invalid_argument:model"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "system": "s",
+    "schema": "{}",
+    "mcp": null
+   },
+   "reason": "invalid_argument:model"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "a\u0000b",
+    "schema": "{}",
+    "mcp": null
+   },
+   "reason": "invalid_argument:system"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "[]",
+    "mcp": null
+   },
+   "reason": "invalid_argument:schema"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "not json",
+    "mcp": null
+   },
+   "reason": "invalid_argument:schema"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8001/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://a@127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp?x=1",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "https://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://localhost:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://evil.example:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "short",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.credential"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "aaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbb",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.credential"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find-sorties"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.tool_names"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "Find"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.tool_names"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "1st"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.tool_names"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "--settings"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.tool_names"
+  },
+  {
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "s",
+    "schema": "{}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "t0",
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+      "t7",
+      "t8",
+      "t9",
+      "t10",
+      "t11",
+      "t12",
+      "t13",
+      "t14",
+      "t15",
+      "t16",
+      "t17",
+      "t18",
+      "t19",
+      "t20",
+      "t21",
+      "t22",
+      "t23",
+      "t24",
+      "t25",
+      "t26",
+      "t27",
+      "t28",
+      "t29",
+      "t30",
+      "t31",
+      "t32",
+      "t33",
+      "t34",
+      "t35",
+      "t36",
+      "t37",
+      "t38",
+      "t39",
+      "t40",
+      "t41",
+      "t42",
+      "t43",
+      "t44",
+      "t45",
+      "t46",
+      "t47",
+      "t48",
+      "t49",
+      "t50",
+      "t51",
+      "t52",
+      "t53",
+      "t54",
+      "t55",
+      "t56",
+      "t57",
+      "t58",
+      "t59",
+      "t60",
+      "t61",
+      "t62",
+      "t63",
+      "t64"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.tool_names"
+  },
+  {
+   "request": {
+    "op": "codex_exec",
+    "model": "gpt 5",
+    "mcp": null
+   },
+   "reason": "invalid_argument:model"
+  },
+  {
+   "request": {
+    "op": "codex_probe",
+    "model": "gpt-5.6-terra",
+    "mcp": {
+     "url": "http://127.0.0.1:9/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   },
+   "reason": "invalid_argument:mcp.url"
+  }
+ ],
+ "unknown_requests": [
+  {
+   "op": "shell",
+   "cmd": "calc.exe"
+  },
+  {
+   "op": "run",
+   "argv": [
+    "cmd.exe",
+    "/c",
+    "calc"
+   ]
+  },
+  {
+   "op": "claude_stream",
+   "model": "claude-sonnet-5-5",
+   "system": "s",
+   "schema": "{}",
+   "mcp": null,
+   "argv": [
+    "--dangerously-skip-permissions"
+   ]
+  },
+  {
+   "op": "claude_stream",
+   "model": "claude-sonnet-5-5",
+   "system": "s",
+   "schema": "{}",
+   "mcp": null,
+   "env": {
+    "PATH": "C:\\evil"
+   }
+  },
+  {
+   "op": "status",
+   "cli": "bash"
+  },
+  {
+   "op": "status"
+  },
+  {
+   "op": "codex_exec",
+   "model": "gpt-5.6-terra",
+   "mcp": {
+    "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+    "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+    "tool_names": [
+     "find_sorties",
+     "vehicle_status"
+    ],
+    "command": "calc.exe"
+   }
+  },
+  {
+   "op": "claude_stream",
+   "model": "m",
+   "system": "s",
+   "schema": {
+    "type": "object"
+   },
+   "mcp": null
+  }
+ ],
+ "fixed_commands": {
+  "version": [
+   "<EXE>",
+   "--version"
+  ],
+  "codex_debug_models": [
+   "<EXE>",
+   "debug",
+   "models"
+  ],
+  "claude_status": [
+   "<EXE>",
+   "auth",
+   "status",
+   "--json"
+  ],
+  "codex_status": [
+   "<EXE>",
+   "login",
+   "status"
+  ],
+  "claude_login": [
+   "<EXE>",
+   "auth",
+   "login",
+   "--claudeai"
+  ],
+  "codex_login": [
+   "<EXE>",
+   "login"
+  ],
+  "claude_logout": [
+   "<EXE>",
+   "auth",
+   "logout"
+  ],
+  "codex_logout": [
+   "<EXE>",
+   "logout"
+  ]
+ },
+ "client_frames": [
+  {
+   "t": "hello",
+   "v": 1
+  },
+  {
+   "t": "open",
+   "s": 1,
+   "request": {
+    "op": "status",
+    "cli": "claude"
+   }
+  },
+  {
+   "t": "open",
+   "s": 2,
+   "request": {
+    "op": "login",
+    "cli": "codex"
+   }
+  },
+  {
+   "t": "open",
+   "s": 3,
+   "request": {
+    "op": "logout",
+    "cli": "claude"
+   }
+  },
+  {
+   "t": "open",
+   "s": 4,
+   "request": {
+    "op": "claude_stream",
+    "model": "claude-sonnet-5-5",
+    "system": "You answer in JSON.",
+    "schema": "{\"type\": \"object\", \"properties\": {\"reply\": {\"type\": \"string\"}}}",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   }
+  },
+  {
+   "t": "open",
+   "s": 5,
+   "request": {
+    "op": "codex_exec",
+    "model": "gpt-5.6-terra",
+    "mcp": {
+     "url": "http://127.0.0.1:8000/api/v1/assistant/mcp",
+     "credential": "ccccccccccccccccccccccccccccccccccccccccccc",
+     "tool_names": [
+      "find_sorties",
+      "vehicle_status"
+     ]
+    }
+   }
+  },
+  {
+   "t": "open",
+   "s": 6,
+   "request": {
+    "op": "codex_probe",
+    "model": "gpt-5.6-terra",
+    "mcp": null
+   }
+  },
+  {
+   "t": "stdin",
+   "s": 4,
+   "data": "{\"type\":\"user\"}\n"
+  },
+  {
+   "t": "stdin_close",
+   "s": 4
+  },
+  {
+   "t": "kill",
+   "s": 4
+  }
+ ],
+ "bad_client_frames": [
+  {
+   "t": "exec",
+   "s": 1,
+   "cmd": "calc"
+  },
+  {
+   "t": "hello",
+   "v": 1,
+   "user": "x"
+  },
+  {
+   "t": "stdin",
+   "s": "1",
+   "data": "x"
+  },
+  {
+   "t": "kill"
+  },
+  {
+   "t": "open",
+   "s": -1,
+   "request": {}
+  },
+  {
+   "t": "open",
+   "s": 1
+  },
+  {
+   "v": 1
+  }
+ ],
+ "server_frames": [
+  {
+   "t": "hello",
+   "v": 1,
+   "shell": "1.0.0",
+   "user": "pilot"
+  },
+  {
+   "t": "started",
+   "s": 1,
+   "cli_version": "0.167.0",
+   "catalog_sha": "ab12"
+  },
+  {
+   "t": "started",
+   "s": 2,
+   "cli_version": null,
+   "catalog_sha": null
+  },
+  {
+   "t": "result",
+   "s": 3,
+   "data": {
+    "started": true
+   }
+  },
+  {
+   "t": "refused",
+   "s": 4,
+   "reason": "invalid_argument:model"
+  },
+  {
+   "t": "out",
+   "s": 5,
+   "data": "{\"type\":\"result\"}",
+   "eol": true
+  },
+  {
+   "t": "err",
+   "s": 5,
+   "data": "warn"
+  },
+  {
+   "t": "exit",
+   "s": 5,
+   "code": 0,
+   "killed": false
+  },
+  {
+   "t": "exit",
+   "s": 6,
+   "code": null,
+   "killed": true
+  }
+ ],
+ "bad_server_frames": [
+  {
+   "t": "shell",
+   "s": 1
+  },
+  {
+   "t": "out",
+   "s": 1,
+   "data": "x"
+  },
+  {
+   "t": "out",
+   "s": 1,
+   "data": 5,
+   "eol": true
+  },
+  {
+   "t": "exit",
+   "s": 1,
+   "code": "0",
+   "killed": false
+  },
+  {
+   "t": "exit",
+   "s": 1,
+   "code": 0,
+   "killed": "no"
+  },
+  {
+   "t": "hello",
+   "v": 1,
+   "shell": "1",
+   "user": "u",
+   "argv": [
+    "calc"
+   ]
+  },
+  {
+   "t": "hello",
+   "v": "1",
+   "shell": "1",
+   "user": "u"
+  },
+  {
+   "t": "started",
+   "s": -1,
+   "cli_version": null,
+   "catalog_sha": null
+  },
+  {
+   "t": "started",
+   "s": true,
+   "cli_version": null,
+   "catalog_sha": null
+  },
+  {
+   "t": "result",
+   "s": 1
+  },
+  {
+   "t": "refused",
+   "s": 1,
+   "reason": 5
+  },
+  [],
+  "hello",
+  null
+ ],
+ "status_results": {
+  "valid": [
+   {
+    "installed": true,
+    "path": "C:\\Users\\pilot\\.local\\bin\\claude.exe",
+    "version": "2.1.326",
+    "logged_in": true,
+    "auth_method": "claude.ai",
+    "subscription": "max",
+    "account": "pi***@example.com"
+   },
+   {
+    "installed": false,
+    "path": null,
+    "version": null,
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   }
+  ],
+  "invalid": [
+   {
+    "installed": "yes",
+    "path": null,
+    "version": null,
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   },
+   {
+    "installed": true,
+    "path": null,
+    "version": null,
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null
+   },
+   {
+    "installed": true,
+    "path": null,
+    "version": 2,
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   },
+   {
+    "installed": true,
+    "path": null,
+    "version": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   },
+   []
+  ]
+ },
+ "claude_auth_status": [
+  {
+   "stdout": "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"subscriptionType\": \"max\", \"email\": \"pilot@example.com\"}",
+   "expect": {
+    "logged_in": true,
+    "auth_method": "claude.ai",
+    "subscription": "max",
+    "account": "pi***@example.com"
+   }
+  },
+  {
+   "stdout": "{\"loggedIn\": true, \"email\": \"홍길동@example.com\"}",
+   "expect": {
+    "logged_in": true,
+    "auth_method": null,
+    "subscription": null,
+    "account": "홍길***@example.com"
+   }
+  },
+  {
+   "stdout": "{\"loggedIn\": true, \"email\": \"no-at-sign\", \"authMethod\": 5}",
+   "expect": {
+    "logged_in": true,
+    "auth_method": null,
+    "subscription": null,
+    "account": "no-at-sign"
+   }
+  },
+  {
+   "stdout": "{\"loggedIn\": \"yes\"}",
+   "expect": {
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   }
+  },
+  {
+   "stdout": "not json",
+   "expect": {
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   }
+  },
+  {
+   "stdout": "[]",
+   "expect": {
+    "logged_in": false,
+    "auth_method": null,
+    "subscription": null,
+    "account": null
+   }
+  }
+ ],
+ "versions": [
+  {
+   "cli": "claude",
+   "stdout": "2.1.326 (Claude Code)\n",
+   "code": 0,
+   "expect": "2.1.326"
+  },
+  {
+   "cli": "claude",
+   "stdout": "",
+   "code": 0,
+   "expect": null
+  },
+  {
+   "cli": "codex",
+   "stdout": "codex-cli 0.167.0\n",
+   "code": 0,
+   "expect": "0.167.0"
+  },
+  {
+   "cli": "codex",
+   "stdout": "codex-cli 0.167.0\n",
+   "code": 1,
+   "expect": null
+  }
+ ],
+ "catalog": {
+  "model": "gpt-5.6-terra",
+  "raw": {
+   "models": [
+    {
+     "slug": "gpt-5.6-terra",
+     "display_name": "Terra",
+     "apply_patch_tool_type": "freeform",
+     "tool_mode": "code",
+     "multi_agent_version": 2,
+     "supports_search_tool": true,
+     "experimental_supported_tools": [
+      "read_file"
+     ]
+    },
+    {
+     "slug": "gpt-5.6-mini",
+     "apply_patch_tool_type": "freeform"
+    }
+   ]
+  },
+  "pinned": {
+   "models": [
+    {
+     "slug": "gpt-5.6-terra",
+     "display_name": "Terra",
+     "apply_patch_tool_type": null,
+     "tool_mode": null,
+     "multi_agent_version": null,
+     "supports_search_tool": false,
+     "experimental_supported_tools": []
+    }
+   ]
+  }
+ }
+}
