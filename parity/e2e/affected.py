@@ -27,7 +27,7 @@ SITL_INPUTS = (
 # Members that no scenario drives. Only simi-gcs links them, and its own tests
 # boot the assembled app. test_affected.py fails if an operational member starts
 # depending on one of them.
-NOT_OPERATIONAL = frozenset({"crates/assistant", "crates/catalog", "crates/sim-api", "xtask"})
+NOT_OPERATIONAL = frozenset({"crates/assistant", "crates/catalog", "xtask"})
 
 # Paths inside a member that never reach its library, binaries or examples.
 TEST_ONLY = ("tests/", "benches/")
