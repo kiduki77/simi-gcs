@@ -12,6 +12,7 @@ pub mod check;
 pub mod clearance;
 pub mod delete;
 mod events;
+pub mod files;
 pub mod index;
 pub mod inefficiency;
 mod lineage;
@@ -282,6 +283,29 @@ pub fn lineage_routes(
         .with_state(lineage::Lineage { store, context })
 }
 
+/// `POST /sorties/{device_id}/{sortie_id}/files/{name}/ticket` and `GET /files/{ticket}`, to nest
+/// under `/api/ops/v1`. An operator asks for a ticket; the ticket alone opens its one file.
+pub fn file_routes(files: files::Files) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(files::issue_ticket),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a read ticket for one held file"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(files::serve_file),
+            RouteSpec {
+                auth: Auth::Public,
+                audit: Audit::NotAudited("the ticket is the authority; read only"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(files)
+}
+
 /// `POST /vehicles/{sysid}/flight-log/yield`, to nest under `/api/ops/v1`.
 pub fn yield_routes(port: std::sync::Arc<dyn yield_port::FlightLogYieldPort>) -> Routes {
     Routes::new()
@@ -477,6 +501,17 @@ pub enum RecordsError {
         kind: String,
         id: String,
     },
+    /// The held sortie indexes no file at the path, compared exactly.
+    SortieFileNotHeld {
+        path: String,
+    },
+    /// The archived copy of an indexed file is missing, of another size, or unreadable.
+    SortieFileDamaged {
+        path: String,
+        problem: check::FileProblemKind,
+    },
+    /// No live ticket: never issued, expired, or its file no longer indexed at the same hash.
+    UnknownFileTicket,
 }
 
 impl RecordsError {
@@ -552,6 +587,9 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
             RecordsError::ArchiveImportRunning => "archive_import_running",
             RecordsError::InvalidLineageNode { .. } => "invalid_lineage_node",
+            RecordsError::SortieFileNotHeld { .. } => "sortie_file_not_held",
+            RecordsError::SortieFileDamaged { .. } => "sortie_file_damaged",
+            RecordsError::UnknownFileTicket => "unknown_file_ticket",
         }
     }
 
@@ -570,7 +608,9 @@ impl DomainError for RecordsError {
             | RecordsError::DeviceNotPaired
             | RecordsError::SortieNotOnVehicle
             | RecordsError::UnknownRetrieval
-            | RecordsError::SortieNotHeld => StatusCode::NOT_FOUND,
+            | RecordsError::SortieNotHeld
+            | RecordsError::SortieFileNotHeld { .. }
+            | RecordsError::UnknownFileTicket => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -601,7 +641,8 @@ impl DomainError for RecordsError {
             | RecordsError::SortieExportInProgress
             | RecordsError::SortieImportInProgress
             | RecordsError::ArchiveSignerUnknown { .. }
-            | RecordsError::ArchiveImportRunning => StatusCode::CONFLICT,
+            | RecordsError::ArchiveImportRunning
+            | RecordsError::SortieFileDamaged { .. } => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
@@ -693,6 +734,10 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "version": version, "max": max })
             }
             RecordsError::ArchiveCorrupt { entry } => serde_json::json!({ "entry": entry }),
+            RecordsError::SortieFileNotHeld { path } => serde_json::json!({ "path": path }),
+            RecordsError::SortieFileDamaged { path, problem } => {
+                serde_json::json!({ "path": path, "problem": problem })
+            }
             RecordsError::ArchiveSignerUnknown {
                 signer_fingerprint,
                 claimed_gcs_id,
