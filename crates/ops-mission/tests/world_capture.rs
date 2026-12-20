@@ -253,6 +253,47 @@ async fn manifest_travels_with_upload_record() {
     );
 }
 
+fn warning_codes(record: &Value) -> Vec<&str> {
+    record["warnings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|warning| warning["code"].as_str().expect("a code"))
+        .collect()
+}
+
+#[tokio::test]
+async fn capture_without_rtk_fix_uploads_with_world_accuracy_low() {
+    let planned = plan_site(flat, intent(&five_dir(), &distance(), &fixed()))
+        .await
+        .expect("planned");
+    let up = UploadRig::new(Vehicle::px4(), ground(flat)).await;
+    let key = up.save(capture_plan(&planned)).await;
+
+    let (status, record) = up.upload(&request(&key, 1)).await;
+
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record["outcome"]["state"], "uploaded", "{record}");
+    let low: Vec<&Value> = record["warnings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|warning| warning["code"] == "world_accuracy_low")
+        .collect();
+    assert_eq!(
+        low,
+        [&json!({
+            "code": "world_accuracy_low", "severity": "warning",
+            "slot": null, "step_index": null, "params": { "fix": "unknown" },
+        })],
+        "{record}"
+    );
+    assert!(
+        warning_codes(&record).contains(&"capture_capability_unchecked"),
+        "{record}"
+    );
+}
+
 /// A plan flying `planned` between a takeoff and a return.
 fn capture_plan(planned: &PlannedWorldCapture) -> Value {
     json!({
