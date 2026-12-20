@@ -105,6 +105,8 @@ pub struct Domains<'a> {
     pub backups: &'a platform::backup::Backups,
     /// Sealed exports of kept backups to a download or a removable drive.
     pub exports: &'a platform::backup::export::Exports,
+    /// Restores from a kept backup or an uploaded export.
+    pub restores: &'a platform::restore::Restores,
     /// Model file restores from a removable drive.
     pub model_files: &'a platform::model_files::ModelFiles,
     pub host: &'a platform::Host,
@@ -163,6 +165,7 @@ pub fn assemble(
         retention,
         backups,
         exports,
+        restores,
         model_files,
         host,
         first_run,
@@ -440,6 +443,7 @@ pub fn assemble(
             PLATFORM_API,
             platform::backup::export::routes(exports.clone()),
         )
+        .nest(PLATFORM_API, platform::restore::routes(restores.clone()))
         .nest(
             PLATFORM_API,
             platform::model_files::routes(model_files.clone()),

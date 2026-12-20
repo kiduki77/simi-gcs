@@ -789,7 +789,10 @@ enum PreparedModels {
 }
 
 /// A kept backup's file name: a `done` run that is not pruned.
-async fn kept_file_name(backups: &Backups, id: i64) -> Result<Option<String>, StoreError> {
+pub(crate) async fn kept_file_name(
+    backups: &Backups,
+    id: i64,
+) -> Result<Option<String>, StoreError> {
     backups
         .inner
         .parts
