@@ -2,3 +2,4 @@
 
 pub mod ai_model;
 pub mod ai_rollback;
+pub mod software;

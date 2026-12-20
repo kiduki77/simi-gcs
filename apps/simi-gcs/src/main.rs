@@ -232,9 +232,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     let ai_deploy = assembly::ai_deploy::AiDeploy::new(
         registry.clone(),
         models.clone(),
-        Some(capability_facts),
+        Some(capability_facts.clone()),
         &var,
     );
+    let software_deploy =
+        assembly::software::SoftwareDeploy::new(registry.clone(), Some(capability_facts), &var);
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let identity = Arc::new(identity);
     let transfer = fleet_deploy::Transfer::new(
@@ -252,16 +254,26 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
-        ai_deploy.kinds(agent.clone()),
+        deploy_kinds(&ai_deploy, &software_deploy, &agent),
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
-    let ai_rollouts = ai_deploy.rollouts(
-        store.clone(),
-        deploy.clone(),
-        ops.guard.clone(),
-        transfer.clone(),
-    );
+    let software = software_deploy
+        .open(
+            store.clone(),
+            deploy.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .await?;
+    let ai_rollouts = ai_deploy
+        .rollouts(
+            store.clone(),
+            deploy.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .with_software(software.clone());
     let ai_control = ai_deploy.control(deploy.clone());
     let runs = fleet_config::Runs::open(
         store.clone(),
@@ -393,6 +405,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             work_profiles: &work_profiles,
             deploy: &deploy,
             ai_rollouts: &ai_rollouts,
+            software: &software,
             ai_control: &ai_control,
             registry: &registry,
             agent: &agent,
@@ -622,6 +635,17 @@ fn reset_password(root: &Path, username: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The deploy engine's job kinds besides the work profile kind.
+fn deploy_kinds(
+    ai_deploy: &assembly::ai_deploy::AiDeploy,
+    software: &assembly::software::SoftwareDeploy,
+    agent: &FleetAgent,
+) -> Vec<Arc<dyn fleet_deploy::JobKindSpec>> {
+    let mut kinds = ai_deploy.kinds(agent.clone());
+    kinds.push(software.kind(agent.clone()));
+    kinds
+}
+
 /// The transfer listener binds the HTTP listen address. Real vehicles are
 /// told that address, or with a wildcard listen the first hostname that is
 /// an IP address. A loopback listen tells them nothing: no vehicle reaches
@@ -789,22 +813,34 @@ async fn print_openapi() -> Result<(), Error> {
     );
     let ai_deploy =
         assembly::ai_deploy::AiDeploy::new(registry.clone(), models.clone(), None, dir.path());
+    let software_deploy =
+        assembly::software::SoftwareDeploy::new(registry.clone(), None, dir.path());
     let (work_profiles, deploy) = assembly::work_profile::open(
         store.clone(),
         configs.clone(),
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
-        ai_deploy.kinds(agent.clone()),
+        deploy_kinds(&ai_deploy, &software_deploy, &agent),
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
-    let ai_rollouts = ai_deploy.rollouts(
-        store.clone(),
-        deploy.clone(),
-        ops.guard.clone(),
-        transfer.clone(),
-    );
+    let software = software_deploy
+        .open(
+            store.clone(),
+            deploy.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .await?;
+    let ai_rollouts = ai_deploy
+        .rollouts(
+            store.clone(),
+            deploy.clone(),
+            ops.guard.clone(),
+            transfer.clone(),
+        )
+        .with_software(software.clone());
     let ai_control = ai_deploy.control(deploy.clone());
     let video = assembly::video::start(
         dir.path(),
@@ -869,6 +905,7 @@ async fn print_openapi() -> Result<(), Error> {
             work_profiles: &work_profiles,
             deploy: &deploy,
             ai_rollouts: &ai_rollouts,
+            software: &software,
             ai_control: &ai_control,
             registry: &registry,
             agent: &agent,

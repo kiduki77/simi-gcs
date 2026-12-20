@@ -736,19 +736,22 @@ impl Inner {
     /// the activate request.
     fn activation_hold(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<ActivationHold> {
         let reason = match kind.gate(job) {
-            Gate::Site(site) | Gate::Staged(site) => self.blocked(site, None, job),
+            Gate::Site(site) | Gate::Staged(site) | Gate::Refuse(site) => {
+                self.blocked(site, None, job)
+            }
             Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
         };
         reason.map(ActivationHold::from)
     }
 
     /// Why `job` may not be sent now, asked right before every send. A staged send only
-    /// downloads and prepares, so it passes no guard.
+    /// downloads and prepares, so it passes no guard. A refusing gate never holds: [`Self::refused`]
+    /// judges it in the send itself.
     fn hold_for(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<HoldReason> {
         let blocked = match kind.gate(job) {
             Gate::Site(site) => self.blocked(site, None, job),
             Gate::ChangedKeys(site, paths) => self.blocked(site, Some(&paths), job),
-            Gate::Staged(_) => None,
+            Gate::Staged(_) | Gate::Refuse(_) => None,
         };
         if let Some(reason) = blocked {
             return Some(reason.into());
@@ -757,6 +760,14 @@ impl Inner {
             && job.base_url.is_none()
             && self.transfer.base_url_for(job.transfer).is_none();
         unreachable.then_some(HoldReason::TransferUnavailable)
+    }
+
+    /// Why a [`Gate::Refuse`] kind's `job` fails instead of being sent now (appendix B 거부).
+    fn refused(&self, kind: &dyn JobKindSpec, job: &Job) -> Option<HoldReason> {
+        match kind.gate(job) {
+            Gate::Refuse(site) => self.blocked(site, None, job).map(HoldReason::from),
+            Gate::Site(_) | Gate::ChangedKeys(..) | Gate::Staged(_) => None,
+        }
     }
 
     async fn tick(self: &Arc<Self>) -> Result<(), StoreError> {
@@ -1233,6 +1244,11 @@ impl Inner {
             // decides on the state the vehicle is sent in.
             if let Some(hold) = self.hold_for(kind.as_ref(), &job) {
                 return self.requeue(&job, Some(hold), false).await;
+            }
+            if let Some(reason) = self.refused(kind.as_ref(), &job) {
+                return self
+                    .rejected(&job, reason.as_str().to_owned(), String::new())
+                    .await;
             }
             let send = Dispatch {
                 job: &job,

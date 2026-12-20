@@ -2155,22 +2155,41 @@ pub(crate) mod tests {
             None,
             dir.path(),
         );
+        let software_deploy = crate::assembly::software::SoftwareDeploy::new(
+            registry.clone(),
+            Some(crate::assembly::models::registry_facts(
+                registry.clone(),
+                agent.clone(),
+            )),
+            dir.path(),
+        );
         let (work_profiles, deploy) = crate::assembly::work_profile::open(
             store.clone(),
             configs.clone(),
             models.clone(),
             ops.guard.clone(),
             transfer.clone(),
-            ai_deploy.kinds(agent.clone()),
+            crate::deploy_kinds(&ai_deploy, &software_deploy, &agent),
         )
         .await
         .unwrap();
-        let ai_rollouts = ai_deploy.rollouts(
-            store.clone(),
-            deploy.clone(),
-            ops.guard.clone(),
-            transfer.clone(),
-        );
+        let software = software_deploy
+            .open(
+                store.clone(),
+                deploy.clone(),
+                ops.guard.clone(),
+                transfer.clone(),
+            )
+            .await
+            .unwrap();
+        let ai_rollouts = ai_deploy
+            .rollouts(
+                store.clone(),
+                deploy.clone(),
+                ops.guard.clone(),
+                transfer.clone(),
+            )
+            .with_software(software.clone());
         let ai_control = ai_deploy.control(deploy.clone());
         let retrievals = crate::assembly::records::retrievals(
             &store,
@@ -2210,6 +2229,7 @@ pub(crate) mod tests {
                 work_profiles: &work_profiles,
                 deploy: &deploy,
                 ai_rollouts: &ai_rollouts,
+                software: &software,
                 ai_control: &ai_control,
                 registry: &registry,
                 agent: &agent,

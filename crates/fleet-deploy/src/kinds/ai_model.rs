@@ -28,7 +28,7 @@ pub use preview::{
     AgentFacts, AiRolloutDraft, AiRolloutExclusion, AiRolloutJob, AiRolloutNote, AiRolloutParts,
     AiRolloutPreview, AiRolloutRequest, AiRolloutStart, AiRolloutStarted, AiRolloutTarget,
     AiRolloutTargetGroup, AiRolloutWaitReason, AiRolloutWave, AiRollouts, Compatibility,
-    DraftQuery, FactsUnavailable, RolloutFacts, RolloutVehicle,
+    DraftQuery, FactsUnavailable, RolloutFacts, RolloutStartBody, RolloutVehicle,
 };
 pub use release::{DeriveError, DerivedRelease, derive_release};
 /// The wire types [`AiDeployAgent`] carries, for the assembly that implements it.

@@ -5450,6 +5450,13 @@
           "status": {
             "$ref": "#/components/schemas/RolloutStatus"
           },
+          "version": {
+            "description": "The drone software version a `software` rollout installs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "workload": {
             "type": [
               "string",

@@ -25,6 +25,10 @@ pub enum Gate {
     /// switch to what was prepared, [`JobKindSpec::activate`], passes this
     /// site.
     Staged(GuardSite),
+    /// Judged right before every send, like [`Gate::Site`], but a vehicle
+    /// the guard blocks fails the job instead of holding it (appendix B
+    /// 거부).
+    Refuse(GuardSite),
 }
 
 /// What the vehicle says about a job.
@@ -143,8 +147,8 @@ pub trait JobKindSpec: Send + Sync + 'static {
         })
     }
 
-    /// Cancels a sent job on the vehicle. Exactly one vehicle request; never while the job is
-    /// being sent. A kind with no cancel answers [`CancelAnswer::TooLate`].
+    /// Cancels a sent job on the vehicle. At most a read and the cancel request; never while the
+    /// job is being sent. A kind with no cancel answers [`CancelAnswer::TooLate`].
     fn cancel<'a>(&'a self, _job: &'a Job) -> BoxFuture<'a, CancelAnswer> {
         Box::pin(async { CancelAnswer::TooLate })
     }
