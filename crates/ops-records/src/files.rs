@@ -199,6 +199,7 @@ pub struct FileTicket {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct FileQuery {
     /// The archived bytes as an attachment, never spliced.
     #[serde(default)]
