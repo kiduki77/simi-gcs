@@ -629,7 +629,7 @@ impl SoftwareUpdates {
         let read = || Audit::NotAudited("read only");
         Routes::new()
             .route(
-                simi_http::handler!(software_library::upload),
+                simi_http::handler!(software_library::upload_release),
                 spec(
                     Role::Admin,
                     Audit::NotAudited(
@@ -639,19 +639,19 @@ impl SoftwareUpdates {
                 ),
             )
             .route(
-                simi_http::handler!(software_library::list),
+                simi_http::handler!(software_library::list_releases),
                 spec(Role::Operator, read(), AssistantClass::Read),
             )
             .route(
-                simi_http::handler!(start::compat),
+                simi_http::handler!(start::software_compat),
                 spec(Role::Operator, read(), AssistantClass::Read),
             )
             .route(
-                simi_http::handler!(trust::list_keys),
+                simi_http::handler!(trust::list_trusted_keys),
                 spec(Role::Operator, read(), AssistantClass::Read),
             )
             .route(
-                simi_http::handler!(trust::add_key),
+                simi_http::handler!(trust::add_trusted_key),
                 spec(
                     Role::Admin,
                     Audit::Audited(EventKind::setting("fleet.software.key.add")),
@@ -659,7 +659,7 @@ impl SoftwareUpdates {
                 ),
             )
             .route(
-                simi_http::handler!(trust::remove_key),
+                simi_http::handler!(trust::remove_trusted_key),
                 spec(
                     Role::Admin,
                     Audit::Audited(EventKind::setting("fleet.software.key.remove")),

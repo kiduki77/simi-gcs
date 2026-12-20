@@ -2322,6 +2322,85 @@
         ],
         "type": "object"
       },
+      "DroneRelease": {
+        "description": "A stored release.",
+        "properties": {
+          "build_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_sha256": {
+            "type": "string"
+          },
+          "bundle_size": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contracts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "The manifest's rule versions.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "file_missing": {
+            "description": "The row is kept but its bundle file is gone; a start refuses it.",
+            "type": "boolean"
+          },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "in_use": {
+            "description": "An unfinished job sends it.",
+            "type": "boolean"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "signer_trusted": {
+            "description": "The signing key is still trusted with the same key bytes.",
+            "type": "boolean"
+          },
+          "uploaded_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uploaded_by": {
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/SoftwareVerdict",
+            "description": "Against every rule this GCS reads."
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "contracts",
+          "verdict",
+          "bundle_sha256",
+          "bundle_size",
+          "key_id",
+          "signer_trusted",
+          "uploaded_by",
+          "uploaded_at",
+          "in_use",
+          "file_missing"
+        ],
+        "type": "object"
+      },
       "DxmodelContents": {
         "properties": {
           "labels": {
@@ -7561,6 +7640,17 @@
         ],
         "type": "object"
       },
+      "RolloutStartBody": {
+        "description": "`POST /rollouts`: an AI model start, with no `kind` or `kind: ai_model`, or a drone software\nstart with `kind: software`.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AiRolloutStart"
+          },
+          {
+            "$ref": "#/components/schemas/SoftwareRolloutStart"
+          }
+        ]
+      },
       "RolloutStatus": {
         "description": "A rollout's standing, derived from its jobs every time it is read.",
         "oneOf": [
@@ -7719,6 +7809,13 @@
           },
           "status": {
             "$ref": "#/components/schemas/RolloutStatus"
+          },
+          "version": {
+            "description": "The drone software version a `software` rollout installs.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "workload": {
             "type": [
@@ -8931,6 +9028,186 @@
         ],
         "type": "object"
       },
+      "SoftwareCompat": {
+        "properties": {
+          "gcs_contracts": {
+            "additionalProperties": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Each rule at the version this GCS writes.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DroneRelease",
+                "description": "The newest release whose rules this GCS reads."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/VehicleSoftware"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "gcs_contracts",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "SoftwareLibrary": {
+        "properties": {
+          "keep_uploaded": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_upload_mib": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "releases": {
+            "description": "In upload order, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/DroneRelease"
+            },
+            "type": "array"
+          },
+          "trusted_key_count": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uploaded_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "releases",
+          "trusted_key_count",
+          "max_upload_mib",
+          "keep_uploaded",
+          "uploaded_bytes"
+        ],
+        "type": "object"
+      },
+      "SoftwareRolloutStart": {
+        "additionalProperties": false,
+        "description": "A drone software update of `targets`, sent one vehicle at a time by default.",
+        "properties": {
+          "allow_downgrade": {
+            "description": "Lets a target that runs a newer version go back to this one.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "`software`.",
+            "type": "string"
+          },
+          "max_failures": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "strategy": {
+            "description": "`one_by_one` (default), `canary` or `manual_batches`.",
+            "type": "object"
+          },
+          "targets": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "SoftwareUpdateView": {
+        "description": "A vehicle's newest software job.",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeployJobState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "word": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "rollout_id",
+          "job_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SoftwareVerdict": {
+        "description": "A contract verdict as the library and the compatibility table show it.",
+        "properties": {
+          "mismatched": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Rules outside the range this GCS reads, with the version found.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "state": {
+            "description": "`compatible`, `unknown` or `mismatch`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "mismatched"
+        ],
+        "type": "object"
+      },
       "Stage": {
         "description": "Where a vehicle stands with signing.",
         "enum": [
@@ -9427,6 +9704,61 @@
         ],
         "type": "string"
       },
+      "TrustedKey": {
+        "properties": {
+          "added_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "added_by": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Lowercase hex sha256 of the 32 raw key bytes.",
+            "type": "string"
+          },
+          "key_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key_id",
+          "fingerprint",
+          "added_by",
+          "added_at"
+        ],
+        "type": "object"
+      },
+      "TrustedKeyAdd": {
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "description": "A SubjectPublicKeyInfo PEM, or the 32 raw key bytes in base64.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key_id",
+          "public_key"
+        ],
+        "type": "object"
+      },
+      "TrustedKeyList": {
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/TrustedKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object"
+      },
       "UnknownReason": {
         "enum": [
           "agent_unreachable",
@@ -9830,6 +10162,80 @@
         },
         "required": [
           "sysid"
+        ],
+        "type": "object"
+      },
+      "VehicleSoftware": {
+        "properties": {
+          "build_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed": {
+            "description": "`never`, `too_old`, `unreadable` or `seen`.",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "origin": {
+            "description": "`real` or `sim`, from the registry.",
+            "type": "string"
+          },
+          "software_deploy": {
+            "description": "The agent lists `software_deploy`; unknown until it answered.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "software_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "update": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SoftwareUpdateView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/SoftwareVerdict",
+            "description": "The reported rules against every rule this GCS reads."
+          }
+        },
+        "required": [
+          "sysid",
+          "origin",
+          "observed",
+          "verdict",
+          "update_available"
         ],
         "type": "object"
       },
@@ -12876,7 +13282,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AiRolloutStart"
+                "$ref": "#/components/schemas/RolloutStartBody"
               }
             }
           },
@@ -12917,8 +13323,7 @@
           {
             "session": []
           }
-        ],
-        "summary": "Starts the rollout the admin previewed. The plan is computed again, and one that no longer\nnames the vehicles the admin saw starts nothing."
+        ]
       }
     },
     "/api/fleet/v1/rollouts/preview": {
@@ -13935,6 +14340,301 @@
               }
             }
           },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/software": {
+      "get": {
+        "operationId": "list_releases",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftwareLibrary"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "upload_release",
+        "parameters": [
+          {
+            "description": "The file's name, kept for display",
+            "in": "header",
+            "name": "X-Release-Filename",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneRelease"
+                }
+              }
+            },
+            "description": "The same bytes were already stored"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroneRelease"
+                }
+              }
+            },
+            "description": "The stored release"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/software/compat": {
+      "get": {
+        "operationId": "software_compat",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftwareCompat"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every registered vehicle's reported version next to the newest release. Reads the cache\nonly: no vehicle is asked."
+      }
+    },
+    "/api/fleet/v1/software/trusted-keys": {
+      "get": {
+        "operationId": "list_trusted_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedKeyList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "add_trusted_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrustedKeyAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/fleet/v1/software/trusted-keys/{key_id}": {
+      "delete": {
+        "operationId": "remove_trusted_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
           "4XX": {
             "content": {
               "application/json": {

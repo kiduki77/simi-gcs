@@ -762,7 +762,7 @@ async fn store_verified(
     params(("X-Release-Filename" = Option<String>, Header, description = "The file's name, kept for display")),
     responses((status = 201, body = DroneRelease, description = "The stored release"),
         (status = 200, body = DroneRelease, description = "The same bytes were already stored")))]
-pub(crate) async fn upload(
+pub(crate) async fn upload_release(
     actor: Actor,
     State(software): State<SoftwareUpdates>,
     headers: HeaderMap,
@@ -817,7 +817,7 @@ pub(crate) async fn upload(
 }
 
 #[utoipa::path(get, path = "/software", responses((status = 200, body = SoftwareLibrary)))]
-pub(crate) async fn list(
+pub(crate) async fn list_releases(
     State(software): State<SoftwareUpdates>,
 ) -> Result<Json<SoftwareLibrary>, ApiError> {
     let releases = entries(&software).await.map_err(UploadError::from)?;

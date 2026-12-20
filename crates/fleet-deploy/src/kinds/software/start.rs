@@ -574,7 +574,7 @@ fn vehicle_row(
 /// Every registered vehicle's reported version next to the newest release. Reads the cache
 /// only: no vehicle is asked.
 #[utoipa::path(get, path = "/software/compat", responses((status = 200, body = SoftwareCompat)))]
-pub(crate) async fn compat(
+pub(crate) async fn software_compat(
     State(software): State<SoftwareUpdates>,
 ) -> Result<Json<SoftwareCompat>, ApiError> {
     let releases = software_library::entries(&software)

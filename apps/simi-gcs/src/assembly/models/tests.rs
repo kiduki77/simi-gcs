@@ -40,7 +40,7 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-fn secs(n: u64) -> Duration {
+pub(crate) fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
@@ -111,7 +111,7 @@ struct Script {
 
 /// Agents that answer per address as scripted, after the scripted delay on the tokio clock.
 #[derive(Default)]
-struct FakeAgents {
+pub(crate) struct FakeAgents {
     scripts: Mutex<HashMap<SocketAddr, Script>>,
     calls: Mutex<Vec<SocketAddr>>,
     in_flight: AtomicUsize,
@@ -127,14 +127,14 @@ impl Drop for InFlight<'_> {
 }
 
 impl FakeAgents {
-    fn script(&self, companion: &Companion, answer: CapabilityAnswer, delay: Duration) {
+    pub(crate) fn script(&self, companion: &Companion, answer: CapabilityAnswer, delay: Duration) {
         self.scripts
             .lock()
             .unwrap()
             .insert(companion.address, Script { answer, delay });
     }
 
-    fn calls_to(&self, address: SocketAddr) -> usize {
+    pub(crate) fn calls_to(&self, address: SocketAddr) -> usize {
         self.calls
             .lock()
             .unwrap()
@@ -193,13 +193,13 @@ impl CapabilityAgents for FakeAgents {
 }
 
 /// A companion as the registry stores it after pairing.
-struct Companion {
+pub(crate) struct Companion {
     device_id: String,
-    address: SocketAddr,
+    pub(crate) address: SocketAddr,
     public_key: String,
 }
 
-fn companion(n: u16) -> Companion {
+pub(crate) fn companion(n: u16) -> Companion {
     let mut seed = [7u8; 32];
     seed[..2].copy_from_slice(&n.to_le_bytes());
     let public_key =
@@ -241,15 +241,15 @@ impl DevicePairing for Claim {
 }
 
 /// A real registry on its own store, and the facts adapter over it with fake agents.
-struct Fleet {
-    registry: Registry,
-    agents: Arc<FakeAgents>,
+pub(crate) struct Fleet {
+    pub(crate) registry: Registry,
+    pub(crate) agents: Arc<FakeAgents>,
     facts: RegistryFacts,
     _store: Store,
     _dir: TempDir,
 }
 
-async fn fleet() -> Fleet {
+pub(crate) async fn fleet() -> Fleet {
     let dir = TempDir::new().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store
@@ -300,7 +300,7 @@ impl Fleet {
             .unwrap_or_else(|error| panic!("enroll {sysid}: {error:?}"));
     }
 
-    async fn enroll(&self, sysid: u8, companion: &Companion) {
+    pub(crate) async fn enroll(&self, sysid: u8, companion: &Companion) {
         self.enroll_device(
             sysid,
             &companion.device_id,

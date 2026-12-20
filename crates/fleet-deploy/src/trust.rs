@@ -186,7 +186,7 @@ fn outcome(key_id: &str, fingerprint: &str) -> Extension<AuditOutcome> {
 
 #[utoipa::path(get, path = "/software/trusted-keys",
     responses((status = 200, body = TrustedKeyList)))]
-pub(crate) async fn list_keys(
+pub(crate) async fn list_trusted_keys(
     State(software): State<SoftwareUpdates>,
 ) -> Result<Json<TrustedKeyList>, ApiError> {
     let keys = software
@@ -219,7 +219,7 @@ pub(crate) async fn list_keys(
 
 #[utoipa::path(post, path = "/software/trusted-keys", request_body = TrustedKeyAdd,
     responses((status = 201, body = TrustedKey)))]
-pub(crate) async fn add_key(
+pub(crate) async fn add_trusted_key(
     actor: Actor,
     State(software): State<SoftwareUpdates>,
     Json(body): Json<TrustedKeyAdd>,
@@ -265,7 +265,7 @@ pub(crate) async fn add_key(
 
 #[utoipa::path(delete, path = "/software/trusted-keys/{key_id}",
     params(("key_id" = String, Path)), responses((status = 204)))]
-pub(crate) async fn remove_key(
+pub(crate) async fn remove_trusted_key(
     State(software): State<SoftwareUpdates>,
     Path(key_id): Path<String>,
 ) -> Result<(StatusCode, Extension<AuditOutcome>), ApiError> {

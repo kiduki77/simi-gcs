@@ -581,10 +581,6 @@ export interface paths {
         };
         get: operations["list_rollouts"];
         put?: never;
-        /**
-         * Starts the rollout the admin previewed. The plan is computed again, and one that no longer
-         *     names the vehicles the admin saw starts nothing.
-         */
         post: operations["start"];
         delete?: never;
         options?: never;
@@ -843,6 +839,74 @@ export interface paths {
          *     `site_profile_in_use` listing them.
          */
         delete: operations["delete_site"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/software": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_releases"];
+        put?: never;
+        post: operations["upload_release"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/software/compat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every registered vehicle's reported version next to the newest release. Reads the cache
+         *     only: no vehicle is asked.
+         */
+        get: operations["software_compat"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/software/trusted-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_trusted_keys"];
+        put?: never;
+        post: operations["add_trusted_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/software/trusted-keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_trusted_key"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2239,6 +2303,31 @@ export interface components {
         DocumentView: {
             digest: string;
             document: Record<string, unknown>;
+        };
+        /** @description A stored release. */
+        DroneRelease: {
+            build_sha?: string | null;
+            bundle_sha256: string;
+            /** Format: int64 */
+            bundle_size: number;
+            /** @description The manifest's rule versions. */
+            contracts: {
+                [key: string]: number;
+            };
+            /** @description The row is kept but its bundle file is gone; a start refuses it. */
+            file_missing: boolean;
+            filename?: string | null;
+            /** @description An unfinished job sends it. */
+            in_use: boolean;
+            key_id: string;
+            /** @description The signing key is still trusted with the same key bytes. */
+            signer_trusted: boolean;
+            /** Format: int64 */
+            uploaded_at: number;
+            uploaded_by: string;
+            /** @description Against every rule this GCS reads. */
+            verdict: components["schemas"]["SoftwareVerdict"];
+            version: string;
         };
         DxmodelContents: {
             labels: string[];
@@ -3720,6 +3809,11 @@ export interface components {
             next?: string | null;
             rollouts: components["schemas"]["RolloutSummary"][];
         };
+        /**
+         * @description `POST /rollouts`: an AI model start, with no `kind` or `kind: ai_model`, or a drone software
+         *     start with `kind: software`.
+         */
+        RolloutStartBody: components["schemas"]["AiRolloutStart"] | components["schemas"]["SoftwareRolloutStart"];
         /** @description A rollout's standing, derived from its jobs every time it is read. */
         RolloutStatus: {
             /** @enum {string} */
@@ -3759,6 +3853,8 @@ export interface components {
             /** Format: int64 */
             scheduled_at?: number | null;
             status: components["schemas"]["RolloutStatus"];
+            /** @description The drone software version a `software` rollout installs. */
+            version?: string | null;
             workload?: string | null;
         };
         /**
@@ -4109,6 +4205,57 @@ export interface components {
             /** @description By name. */
             profiles: components["schemas"]["SiteProfile"][];
         };
+        SoftwareCompat: {
+            /** @description Each rule at the version this GCS writes. */
+            gcs_contracts: {
+                [key: string]: number;
+            };
+            latest?: components["schemas"]["DroneRelease"] | null;
+            vehicles: components["schemas"]["VehicleSoftware"][];
+        };
+        SoftwareLibrary: {
+            /** Format: int32 */
+            keep_uploaded: number;
+            /** Format: int64 */
+            max_upload_mib: number;
+            /** @description In upload order, oldest first. */
+            releases: components["schemas"]["DroneRelease"][];
+            /** Format: int32 */
+            trusted_key_count: number;
+            /** Format: int64 */
+            uploaded_bytes: number;
+        };
+        /** @description A drone software update of `targets`, sent one vehicle at a time by default. */
+        SoftwareRolloutStart: {
+            /** @description Lets a target that runs a newer version go back to this one. */
+            allow_downgrade?: boolean;
+            /** @description `software`. */
+            kind: string;
+            /** Format: int32 */
+            max_failures?: number;
+            /** @description `one_by_one` (default), `canary` or `manual_batches`. */
+            strategy?: Record<string, unknown>;
+            targets: number[];
+            version: string;
+        };
+        /** @description A vehicle's newest software job. */
+        SoftwareUpdateView: {
+            job_id: string;
+            reason?: string | null;
+            rollout_id: string;
+            state: components["schemas"]["DeployJobState"];
+            version?: string | null;
+            word?: string | null;
+        };
+        /** @description A contract verdict as the library and the compatibility table show it. */
+        SoftwareVerdict: {
+            /** @description Rules outside the range this GCS reads, with the version found. */
+            mismatched: {
+                [key: string]: number;
+            };
+            /** @description `compatible`, `unknown` or `mismatch`. */
+            state: string;
+        };
         /**
          * @description Where a vehicle stands with signing.
          * @enum {string}
@@ -4267,6 +4414,22 @@ export interface components {
         };
         /** @enum {string} */
         Tristate: "unknown" | "yes" | "no";
+        TrustedKey: {
+            /** Format: int64 */
+            added_at: number;
+            added_by: string;
+            /** @description Lowercase hex sha256 of the 32 raw key bytes. */
+            fingerprint: string;
+            key_id: string;
+        };
+        TrustedKeyAdd: {
+            key_id: string;
+            /** @description A SubjectPublicKeyInfo PEM, or the 32 raw key bytes in base64. */
+            public_key: string;
+        };
+        TrustedKeyList: {
+            keys: components["schemas"]["TrustedKey"][];
+        };
         /** @enum {string} */
         UnknownReason: "agent_unreachable" | "timeout" | "digest_disagrees" | "dry_run_mismatch" | "record_lost" | "changed_after_failure";
         Unmounted: {
@@ -4393,6 +4556,25 @@ export interface components {
             site_profile?: components["schemas"]["SiteProfileId"] | null;
             /** Format: int32 */
             sysid: number;
+        };
+        VehicleSoftware: {
+            build_sha?: string | null;
+            name?: string | null;
+            /** @description `never`, `too_old`, `unreadable` or `seen`. */
+            observed: string;
+            /** Format: int64 */
+            observed_at?: number | null;
+            /** @description `real` or `sim`, from the registry. */
+            origin: string;
+            /** @description The agent lists `software_deploy`; unknown until it answered. */
+            software_deploy?: boolean | null;
+            software_version?: string | null;
+            /** Format: int32 */
+            sysid: number;
+            update?: components["schemas"]["SoftwareUpdateView"] | null;
+            update_available: boolean;
+            /** @description The reported rules against every rule this GCS reads. */
+            verdict: components["schemas"]["SoftwareVerdict"];
         };
         /** @description A vehicle's profile: what it is assigned, what it runs, and the job applying it. */
         VehicleWorkProfile: {
@@ -6609,7 +6791,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AiRolloutStart"];
+                "application/json": components["schemas"]["RolloutStartBody"];
             };
         };
         responses: {
@@ -7451,6 +7633,249 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SiteDeleted"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_releases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoftwareLibrary"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_release: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The file's name, kept for display */
+                "X-Release-Filename"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description The same bytes were already stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneRelease"];
+                };
+            };
+            /** @description The stored release */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroneRelease"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    software_compat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoftwareCompat"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_trusted_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustedKeyList"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_trusted_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustedKeyAdd"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustedKey"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_trusted_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
