@@ -323,6 +323,7 @@ pub type Answer = Option<Result<(), SendError>>;
 /// releases the call too, so a failed test never hangs on it.
 pub struct Hold {
     reached: Arc<AtomicBool>,
+    arrived: Arc<Notify>,
     release: Option<oneshot::Sender<()>>,
 }
 
@@ -330,6 +331,13 @@ impl Hold {
     /// The held call was made and waits.
     pub fn reached(&self) -> bool {
         self.reached.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the held call was made.
+    pub async fn until_reached(&self) {
+        if !self.reached() {
+            self.arrived.notified().await;
+        }
     }
 
     pub fn release(mut self) {
@@ -352,13 +360,46 @@ impl Drop for Hold {
 /// The waiting end of a [`Hold`].
 struct Gate {
     reached: Arc<AtomicBool>,
+    arrived: Arc<Notify>,
     release: oneshot::Receiver<()>,
 }
 
 impl Gate {
     async fn pass(self) {
         self.reached.store(true, Ordering::SeqCst);
+        self.arrived.notify_one();
         let _ = self.release.await;
+    }
+}
+
+/// A gate and the hold that opens it.
+fn gate() -> (Gate, Hold) {
+    let reached = Arc::new(AtomicBool::new(false));
+    let arrived = Arc::new(Notify::new());
+    let (release, waiting) = oneshot::channel();
+    let gate = Gate {
+        reached: Arc::clone(&reached),
+        arrived: Arc::clone(&arrived),
+        release: waiting,
+    };
+    let hold = Hold {
+        reached,
+        arrived,
+        release: Some(release),
+    };
+    (gate, hold)
+}
+
+/// Waits until `done` holds, checked again at each `changed` notification.
+async fn until(changed: &Notify, done: impl Fn() -> bool) {
+    loop {
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if done() {
+            return;
+        }
+        notified.await;
     }
 }
 
@@ -384,6 +425,7 @@ pub struct FakeControl {
     answers: Arc<Mutex<VecDeque<Answer>>>,
     delay: Arc<Mutex<Duration>>,
     holds: Arc<Mutex<Holds>>,
+    queued: Arc<Notify>,
 }
 
 const RESENDABLE: [MavCmd; 5] = [
@@ -395,16 +437,9 @@ const RESENDABLE: [MavCmd; 5] = [
 ];
 
 fn hold(gates: &mut HashMap<Sysid, VecDeque<Gate>>, sysid: Sysid) -> Hold {
-    let reached = Arc::new(AtomicBool::new(false));
-    let (release, waiting) = oneshot::channel();
-    gates.entry(sysid).or_default().push_back(Gate {
-        reached: Arc::clone(&reached),
-        release: waiting,
-    });
-    Hold {
-        reached,
-        release: Some(release),
-    }
+    let (gate, hold) = gate();
+    gates.entry(sysid).or_default().push_back(gate);
+    hold
 }
 
 impl FakeControl {
@@ -432,6 +467,11 @@ impl FakeControl {
 
     pub fn messages(&self) -> Vec<MavMessage> {
         self.sent().iter().map(Sent::message).collect()
+    }
+
+    /// Waits until `count` commands were queued, refused ones included.
+    pub async fn until_queued(&self, count: usize) {
+        until(&self.queued, || self.sent().len() >= count).await;
     }
 
     /// Every call that completed, in order.
@@ -503,6 +543,7 @@ impl FakeControl {
             wires.push(wire);
         }
         self.calls.lock().unwrap().push(Call::Queue(sent));
+        self.queued.notify_waiters();
         answer
     }
 }
@@ -621,6 +662,7 @@ pub struct FakeSafety {
     calls: Arc<Mutex<Vec<Verified>>>,
     answers: Arc<Mutex<VecDeque<Result<(), UnverifiedCause>>>>,
     held: Arc<Mutex<Option<Arc<Notify>>>>,
+    called: Arc<Notify>,
 }
 
 impl FakeSafety {
@@ -645,6 +687,11 @@ impl FakeSafety {
     pub fn calls(&self) -> Vec<Verified> {
         self.calls.lock().unwrap().clone()
     }
+
+    /// Waits until the check was called `count` times.
+    pub async fn until_calls(&self, count: usize) {
+        until(&self.called, || self.calls().len() >= count).await;
+    }
 }
 
 impl SafetyVerify for FakeSafety {
@@ -654,6 +701,7 @@ impl SafetyVerify for FakeSafety {
         reuse: VerifyReuse,
     ) -> BoxFuture<'_, Result<(), UnverifiedCause>> {
         self.calls.lock().unwrap().push(Verified { sysid, reuse });
+        self.called.notify_waiters();
         let answer = self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()));
         let held = self.held.lock().unwrap().clone();
         Box::pin(async move {
@@ -706,16 +754,9 @@ impl FakeAltitude {
 
     /// The next read waits before it answers.
     pub fn hold(&self) -> Hold {
-        let reached = Arc::new(AtomicBool::new(false));
-        let (release, waiting) = oneshot::channel();
-        self.holds.lock().unwrap().push_back(Gate {
-            reached: Arc::clone(&reached),
-            release: waiting,
-        });
-        Hold {
-            reached,
-            release: Some(release),
-        }
+        let (gate, hold) = gate();
+        self.holds.lock().unwrap().push_back(gate);
+        hold
     }
 }
 

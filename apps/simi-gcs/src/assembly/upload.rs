@@ -17,6 +17,7 @@ use ops_mission::plan::PlanPoint;
 use ops_mission::safety::{HeldPush, PassCache, SafetyVehicle};
 use ops_mission::terrain::Terrain;
 use ops_mission::upload::http::UploadApi;
+use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView};
 use ops_mission::upload::{
     FirmwareVersion, GateRefusal, HomeFault, HomeReading, MissionKind, StateRefusal, UploadGate,
     UploadState, UploadVehicle, WireItem,
@@ -160,6 +161,18 @@ impl UploadVehicle for VehicleUpload {
 
     fn clear_mission(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
         Box::pin(self.manager.clear_mission(sysid, MissionKind::Mission))
+    }
+
+    fn resume_view(&self, _sysid: Sysid, _now: Instant) -> Result<ResumeView, StateRefusal> {
+        todo!("G4-12: the resume's view of the fleet")
+    }
+
+    fn resume(
+        &self,
+        _sysid: Sysid,
+        _item: u16,
+    ) -> BoxFuture<'_, Result<Vec<ResumeStep>, ResumeStepFailure>> {
+        todo!("G4-12: the resume sequencer through the commander")
     }
 }
 

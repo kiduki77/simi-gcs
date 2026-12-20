@@ -154,6 +154,14 @@ impl MissionTransfer for LinkManager {
     fn clear_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
         Box::pin(self.clear_mission(sysid, MissionKind::Fence))
     }
+
+    fn set_mission_current(
+        &self,
+        _sysid: Sysid,
+        _seq: u16,
+    ) -> BoxFuture<'_, Result<(), MissionError>> {
+        todo!("G4-12: one MISSION_SET_CURRENT under the mission slot")
+    }
 }
 
 const STOPPED: SendError = SendError::LinkUnavailable(LinkUnavailable::NoRoute);

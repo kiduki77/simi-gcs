@@ -12,6 +12,10 @@
 //! test put there in its place (another GCS's upload, the firmware's own rewrites). A read can be
 //! held or fail the same way a send can.
 //!
+//! For a resume (G4-12) the port shows the vehicle as a test sets it, on the ground at [`HOME`]
+//! by default, and the other vehicles a test puts in the fleet. Its resume steps are recorded,
+//! answer what a test scripts, all four steps by default, and can be held the same way.
+//!
 //! Shared with `apps/simi-gcs` tests through `#[path]`, so it uses no crate `simi-gcs` lacks, and
 //! reaches `safety_support` as a sibling module.
 
@@ -28,8 +32,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, header};
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AglLimit, Airborne, AltitudeLimit, Downloaded, FixType, LimitUnreadable, LinkEpoch,
-    MissionError, Stamp, Sysid,
+    AglLimit, Airborne, AltitudeLimit, Armed, ArmedBasis, Downloaded, FixType, LimitUnreadable,
+    LinkEpoch, MissionError, Stamp, Sysid,
 };
 use ops_mission::http::FenceSource;
 use ops_mission::plan::PlanPoint;
@@ -38,6 +42,7 @@ use ops_mission::terrain::{
     Download, Glo30Remote, RETRY_AFTER, Terrain, TerrainConfig, glo30_tile_name,
 };
 use ops_mission::upload::http::{UploadApi, routes};
+use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView, VehicleView};
 use ops_mission::upload::{
     GateRefusal, HomeFault, HomeReading, StateRefusal, UploadGate, UploadState, UploadVehicle,
 };
@@ -62,6 +67,7 @@ pub const PREFIX: &str = "/api/ops/v1";
 pub const UPLOAD: &str = "/api/ops/v1/vehicles/1/mission";
 pub const UPLOADS: &str = "/api/ops/v1/vehicles/1/mission/uploads";
 pub const VERIFY: &str = "/api/ops/v1/vehicles/1/mission/verify";
+pub const RESUME: &str = "/api/ops/v1/vehicles/1/mission/resume";
 
 /// Where the vehicle stands: on [`GROUND_M`] in the tile N37 E127.
 pub const HOME: PlanPoint = PlanPoint {
@@ -277,6 +283,16 @@ pub struct FakeUploads {
     /// Clears that reached the port, counted before they are held.
     clears: watch::Sender<usize>,
     clear_open: watch::Sender<bool>,
+    /// The vehicle as a resume sees it, once a test changed it.
+    view: Mutex<Option<VehicleView>>,
+    /// The rest of the fleet as a resume sees it.
+    others: Mutex<Vec<VehicleView>>,
+    /// The item of each resume the port was asked to run.
+    resumes: Mutex<Vec<u16>>,
+    /// Resumes that reached the port, counted before they are held.
+    resumes_reached: watch::Sender<usize>,
+    resumes_open: watch::Sender<bool>,
+    resume_answers: Mutex<VecDeque<Result<Vec<ResumeStep>, ResumeStepFailure>>>,
 }
 
 impl FakeUploads {
@@ -304,6 +320,12 @@ impl FakeUploads {
             clear_faults: Mutex::new(VecDeque::new()),
             clears: watch::Sender::new(0),
             clear_open: watch::Sender::new(true),
+            view: Mutex::new(None),
+            others: Mutex::new(Vec::new()),
+            resumes: Mutex::new(Vec::new()),
+            resumes_reached: watch::Sender::new(0),
+            resumes_open: watch::Sender::new(true),
+            resume_answers: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -441,6 +463,67 @@ impl FakeUploads {
         let _ = downloads.wait_for(|downloads| *downloads >= count).await;
     }
 
+    /// The vehicle as a resume sees it: disarmed on the ground at [`HOME`] in its board's
+    /// firmware, with no MISSION_CURRENT, until a test changes it.
+    pub fn own_view(&self) -> VehicleView {
+        if let Some(view) = self.view.lock().unwrap().clone() {
+            return view;
+        }
+        let (profile, _, _) = self.current();
+        VehicleView {
+            sysid: Sysid::new(S1).unwrap(),
+            profile,
+            trusted: true,
+            armed_fresh: Some(Armed::Disarmed),
+            armed_last: Some(Armed::Disarmed),
+            armed_basis: Some(ArmedBasis::Telemetry),
+            mode: None,
+            mission: None,
+            position: Some(HOME),
+            alt_above_home_m: Some(0.0),
+            home: Some(HOME),
+        }
+    }
+
+    /// Changes the vehicle as a resume sees it from now on.
+    pub fn set_view(&self, edit: impl FnOnce(&mut VehicleView)) {
+        let mut view = self.own_view();
+        edit(&mut view);
+        *self.view.lock().unwrap() = Some(view);
+    }
+
+    /// The other vehicles of the fleet from now on.
+    pub fn set_others(&self, others: Vec<VehicleView>) {
+        *self.others.lock().unwrap() = others;
+    }
+
+    /// The item of each resume the port was asked to run, in order.
+    pub fn resumes(&self) -> Vec<u16> {
+        self.resumes.lock().unwrap().clone()
+    }
+
+    /// The next resumes answer these, in order.
+    pub fn answer_resumes(
+        &self,
+        answers: impl IntoIterator<Item = Result<Vec<ResumeStep>, ResumeStepFailure>>,
+    ) {
+        self.resume_answers.lock().unwrap().extend(answers);
+    }
+
+    pub fn hold_resumes(&self) {
+        self.resumes_open.send_replace(false);
+    }
+
+    pub fn release_resumes(&self) {
+        self.resumes_open.send_replace(true);
+    }
+
+    /// Waits until `count` resumes reached the port.
+    pub async fn resumes_reached(&self, count: usize) {
+        let mut reached = self.resumes_reached.subscribe();
+        let _ = reached.wait_for(|reached| *reached >= count).await;
+    }
+
     fn current(&self) -> (Profile, Option<simi_mavlink::FirmwareVersion>, LinkEpoch) {
         let board = self.board.lock();
         let epoch = self.epoch.lock().unwrap().unwrap_or(board.epoch);
@@ -561,6 +644,43 @@ impl UploadVehicle for FakeUploads {
                 .unwrap()
                 .pop_front()
                 .map_or(Ok(()), Err)
+        })
+    }
+
+    fn resume_view(&self, id: Sysid, _now: Instant) -> Result<ResumeView, StateRefusal> {
+        assert_eq!(id.get(), S1);
+        if let Some(refusal) = *self.refusal.lock().unwrap() {
+            return Err(refusal);
+        }
+        Ok(ResumeView {
+            own: self.own_view(),
+            others: self.others.lock().unwrap().clone(),
+        })
+    }
+
+    fn resume(
+        &self,
+        id: Sysid,
+        item: u16,
+    ) -> BoxFuture<'_, Result<Vec<ResumeStep>, ResumeStepFailure>> {
+        assert_eq!(id.get(), S1);
+        Box::pin(async move {
+            self.resumes.lock().unwrap().push(item);
+            self.resumes_reached.send_modify(|reached| *reached += 1);
+            let mut open = self.resumes_open.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            self.resume_answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Ok(vec![
+                        ResumeStep::SetCurrent,
+                        ResumeStep::SetMode,
+                        ResumeStep::Arm,
+                        ResumeStep::MissionStart,
+                    ])
+                })
         })
     }
 }
@@ -799,6 +919,11 @@ impl UploadRig {
         self.call("DELETE", UPLOAD, None).await
     }
 
+    /// `POST /vehicles/1/mission/resume`.
+    pub async fn resume(&self, body: &Value) -> (u16, Value) {
+        self.call("POST", RESUME, Some(body)).await
+    }
+
     /// Saves [`hop`] and uploads it with [`request`].
     pub async fn upload_hop(&self) -> (u16, Value) {
         let key = self.save(hop()).await;
@@ -847,6 +972,47 @@ impl UploadRig {
             })
             .await
             .unwrap();
+    }
+
+    /// The vehicle holds `items` and upload `id` says it sent them, wire and logical items alike,
+    /// as a test sets up a mission the planner never makes.
+    pub async fn hold_mission(&self, id: i64, items: &[WireItem]) {
+        let text = wire_json(items).to_string();
+        self.rig
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "UPDATE mission_uploads SET wire_json = ?2, \
+                     record_json = json_set(record_json, '$.items', json(?2)) WHERE id = ?1",
+                    (id, text),
+                )
+                .map_err(StoreError::from)
+            })
+            .await
+            .unwrap();
+        self.uploads.set_onboard(items.to_vec());
+    }
+
+    /// A copy of upload `id` as vehicle `sysid`'s own, as if this GCS uploaded the same mission
+    /// to it. Returns the copy's id.
+    pub async fn copy_upload(&self, id: i64, sysid: u8) -> i64 {
+        self.rig
+            .store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO mission_uploads (sysid, library_key, revision, lane_id, actor, \
+                     started_at_ms, finished_at_ms, outcome, failure_json, record_json, \
+                     wire_json, cleared_at_ms, last_verify_json) \
+                     SELECT ?2, library_key, revision, lane_id, actor, started_at_ms, \
+                     finished_at_ms, outcome, failure_json, json_set(record_json, '$.sysid', ?2), \
+                     wire_json, cleared_at_ms, last_verify_json FROM mission_uploads WHERE id = ?1",
+                    (id, i64::from(sysid)),
+                )
+                .map_err(StoreError::from)?;
+                Ok::<_, StoreError>(tx.last_insert_rowid())
+            })
+            .await
+            .unwrap()
     }
 
     /// The text of `sql`'s first column in every row, as a test reads a column no route shows.
@@ -967,6 +1133,37 @@ pub fn same_item(kept: &Value, item: &WireItem, seq: usize) -> bool {
         && kept["x"].as_i64() == Some(i64::from(item.x))
         && kept["y"].as_i64() == Some(i64::from(item.y))
         && float("z", item.z)
+}
+
+/// `items` as an upload record keeps MISSION_ITEM_INT, `seq` from 0.
+pub fn wire_json(items: &[WireItem]) -> Value {
+    let number = |value: f32| {
+        if value.is_nan() {
+            Value::Null
+        } else {
+            json!(f64::from(value))
+        }
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(seq, item)| {
+            json!({
+                "seq": seq,
+                "frame": item.frame as u32,
+                "command": item.command as u32,
+                "current": item.current,
+                "autocontinue": item.autocontinue,
+                "param1": number(item.params[0]),
+                "param2": number(item.params[1]),
+                "param3": number(item.params[2]),
+                "param4": number(item.params[3]),
+                "x": item.x,
+                "y": item.y,
+                "z": number(item.z),
+            })
+        })
+        .collect()
 }
 
 /// Every item of `kept` is the item of `items` at its position, `seq` included.

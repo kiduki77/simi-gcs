@@ -6,6 +6,7 @@
 pub mod http;
 pub(crate) mod land_here;
 pub(crate) mod pad_order;
+pub(crate) mod resume;
 
 use std::time::Instant;
 
@@ -106,6 +107,8 @@ impl Seen {
 
 #[cfg(test)]
 mod tests {
+    use ops_api::MissionState;
+
     use super::*;
 
     #[test]
@@ -116,6 +119,7 @@ mod tests {
             MissionCurrent {
                 seq: 1,
                 total: Some(3),
+                state: MissionState::Unknown,
             },
             profile(Firmware::ArduPilot),
         );
@@ -124,6 +128,7 @@ mod tests {
             MissionCurrent {
                 seq: 1,
                 total: Some(3),
+                state: MissionState::Unknown,
             },
             profile(Firmware::Px4),
         );
@@ -131,11 +136,13 @@ mod tests {
         let one_item = MissionCurrent {
             seq: 0,
             total: Some(1),
+            state: MissionState::Unknown,
         };
         assert_eq!(MissionProgress::of(one_item, profile(Firmware::Px4)), None);
         let unknown = MissionCurrent {
             seq: 1,
             total: Some(3),
+            state: MissionState::Unknown,
         };
         assert_eq!(MissionProgress::of(unknown, Profile::Unresolved), None);
     }

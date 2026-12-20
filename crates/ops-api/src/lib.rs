@@ -47,8 +47,9 @@ pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,
     GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, LinkEpoch, MissionCurrent,
-    Position, SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid, TargetIntel,
-    TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus, Velocity,
+    MissionState, Position, SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid,
+    TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus,
+    Velocity,
 };
 
 pub use simi_mavlink::{Firmware, MavCommand, Mode, ParamEncodeError, ParamType, Profile};

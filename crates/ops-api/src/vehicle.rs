@@ -142,6 +142,19 @@ pub struct MissionCurrent {
     /// Items on the vehicle. `None` when the vehicle did not say (a MAVLink 1 link, 0, or 65535
     /// for no mission).
     pub total: Option<u16>,
+    pub state: MissionState,
+}
+
+/// MISSION_CURRENT `mission_state`. `Unknown` for 0, a value newer than this list, and a vehicle
+/// that does not send the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MissionState {
+    Unknown,
+    NoMission,
+    NotStarted,
+    Active,
+    Paused,
+    Complete,
 }
 
 /// One battery report. A part the vehicle did not report is `None`, not zero.

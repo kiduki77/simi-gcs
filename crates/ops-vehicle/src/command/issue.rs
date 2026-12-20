@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use ops_api::{
     AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
-    PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid, TargetComponent,
-    VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
+    MissionTransfer, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid,
+    TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -36,13 +36,14 @@ pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::{VerdictWait, Witness};
 use crate::command::gimbal;
 use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
-use crate::command::types::{Clamp, Command, Reach, YawTarget};
+use crate::command::types::{Clamp, Command, ItemNo, Reach, YawTarget};
 use crate::command::validate::{self, Ceiling, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
 use crate::sequencer::land_here::LandHere;
 use crate::sequencer::pad_order::{Layer, PadOrders};
+use crate::sequencer::resume::{ResumeStage, ResumeStopped};
 
 /// Who issued a command. Only the server sets it: the HTTP body has no such field (spec A-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,6 +243,19 @@ impl Commander {
     /// Registers vehicles that take off and land from one pad (spec FLT-11).
     pub fn register_pad_order(&self, layers: &[Layer], vertical_minimum_m: f64) -> PadOrderId {
         self.pad_orders.register(self, layers, vertical_minimum_m)
+    }
+
+    /// Resumes the PX4 mission `sysid` holds from `item` (spec MIS-26): the current item moved
+    /// by MISSION_SET_CURRENT and confirmed by telemetry, the mission mode, the arm confirmed by
+    /// telemetry and the mission start. Each step goes only while no operator input came since
+    /// the resume began. The first step that fails ends it; nothing sent is undone.
+    pub async fn resume_mission(
+        &self,
+        _transfer: Arc<dyn MissionTransfer>,
+        _sysid: Sysid,
+        _item: ItemNo,
+    ) -> Result<Vec<ResumeStage>, ResumeStopped> {
+        todo!("G4-12: the resume sequencer")
     }
 
     /// Ends a pad order; false for an unknown id. Vehicles it holds stay held.
