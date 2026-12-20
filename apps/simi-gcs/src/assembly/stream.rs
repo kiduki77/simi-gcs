@@ -2207,6 +2207,21 @@ pub(crate) mod tests {
                         ops.guard.clone(),
                     ),
                 ),
+                restores: &crate::assembly::platform::restore::Restores::new(
+                    crate::assembly::platform::restore::RestoreParts::product(
+                        store.clone(),
+                        backups.clone(),
+                        dir.path(),
+                        crate::MIGRATIONS,
+                        ops.guard.clone(),
+                        crate::assembly::platform::listener::LinksHeard::new(
+                            ops.manager.vehicle_links(),
+                            tokio::time::Instant::now(),
+                        ),
+                        crate::assembly::platform::first_run::RestartRequest::new().0,
+                        &accounts,
+                    ),
+                ),
                 model_files: &crate::assembly::platform::model_files::ModelFiles::new(
                     crate::assembly::platform::model_files::ModelFilesParts::product(
                         models.clone(),

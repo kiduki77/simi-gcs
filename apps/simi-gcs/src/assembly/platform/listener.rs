@@ -449,8 +449,13 @@ impl LinksHeard {
         LinksHeard { manager, since }
     }
 
-    fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         self.manager.has_changed().is_ok() && self.since.elapsed() >= FIRST_HEARTBEAT_TIMEOUT
+    }
+
+    /// How long until [`LinksHeard::settled`] can turn true.
+    pub(crate) fn settles_in(&self) -> Duration {
+        FIRST_HEARTBEAT_TIMEOUT.saturating_sub(self.since.elapsed())
     }
 }
 

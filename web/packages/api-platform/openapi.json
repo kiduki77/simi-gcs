@@ -1446,6 +1446,78 @@
         ],
         "type": "string"
       },
+      "RestoreAccepted": {
+        "description": "What `POST /restore` accepted. The GCS then restarts to apply it.",
+        "properties": {
+          "gcs_id": {
+            "type": "string"
+          },
+          "includes_sortie_archives": {
+            "type": "boolean"
+          },
+          "restore_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshot_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "software_version": {
+            "type": "string"
+          },
+          "sortie_files": {
+            "$ref": "#/components/schemas/SortieFileCounts",
+            "description": "Counted at staging; the start that applies counts again."
+          },
+          "source": {
+            "$ref": "#/components/schemas/RestoreSource"
+          }
+        },
+        "required": [
+          "restore_id",
+          "source",
+          "gcs_id",
+          "run_id",
+          "snapshot_at_ms",
+          "software_version",
+          "includes_sortie_archives",
+          "sortie_files"
+        ],
+        "type": "object"
+      },
+      "RestoreForm": {
+        "description": "The form of `POST /restore`, in part order: `backup_id`, or `password` then `file` last.",
+        "properties": {
+          "backup_id": {
+            "description": "A kept backup's id.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "description": "The `.dxsbak`.",
+            "format": "binary",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "description": "The upload's password: 1 to 1024 characters. Never stored, logged or audited.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "RestoreModelFiles": {
         "additionalProperties": false,
         "properties": {
@@ -1468,6 +1540,13 @@
           "file_name"
         ],
         "type": "object"
+      },
+      "RestoreSource": {
+        "enum": [
+          "kept",
+          "upload"
+        ],
+        "type": "string"
       },
       "RetentionClass": {
         "enum": [
@@ -2096,6 +2175,42 @@
         "required": [
           "base_version",
           "settings"
+        ],
+        "type": "object"
+      },
+      "SortieFileCounts": {
+        "description": "The backup's sortie archive files against `var/sorties/`.",
+        "properties": {
+          "add": {
+            "description": "Absent here; the restore adds them.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "conflict": {
+            "description": "Here with other bytes; left as they are.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "missing": {
+            "description": "Named by the backup's index but not in the backup.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "present": {
+            "description": "Here with the same bytes.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "add",
+          "present",
+          "conflict",
+          "missing"
         ],
         "type": "object"
       },
@@ -3684,6 +3799,80 @@
           }
         ],
         "summary": "This PC's network adapters and their addresses."
+      }
+    },
+    "/api/platform/v1/restore": {
+      "post": {
+        "operationId": "post_restore",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreAccepted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`"
+          },
+          "403": {
+            "description": "`forbidden`, `restore_local_only`, `install_token_invalid`"
+          },
+          "404": {
+            "description": "`unknown_backup`, `backup_file_missing`"
+          },
+          "409": {
+            "description": "`maintenance_blocked` with `params.blockers`; `links_settling` with `params.retry_after_s`; `restore_in_progress`; `restart_pending`"
+          },
+          "413": {
+            "description": "`bundle_too_large` with `params.max_bytes`"
+          },
+          "422": {
+            "description": "`restore_form_invalid`, `password_too_short`, `password_too_long`, `wrong_password`, `bundle_invalid`, `bundle_unsupported`, `bundle_tampered`, `backup_invalid` with `params.reason`, `backup_corrupt`, `backup_from_newer_version` with `params.unknown`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "`restore_failed`"
+          },
+          "503": {
+            "description": "`store_unavailable`"
+          },
+          "507": {
+            "description": "`insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Checks a backup and restarts the GCS to restore it, unless a vehicle may be armed. With no\nadmin, only a local request with the install token in `X-Setup-Token`."
       }
     },
     "/api/platform/v1/retention": {
