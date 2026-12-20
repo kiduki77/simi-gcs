@@ -411,7 +411,7 @@ async fn pump(spawned: Spawned, io: &mut StreamIo) {
     }
     drop(stdin_tx);
     let _ = writer.await;
-    drop(tree);
+    tree.terminate();
     if !gone {
         io.emit(ServerFrame::Exit {
             s,
