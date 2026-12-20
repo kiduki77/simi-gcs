@@ -21,6 +21,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `survey/area.json` | `MissionService.plan`(면적 측량), `survey_photo_coverage.photo_coverage` | 면적 측량 400건 | G4-03 |
 | `survey/split.json` | `MissionService.plan_shares`, `survey_photo_coverage.photo_coverage` | 분담 측량 100건 | G4-03 |
 | `survey/separation.json` | 옛 화면 `plan_separation.ts`의 `buildLegPaths`, `MissionService.leg_separation` | 구간 이격 120건 | G4-03 |
+| `survey/oblique_footprint.json` | `survey_profiles.altitude_for_gsd`, `oblique_camera_footprint.oblique_footprint` | 목표 GSD의 연직 고도와 사선 발자국 300건(짐벌 −80°~−20°) | G4-08 |
 | `survey/fleet_run.json` | `fleet_survey_planner.plan_fleet_survey`(옛 `POST /fleet-survey/runs`의 요청 조립 그대로, `workers=1`) | 기체 여러 대 자동 측량 47건(거절 23건 포함) | G4-04 |
 | `corridor/corridor.json` | `MissionService.plan`(회랑 측량, `corridor_survey_planner.plan_corridor_survey`), `survey_photo_coverage.photo_coverage` | 회랑 측량 881건(적대적 퍼즈 561건 포함) | G4-25 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |

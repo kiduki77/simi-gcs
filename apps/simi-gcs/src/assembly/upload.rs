@@ -6,7 +6,7 @@ use std::time::Instant;
 use fleet_setup::params::Params;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    AltitudeLimit, Downloaded, IdentityState, LinkState, LinkUnavailable, MavlinkFrame,
+    AltitudeLimit, Downloaded, Freshness, IdentityState, LinkState, LinkUnavailable, MavlinkFrame,
     MissionError, Sysid, VehicleSnapshot, VehicleStates,
 };
 use ops_link::LinkManager;
@@ -80,6 +80,10 @@ fn vehicle_state(
         firmware_version,
         epoch: snapshot.link_epoch,
         airborne: ops_vehicle::status::airborne(&snapshot.armed, &snapshot.altitude, now),
+        gps_fix: match snapshot.gps.as_of(now) {
+            Freshness::Fresh { value, .. } => Some(value.fix),
+            Freshness::Stale { .. } | Freshness::Unknown => None,
+        },
     })
 }
 
@@ -219,8 +223,8 @@ mod state_tests {
     use std::time::{Duration, SystemTime};
 
     use ops_api::{
-        Airborne, Altitude, Armed, ArmedBasis, Availabilities, Availability, BoardId, Fresh,
-        LinkId, Priority, RouteSummary, Stamp, VehicleOrigin,
+        Airborne, Altitude, Armed, ArmedBasis, Availabilities, Availability, BoardId, FixType,
+        Fresh, GpsFix, LinkId, Priority, RouteSummary, Stamp, VehicleOrigin,
     };
 
     use super::*;
@@ -277,6 +281,33 @@ mod state_tests {
         landed.altitude = Fresh::unknown();
         let state = vehicle_state(&landed, None, now + Duration::from_millis(1)).unwrap();
         assert_eq!(state.airborne, Airborne::No);
+    }
+
+    #[test]
+    fn gps_fix_reads_only_while_fresh() {
+        let now = Instant::now();
+        let mut snapshot = flying(alive(), IdentityState::Ok);
+        let seen = Stamp {
+            wall: SystemTime::now(),
+            mono: now,
+        };
+        snapshot.gps = Fresh::observed(
+            GpsFix {
+                fix: FixType::RtkFixed,
+                satellites: Some(21),
+                hdop: None,
+            },
+            seen,
+        );
+        let fresh = vehicle_state(&snapshot, None, now).unwrap();
+        assert_eq!(fresh.gps_fix, Some(FixType::RtkFixed));
+
+        let stale = vehicle_state(&snapshot, None, now + ops_api::STALE_AFTER).unwrap();
+        assert_eq!(stale.gps_fix, None, "a stale RTK fix is not trusted");
+
+        snapshot.gps = Fresh::unknown();
+        let unknown = vehicle_state(&snapshot, None, now).unwrap();
+        assert_eq!(unknown.gps_fix, None);
     }
 
     #[test]

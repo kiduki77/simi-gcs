@@ -1,5 +1,6 @@
 //! The survey planners (spec MIS-09, MIS-10, MIS-41): back-and-forth lines over a polygon, the
 //! photo points along them, the same survey split between vehicles, and passes along a corridor.
+//! [`world_capture`] (MIS-34) plans nadir and oblique grids over a site for a simulation world.
 //! Ported from the old GCS (`area_survey_planner.py`, `corridor_survey_planner.py`,
 //! `camera_spacing.py`, `survey_profiles.py`, `area_partition.py`, `survey_photo_coverage.py`) and
 //! compared with its output (`parity/fixtures/survey/`, `parity/fixtures/corridor/`).
@@ -8,11 +9,14 @@
 //! ([`AltitudeFrame::Relative`]), as the old planner made them.
 
 mod area;
+pub mod capture_manifest;
+pub mod capture_quality;
 mod corridor;
 pub mod fleet;
 pub mod fleet_run;
 mod offset;
 mod split;
+pub mod world_capture;
 
 pub use area::{PlannedSurvey, SweepSegment, plan_area, plan_area_survey, plan_survey, sweep};
 pub use corridor::{

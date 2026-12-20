@@ -314,6 +314,10 @@ pub fn follow_routes(terrain: &Terrain) -> Routes {
     ops_mission::terrain_follow::routes(terrain.clone())
 }
 
+pub fn world_capture_routes(terrain: &Terrain) -> Routes {
+    ops_mission::survey::world_capture::routes(terrain.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;

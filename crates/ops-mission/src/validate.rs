@@ -68,6 +68,8 @@ pub enum PlanIssueCode {
     SurveyNotPlanned,
     /// Distance photos need a distance above 0.
     SurveyPhotoDistance,
+    /// Timed photos need an interval above 0.
+    SurveyPhotoInterval,
     /// A terrain-following altitude needs the ground at `params.point`, and the terrain has none
     /// there. `params.reason` is why (`void`, `no_coverage`, `offline`, ...). Never read as 0 m.
     TerrainUnknown,
@@ -115,6 +117,11 @@ pub enum PlanIssueCode {
     SurveyTooManyPhotos,
     /// The target GSD needs altitude `params.alt_m`, outside `params.min`..=`params.max`.
     SurveyAltitudeOutOfRange,
+    /// A world capture plans `params.count` capture profiles; this build plans exactly one.
+    CaptureProfilesUnsupported,
+    /// The pass `params.pass` needs a photo every `params.photo_distance_m`, closer than the
+    /// camera's `params.min_distance_m`.
+    CaptureTriggerTooFast,
     /// `params.count` vehicles cannot form a grid with at least two rows and two columns.
     ShareGridInvalid,
     /// A split piece is `params.width_m` wide, under the minimum.
@@ -150,6 +157,13 @@ pub enum PlanIssueCode {
     /// is `params.agl_m` above the ground, over the limit `params.limit_m` (spec C-9). Upload
     /// needs an approval number.
     AboveAltitudeLimit,
+    /// Warning. The flight has a world capture and the vehicle's GPS fix is `params.fix`
+    /// (`unknown` when never observed or stale), not RTK fixed. The photos get metre-level
+    /// positions, so the world built from them is less accurate (MIS-34).
+    WorldAccuracyLow,
+    /// Warning. The flight has a world capture, and the vehicle's camera and gimbal were not
+    /// checked against it: this build decodes neither CAMERA_INFORMATION nor the gimbal manager.
+    CaptureCapabilityUnchecked,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.
@@ -165,7 +179,10 @@ pub enum IssueSeverity {
 impl PlanIssueCode {
     pub fn severity(self) -> IssueSeverity {
         match self {
-            Self::HomeAmslDisagrees | Self::AirspaceAdvisory => IssueSeverity::Warning,
+            Self::HomeAmslDisagrees
+            | Self::AirspaceAdvisory
+            | Self::WorldAccuracyLow
+            | Self::CaptureCapabilityUnchecked => IssueSeverity::Warning,
             _ => IssueSeverity::Error,
         }
     }
@@ -580,6 +597,29 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
         MissionItem::Intent {
             intent: MissionIntent::Corridor(corridor),
         } => vec![corridor_alt_range(&corridor.geometry.alt)],
+        MissionItem::Intent {
+            intent: MissionIntent::WorldCapture(capture),
+        } => capture
+            .current_passes()
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|pass| {
+                [
+                    alt_range(&pass.alt),
+                    (range("pitch_deg", -90.0, 45.0), pass.gimbal_pitch_deg),
+                ]
+                .into_iter()
+                .chain(
+                    pass.lines
+                        .iter()
+                        .map(|line| (range("yaw_deg", -180.0, 180.0), line.gimbal_yaw_deg)),
+                )
+                .chain(
+                    pass.speed_mps
+                        .map(|speed| (range("speed_mps", 0.1, 50.0), speed)),
+                )
+            })
+            .collect(),
         MissionItem::Land | MissionItem::Rtl | MissionItem::ClearRoi => Vec::new(),
     }
 }
@@ -665,17 +705,23 @@ fn lane_issues(
             }
             MissionItem::Jump { target, .. } => jump_issues(&order, index, target, end, issues),
             MissionItem::Intent { intent } => {
-                match intent.current_path() {
+                match intent.flown_points() {
                     None => issues.at(PlanIssueCode::SurveyNotPlanned, at, json!({})),
-                    Some(path) if !path.iter().all(|p| valid_point(*p)) => {
+                    Some(path) if !path.iter().all(|(p, _)| valid_point(*p)) => {
                         issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
                     }
                     Some(_) => {}
                 }
-                if let PhotoTrigger::Distance { m } = intent.capture().photo
-                    && m <= 0.0
-                {
-                    issues.at(PlanIssueCode::SurveyPhotoDistance, at, json!({}));
+                for trigger in intent.photo_triggers() {
+                    match trigger {
+                        PhotoTrigger::Distance { m } if m <= 0.0 => {
+                            issues.at(PlanIssueCode::SurveyPhotoDistance, at, json!({}));
+                        }
+                        PhotoTrigger::Time { s } if s <= 0.0 => {
+                            issues.at(PlanIssueCode::SurveyPhotoInterval, at, json!({}));
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -793,11 +839,11 @@ fn fence_issues(
         let points: Vec<(Option<usize>, PlanPoint)> = match &plan_step.item {
             MissionItem::Takeoff { .. } => launch.map(|p| (None, p)).into_iter().collect(),
             MissionItem::Intent { intent } => intent
-                .current_path()
+                .flown_points()
                 .unwrap_or_default()
-                .iter()
+                .into_iter()
                 .enumerate()
-                .map(|(n, p)| (Some(n), *p))
+                .map(|(n, (p, _))| (Some(n), p))
                 .collect(),
             item if item.is_positioned_nav() => position_of(item)
                 .flatten()

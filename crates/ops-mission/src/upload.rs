@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
 use ops_api::link::BoxFuture;
 use ops_api::{
-    Airborne, Downloaded, FenceName, LinkEpoch, LinkUnavailable, MissionError, Onboard, Permit,
-    Stamp, Sysid,
+    Airborne, Downloaded, FenceName, FixType, LinkEpoch, LinkUnavailable, MissionError, Onboard,
+    Permit, Stamp, Sysid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -42,6 +42,8 @@ use crate::safety::rtl::judge_returns;
 use crate::safety::{
     AckWarning, FirmwareName, HeldPush, OperatorChoice, SafetyApplied, link_code, prepare_safety,
 };
+use crate::survey::capture_manifest::CaptureManifest;
+use crate::survey::world_capture;
 use crate::terrain_follow::{FollowConfig, Followed, HomeGround, HomeSource, follow, home_ground};
 use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
 
@@ -61,6 +63,8 @@ pub struct UploadState {
     /// `ops_vehicle::status::airborne` at the caller's `now`; `Unknown` while the identity is not
     /// trusted.
     pub airborne: Airborne,
+    /// The GPS fix while fresh at the caller's `now`. `None` when never observed or stale.
+    pub gps_fix: Option<FixType>,
 }
 
 /// Why the vehicle cannot be read, in the spec A-15 order.
@@ -187,6 +191,9 @@ pub struct MissionUploadRecord {
     pub cleared_at_ms: Option<i64>,
     /// The newest rehearsal result of the same revision, lane and vehicle.
     pub rehearsal: UploadRehearsal,
+    /// One capture manifest per world capture the lane flies, in flight order (MIS-34). The
+    /// sortie archive carries them to Studio.
+    pub capture: Vec<CaptureManifest>,
 }
 
 /// The newest rehearsal with a result (`passed` or `failed`) of an upload's revision, lane and
@@ -383,6 +390,7 @@ impl Row {
         record.insert("id".to_owned(), json!(self.id));
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
         record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
+        record.entry("capture").or_insert_with(|| json!([]));
         record.insert("outcome".to_owned(), Value::Object(outcome));
         record.insert(
             "wire".to_owned(),
@@ -803,6 +811,8 @@ pub(crate) struct Ordered {
     pub warnings: Vec<PlanIssue>,
     /// The registered fences the plan check read. Always loaded.
     pub registered: PlanFences,
+    /// Terrain following as the flight's world captures ask it.
+    pub follow: FollowConfig,
 }
 
 /// The vehicle's next home ([`HOME_WAIT`]), the ground under it, the registered fences, the plan
@@ -864,12 +874,15 @@ pub(crate) async fn ordered_for_vehicle(
         return Err(LibraryError::InvalidPlan(issues).into());
     }
     let ordered = expand(plan, firmware, lane, home.position).map_err(LibraryError::InvalidPlan)?;
+    let follow =
+        world_capture::follow_config(&plan.flight_order(lane.and_then(|id| plan.lane(id))));
     Ok(Ordered {
         home,
         ground,
         ordered,
         warnings,
         registered,
+        follow,
     })
 }
 
@@ -892,7 +905,7 @@ pub(crate) async fn encode_for_vehicle(
         &ordered.ordered.items,
         &ordered.ground,
         &api.terrain,
-        &FollowConfig::default(),
+        &ordered.follow,
     )
     .await
     .map_err(UploadError::Judged)?;
@@ -967,6 +980,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
     )?;
 
     let flown = flown_items(&plan, lane);
+    let flight = plan.flight_order(lane.and_then(|id| plan.lane(id)));
     let mut safety = prepare_safety(
         api.safety.as_ref(),
         &api.turns,
@@ -981,6 +995,8 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .await
         .map_err(UploadError::Judged)?;
     warnings.extend(found);
+    let capture = world_capture::manifests(&flight);
+    warnings.extend(world_capture::upload_warnings(&capture, state.gps_fix));
     judge_return_fences(&followed, &mut safety).map_err(UploadError::Judged)?;
 
     let limit = api
@@ -1038,6 +1054,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         warnings,
         rehearsal,
         cleared_at_ms: None,
+        capture,
         last_verify: None,
     };
     let audits = Audits {
