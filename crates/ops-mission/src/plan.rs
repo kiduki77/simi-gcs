@@ -14,6 +14,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use utoipa::ToSchema;
 
+use crate::survey::world_capture::WorldCaptureStep;
+
 /// The only document version this build reads and writes.
 pub const PLAN_VERSION: u32 = 1;
 
@@ -269,6 +271,8 @@ pub enum MissionItem {
 pub enum MissionIntent {
     Survey(Box<SurveyIntent>),
     Corridor(Box<CorridorIntent>),
+    /// One site photographed for a world (spec MIS-34).
+    WorldCapture(Box<WorldCaptureStep>),
 }
 
 /// An area survey: back-and-forth lines over `geometry.area`, photographed as `capture` says.
@@ -347,6 +351,10 @@ pub enum PhotoTrigger {
     /// A photo every `m` metres along the lines.
     Distance {
         m: f64,
+    },
+    /// A photo every `s` seconds, sent as `MAV_CMD_IMAGE_START_CAPTURE`.
+    Time {
+        s: f64,
     },
 }
 
@@ -495,26 +503,41 @@ impl CorridorIntent {
 }
 
 impl MissionIntent {
-    /// The planned waypoints, if planned for the geometry as it is now. Every one is flown at
-    /// [`Self::alt`].
-    pub fn current_path(&self) -> Option<&[PlanPoint]> {
+    /// Every planned waypoint and its altitude, if planned for the intent as it is now.
+    pub fn flown_points(&self) -> Option<Vec<(PlanPoint, PlanAltitude)>> {
+        let flat = |path: &[PlanPoint], alt: PlanAltitude| path.iter().map(|p| (*p, alt)).collect();
         match self {
-            Self::Survey(survey) => survey.current_path(),
-            Self::Corridor(corridor) => corridor.current_path(),
+            Self::Survey(survey) => Some(flat(survey.current_path()?, survey.geometry.alt)),
+            Self::Corridor(corridor) => Some(flat(corridor.current_path()?, corridor.geometry.alt)),
+            Self::WorldCapture(capture) => Some(
+                capture
+                    .current_passes()?
+                    .iter()
+                    .flat_map(|pass| pass.waypoints().map(move |p| (p, pass.alt)))
+                    .collect(),
+            ),
         }
     }
 
-    pub fn alt(&self) -> PlanAltitude {
+    /// How an area survey or a corridor photographs. A world capture names it per pass.
+    pub fn capture(&self) -> Option<SurveyCapture> {
         match self {
-            Self::Survey(survey) => survey.geometry.alt,
-            Self::Corridor(corridor) => corridor.geometry.alt,
+            Self::Survey(survey) => Some(survey.capture),
+            Self::Corridor(corridor) => Some(corridor.capture),
+            Self::WorldCapture(_) => None,
         }
     }
 
-    pub fn capture(&self) -> SurveyCapture {
+    /// Every photo trigger the intent switches on.
+    pub fn photo_triggers(&self) -> Vec<PhotoTrigger> {
         match self {
-            Self::Survey(survey) => survey.capture,
-            Self::Corridor(corridor) => corridor.capture,
+            Self::Survey(survey) => vec![survey.capture.photo],
+            Self::Corridor(corridor) => vec![corridor.capture.photo],
+            Self::WorldCapture(capture) => capture
+                .path
+                .iter()
+                .flat_map(|path| path.passes.iter().map(|pass| pass.photo))
+                .collect(),
         }
     }
 
@@ -522,6 +545,7 @@ impl MissionIntent {
         match self {
             Self::Survey(survey) => survey.basis.as_ref(),
             Self::Corridor(corridor) => corridor.basis.as_ref(),
+            Self::WorldCapture(_) => None,
         }
     }
 }

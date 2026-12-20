@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use simi_geo::{LonLat, Utmk, from_utmk, in_area, to_utmk};
 use utoipa::ToSchema;
 
-use crate::plan::{AltitudeFrame, MissionItem, MissionPlan, PlanPoint, StepRef};
+use crate::plan::{AltitudeFrame, MissionItem, MissionPlan, PlanAltitude, PlanPoint, StepRef};
 use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
 
 pub const DEFAULT_HORIZONTAL_MINIMUM_M: f64 = 30.0;
@@ -197,7 +197,7 @@ fn leg_points(
 ) -> Vec<(Utmk, Option<f64>)> {
     let mut points = Vec::new();
     for (at, step) in plan.flight_order(lane) {
-        let (positions, alt): (Vec<PlanPoint>, _) = match &step.item {
+        let positions: Vec<(PlanPoint, PlanAltitude)> = match &step.item {
             MissionItem::Waypoint {
                 at: Some(p), alt, ..
             }
@@ -210,9 +210,9 @@ fn leg_points(
             | MissionItem::LoiterUnlimited { at: Some(p), alt }
             | MissionItem::LoiterToAlt {
                 at: Some(p), alt, ..
-            } => (vec![*p], *alt),
-            MissionItem::Intent { intent } => match intent.current_path() {
-                Some(path) => (path.to_vec(), intent.alt()),
+            } => vec![(*p, *alt)],
+            MissionItem::Intent { intent } => match intent.flown_points() {
+                Some(path) => path,
                 None => {
                     issues.push(issue(
                         PlanIssueCode::SurveyNotPlanned,
@@ -224,11 +224,11 @@ fn leg_points(
             },
             _ => continue,
         };
-        let alt = match alt.frame {
-            AltitudeFrame::Relative => Some(alt.m),
-            AltitudeFrame::Amsl | AltitudeFrame::Terrain => None,
-        };
-        for p in positions {
+        for (p, alt) in positions {
+            let alt = match alt.frame {
+                AltitudeFrame::Relative => Some(alt.m),
+                AltitudeFrame::Amsl | AltitudeFrame::Terrain => None,
+            };
             let ll = LonLat {
                 lon: p.lon_deg,
                 lat: p.lat_deg,
