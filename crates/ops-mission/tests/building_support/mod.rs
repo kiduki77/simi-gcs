@@ -5,7 +5,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use ops_mission::buildings::{BuildingData, BuildingFeature, KeptVworld, PackageBuildings, Reading};
+use ops_mission::buildings::{
+    BuildingData, BuildingFeature, KeptVworld, PackageBuildings, Reading,
+};
 use ops_mission::plan::PlanPoint;
 use ops_mission::survey::world_capture::CaptureWorld;
 use ops_mission::terrain::Terrain;

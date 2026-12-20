@@ -5,9 +5,9 @@
 //! **Source order.** Imported world packages' building layers first. A package names every
 //! building inside its manifest extent, so the V-World building layers kept on this PC (G4-20)
 //! add only buildings whose centre lies outside every package extent, and none at all when one
-//! extent encloses the area. Each building names its source. A package building layer is read only in payload schema 1 and
-//! WGS84 degrees, as roads are (G4-04): a GeoJSON FeatureCollection whose properties give
-//! `height_m` in metres or `floors` above ground.
+//! extent encloses the area. Each building names its source. A package building layer is read
+//! only in payload schema 1 and WGS84 degrees, as roads are (G4-04): a GeoJSON FeatureCollection
+//! whose properties give `height_m` in metres or `floors` above ground.
 //!
 //! **Heights.** A measured height is used as it is. Floors alone give an estimate at
 //! [`FLOOR_HEIGHT_M`] a floor, marked as one. V-World's `LT_C_BLDGINFO` gives `height`, where

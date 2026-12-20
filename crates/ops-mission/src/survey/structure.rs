@@ -398,7 +398,9 @@ fn same_outline(target: &ValidPolygon, data: &ValidPolygon) -> bool {
     let near = |from: &ValidPolygon, to: &ValidPolygon| {
         let ring = from.plane();
         ring.iter().zip(ring.iter().cycle().skip(1)).all(|(a, b)| {
-            let steps = ((b.x - a.x).hypot(b.y - a.y) / SAME_OUTLINE_M).ceil().max(1.0);
+            let steps = ((b.x - a.x).hypot(b.y - a.y) / SAME_OUTLINE_M)
+                .ceil()
+                .max(1.0);
             (0..steps as usize).all(|k| {
                 let t = k as f64 / steps;
                 let at = Utmk {

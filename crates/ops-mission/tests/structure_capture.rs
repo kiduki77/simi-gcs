@@ -452,7 +452,10 @@ async fn package_extent_short_of_the_capture_leaves_the_rest_to_vworld() {
     data.package_within(
         "pkg-a-only",
         &package_extent,
-        vec![feature(&rect(0.0, 0.0, 30.0, 20.0), json!({ "height_m": 20 }))],
+        vec![feature(
+            &rect(0.0, 0.0, 30.0, 20.0),
+            json!({ "height_m": 20 }),
+        )],
     )
     .vworld(
         "LT_C_BLDGINFO",
@@ -477,7 +480,10 @@ async fn package_extent_short_of_the_capture_leaves_the_rest_to_vworld() {
     data.package_within(
         "pkg-a-only",
         &package_extent,
-        vec![feature(&rect(0.0, 0.0, 30.0, 20.0), json!({ "height_m": 20 }))],
+        vec![feature(
+            &rect(0.0, 0.0, 30.0, 20.0),
+            json!({ "height_m": 20 }),
+        )],
     );
     let refused = plan(
         &data,
@@ -487,12 +493,7 @@ async fn package_extent_short_of_the_capture_leaves_the_rest_to_vworld() {
     .expect_err("nothing names the buildings outside the package");
     assert_eq!(refused.code, PlanIssueCode::StructureClearanceViolation);
     assert_eq!(refused.params["reason"], "buildings_unknown");
-    assert!(
-        !buildings_in(&site(), &data)
-            .await
-            .expect("read")
-            .complete
-    );
+    assert!(!buildings_in(&site(), &data).await.expect("read").complete);
 }
 
 #[tokio::test]

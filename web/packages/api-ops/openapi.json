@@ -1195,7 +1195,7 @@
         ]
       },
       "BuildingsFrom": {
-        "description": "Which data the buildings came from.",
+        "description": "Which data the buildings came from first. Each building names its own source.",
         "enum": [
           "world_package",
           "vworld",
