@@ -501,6 +501,17 @@ pub enum RecordsError {
         kind: String,
         id: String,
     },
+    /// The held sortie indexes no file at the path, compared exactly.
+    SortieFileNotHeld {
+        path: String,
+    },
+    /// The archived copy of an indexed file is missing, of another size, or unreadable.
+    SortieFileDamaged {
+        path: String,
+        problem: check::FileProblemKind,
+    },
+    /// No live ticket: never issued, expired, or its file no longer indexed at the same hash.
+    UnknownFileTicket,
 }
 
 impl RecordsError {
@@ -576,6 +587,9 @@ impl DomainError for RecordsError {
             RecordsError::ArchiveSignerUnknown { .. } => "archive_signer_unknown",
             RecordsError::ArchiveImportRunning => "archive_import_running",
             RecordsError::InvalidLineageNode { .. } => "invalid_lineage_node",
+            RecordsError::SortieFileNotHeld { .. } => "sortie_file_not_held",
+            RecordsError::SortieFileDamaged { .. } => "sortie_file_damaged",
+            RecordsError::UnknownFileTicket => "unknown_file_ticket",
         }
     }
 
@@ -594,7 +608,9 @@ impl DomainError for RecordsError {
             | RecordsError::DeviceNotPaired
             | RecordsError::SortieNotOnVehicle
             | RecordsError::UnknownRetrieval
-            | RecordsError::SortieNotHeld => StatusCode::NOT_FOUND,
+            | RecordsError::SortieNotHeld
+            | RecordsError::SortieFileNotHeld { .. }
+            | RecordsError::UnknownFileTicket => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -625,7 +641,8 @@ impl DomainError for RecordsError {
             | RecordsError::SortieExportInProgress
             | RecordsError::SortieImportInProgress
             | RecordsError::ArchiveSignerUnknown { .. }
-            | RecordsError::ArchiveImportRunning => StatusCode::CONFLICT,
+            | RecordsError::ArchiveImportRunning
+            | RecordsError::SortieFileDamaged { .. } => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
@@ -717,6 +734,10 @@ impl DomainError for RecordsError {
                 serde_json::json!({ "version": version, "max": max })
             }
             RecordsError::ArchiveCorrupt { entry } => serde_json::json!({ "entry": entry }),
+            RecordsError::SortieFileNotHeld { path } => serde_json::json!({ "path": path }),
+            RecordsError::SortieFileDamaged { path, problem } => {
+                serde_json::json!({ "path": path, "problem": problem })
+            }
             RecordsError::ArchiveSignerUnknown {
                 signer_fingerprint,
                 claimed_gcs_id,
