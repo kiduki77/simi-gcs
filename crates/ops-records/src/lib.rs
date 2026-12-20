@@ -755,7 +755,9 @@ pub struct FlightPruned {
 /// Deletes `gcs_events` rows, then `message_log` rows, stamped before `cutoff_ms`, with an id
 /// above `after` and at most `max_ids`, looking at `limit` rows at most. It keeps a row that lies
 /// in the armed window `[armed_at_ms, disarmed_at_ms or armed_at_ms]` of a held sortie of its own
-/// sysid, because sorties are kept forever. It never deletes a table's newest row, so SQLite
+/// sysid, because sorties are kept forever, and a `clock_anchor` row within
+/// [`archive_io::ANCHOR_READ_MARGIN_MS`] of that window, because an export places the sortie's
+/// photos with it. It never deletes a table's newest row, so SQLite
 /// cannot give a deleted id to the next row below a backup's watermark. Only the retention job
 /// calls it, and it audits the deletion in the same transaction.
 pub fn prune_flight_events_before(
@@ -773,14 +775,14 @@ pub fn prune_flight_events_before(
     };
     let tables = [
         (
-            "SELECT id, sysid, at_wall FROM gcs_events
+            "SELECT id, sysid, at_wall, kind = 'clock_anchor' FROM gcs_events
              WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM gcs_events)
                  AND at_wall < ?3
              ORDER BY id LIMIT ?4",
             "DELETE FROM gcs_events WHERE id = ?1",
         ),
         (
-            "SELECT id, sysid, at_wall FROM message_log
+            "SELECT id, sysid, at_wall, FALSE FROM message_log
              WHERE id > ?1 AND id <= ?2 AND id < (SELECT MAX(id) FROM message_log)
                  AND at_wall < ?3
              ORDER BY id LIMIT ?4",
@@ -811,18 +813,24 @@ pub fn prune_flight_events_before(
                         row.get::<_, i64>(0)?,
                         row.get::<_, Option<i64>>(1)?,
                         row.get::<_, i64>(2)?,
+                        row.get::<_, bool>(3)?,
                     ))
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let mut delete = tx.prepare(delete)?;
-        for (id, sysid, at_wall) in &rows {
+        for (id, sysid, at_wall, anchor) in &rows {
+            let margin = if *anchor {
+                archive_io::ANCHOR_READ_MARGIN_MS
+            } else {
+                0
+            };
             let kept = sysid
                 .and_then(|sysid| windows.get(&sysid))
                 .is_some_and(|spans| {
-                    spans
-                        .iter()
-                        .any(|(from, to)| (*from..=*to).contains(at_wall))
+                    spans.iter().any(|(from, to)| {
+                        (from.saturating_sub(margin)..=to.saturating_add(margin)).contains(at_wall)
+                    })
                 });
             if !kept {
                 delete.execute([id])?;

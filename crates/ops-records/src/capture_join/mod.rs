@@ -157,14 +157,21 @@ struct Timing<'a> {
 }
 
 impl<'a> Timing<'a> {
-    fn new(files: &SortieFiles, anchors: &'a [Anchor]) -> Timing<'a> {
-        let usable = |anchor: &&Anchor| match files.window {
-            Some((start, end)) => {
+    /// An anchor places this sortie's FC boot times only when its `fc_boot_ns` lies near the
+    /// channel window and its implied epoch (UTC minus FC boot time) is this boot's: the arm
+    /// time in UTC minus the window's start, the FC boot time at arming. An earlier boot's
+    /// anchors, logged before a battery swap, fail the second test.
+    fn new(files: &SortieFiles, armed_at_ms: Option<i64>, anchors: &'a [Anchor]) -> Timing<'a> {
+        let usable = |anchor: &&Anchor| match (files.window, armed_at_ms) {
+            (Some((start, end)), Some(armed_at_ms)) => {
                 let low = start.saturating_sub(ANCHOR_MARGIN_NS);
                 let high = end.saturating_add(ANCHOR_MARGIN_NS);
+                let boot_epoch = i128::from(armed_at_ms) * 1_000_000 - i128::from(start);
+                let implied = i128::from(anchor.utc_ns) - i128::from(anchor.fc_boot_ns);
                 (low..=high).contains(&anchor.fc_boot_ns)
+                    && (implied - boot_epoch).unsigned_abs() <= EPOCH_JUMP_NS.unsigned_abs().into()
             }
-            None => false,
+            _ => false,
         };
         Timing {
             epoch: files.epoch,
@@ -618,7 +625,7 @@ pub fn join(input: &JoinInput) -> Result<CaptureSet, JoinError> {
     }
     let files = SortieFiles::read(&input.dir, &input.sortie)?;
     let samples = Samples::read(&input.dir, &input.sortie, files.epoch)?;
-    let timing = Timing::new(&files, &input.anchors);
+    let timing = Timing::new(&files, input.sortie.row.armed_at_ms, &input.anchors);
     let camera = cameras(&input.cameras);
     let mut records: Vec<CaptureRecord> = photos
         .into_iter()
