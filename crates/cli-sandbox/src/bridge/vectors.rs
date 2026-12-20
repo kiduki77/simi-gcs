@@ -29,7 +29,10 @@ pub fn test_vectors() -> Value {
         .as_array_mut()
         .expect("the vectors have refused_requests")
     {
-        let Some(names) = case["request"]["mcp"]["tool_names"].as_array_mut() else {
+        let Some(names) = case
+            .pointer_mut("/request/mcp/tool_names")
+            .and_then(Value::as_array_mut)
+        else {
             continue;
         };
         if names.len() == OLD_TOOL_CAP + 1 {

@@ -1033,8 +1033,13 @@ async fn the_open_frame_carries_only_typed_slots() {
     );
 
     let rig = fresh();
-    rig.shell
-        .script(|script| script.codex_probe = probe_shows(&prompt_input(&[])));
+    rig.shell.script(|script| {
+        script.codex_probe = probe_shows(&prompt_input(&[]));
+        script.claude = OpScript::Answers {
+            lines: vec![claude_init(), claude_result(Some(answer()))],
+            code: 0,
+        };
+    });
     ask(&*rig.claude, request(TaskKind::Explain, false))
         .await
         .unwrap();
