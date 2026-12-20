@@ -146,7 +146,7 @@ pub trait JobKindSpec: Send + Sync + 'static {
     /// Cancels a sent job on the vehicle. Exactly one vehicle request; never while the job is
     /// being sent. A kind with no cancel answers [`CancelAnswer::TooLate`].
     fn cancel<'a>(&'a self, _job: &'a Job) -> BoxFuture<'a, CancelAnswer> {
-        todo!("G5-27: a kind without cancel answers too_late")
+        Box::pin(async { CancelAnswer::TooLate })
     }
 
     /// The pause between two [`Self::observe`] calls.

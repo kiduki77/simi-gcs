@@ -16,6 +16,51 @@
         ],
         "type": "object"
       },
+      "ActivationHold": {
+        "description": "Why a running job's prepared change is not being switched to. Only a\nrunning job carries one.",
+        "enum": [
+          "Armed",
+          "ArmedUnknown",
+          "Stale",
+          "LinkLost",
+          "ThermalHigh"
+        ],
+        "type": "string"
+      },
+      "AgentSeen": {
+        "description": "How the GCS last reached a vehicle's agent.",
+        "enum": [
+          "never",
+          "no_companion",
+          "too_old",
+          "unreadable",
+          "seen"
+        ],
+        "type": "string"
+      },
+      "AiSlotRef": {
+        "properties": {
+          "model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_digest": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "release_digest"
+        ],
+        "type": "object"
+      },
       "AlertKindName": {
         "enum": [
           "identity_conflict",
@@ -420,6 +465,16 @@
         ],
         "type": "object"
       },
+      "CancelResult": {
+        "description": "What became of a cancel the GCS asked for (DEP-13).",
+        "enum": [
+          "Pending",
+          "Confirmed",
+          "TooLate",
+          "Unsent"
+        ],
+        "type": "string"
+      },
       "Candidate": {
         "description": "One device that beaconed.",
         "properties": {
@@ -685,6 +740,96 @@
           }
         ],
         "description": "One push to one vehicle."
+      },
+      "DeployHoldReason": {
+        "description": "Why a queued job is not being sent.",
+        "enum": [
+          "Armed",
+          "ArmedUnknown",
+          "Stale",
+          "LinkLost",
+          "TransferUnavailable"
+        ],
+        "type": "string"
+      },
+      "DeployJobState": {
+        "description": "Where a job stands in the engine. The kind's own vocabulary rides\nalongside as [`Job::word`].",
+        "enum": [
+          "Queued",
+          "Dispatching",
+          "Running",
+          "Succeeded",
+          "Failed",
+          "Canceled",
+          "Abandoned",
+          "Lost"
+        ],
+        "type": "string"
+      },
+      "DeployMessage": {
+        "description": "Deploy changes, sent when they happen and once when a client connects.",
+        "oneOf": [
+          {
+            "description": "A rollout whose summary changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/RolloutSummary",
+                "description": "A rollout whose summary changed."
+              },
+              "type": {
+                "enum": [
+                  "rollout"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A job that changed, other than its `updated_at`.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JobView",
+                "description": "A job that changed, other than its `updated_at`."
+              },
+              "type": {
+                "enum": [
+                  "job"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A vehicle whose open job or cached model slots changed.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/VehicleAiFrame",
+                "description": "A vehicle whose open job or cached model slots changed."
+              },
+              "type": {
+                "enum": [
+                  "vehicle_ai"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "DownloadEnd": {
         "allOf": [
@@ -1882,6 +2027,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Rollouts, jobs and each vehicle's AI state, once on connect and after each change.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/DeployMessage",
+                "description": "Rollouts, jobs and each vehicle's AI state, once on connect and after each change."
+              },
+              "type": {
+                "enum": [
+                  "deploy"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -1997,6 +2162,13 @@
         ],
         "type": "string"
       },
+      "HaltReason": {
+        "enum": [
+          "FailureCap",
+          "CanaryFailed"
+        ],
+        "type": "string"
+      },
       "Home": {
         "description": "The altitude is above mean sea level.",
         "properties": {
@@ -2011,6 +2183,62 @@
         "required": [
           "position",
           "amsl_m"
+        ],
+        "type": "object"
+      },
+      "JobCounts": {
+        "description": "Jobs of a rollout by state.",
+        "properties": {
+          "abandoned": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "canceled": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatching": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lost": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "dispatching",
+          "running",
+          "succeeded",
+          "failed",
+          "canceled",
+          "abandoned",
+          "lost"
         ],
         "type": "object"
       },
@@ -2195,6 +2423,110 @@
             "type": "object"
           }
         ]
+      },
+      "JobView": {
+        "properties": {
+          "abandon_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activation_hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivationHold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CancelResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeployHoldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeployJobState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wave": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "word": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "job_id",
+          "rollout_id",
+          "kind",
+          "sysid",
+          "wave",
+          "state",
+          "detail",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
       },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
@@ -4580,6 +4912,182 @@
         ],
         "type": "string"
       },
+      "RolloutStatus": {
+        "description": "A rollout's standing, derived from its jobs every time it is read.",
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "scheduled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A manual wave waits for an admin.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "awaiting_resume"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/HaltReason"
+              },
+              "status": {
+                "enum": [
+                  "halted"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An admin paused it: nothing new is sent or switched.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "paused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Canceled, with cancels still unanswered.",
+            "properties": {
+              "status": {
+                "enum": [
+                  "canceling"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "canceled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "finished"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RolloutSummary": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "model_sha256": {
+            "description": "From the first job's payload.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/RolloutStatus"
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_by",
+          "created_at",
+          "counts"
+        ],
+        "type": "object"
+      },
       "RtkProfileId": {
         "description": "A random UUID, so an id is never reused after a delete.",
         "type": "string"
@@ -5448,6 +5956,49 @@
         ],
         "type": "object"
       },
+      "VehicleAiFrame": {
+        "description": "One vehicle's open deploy job and the cached slots of each workload it runs.",
+        "properties": {
+          "job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VehicleJobRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed": {
+            "$ref": "#/components/schemas/AgentSeen"
+          },
+          "observed_at": {
+            "description": "When the report was read, Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadSlots"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sysid",
+          "observed",
+          "workloads"
+        ],
+        "type": "object"
+      },
       "VehicleColor": {
         "description": "A vehicle's identity color on every screen. The server picks the first one no other vehicle\nhas, in this order.",
         "enum": [
@@ -5533,6 +6084,53 @@
             "type": "object"
           }
         ]
+      },
+      "VehicleJobRef": {
+        "properties": {
+          "activation_hold": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cancel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hold": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "word": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "job_id",
+          "rollout_id",
+          "kind",
+          "state"
+        ],
+        "type": "object"
       },
       "VehicleLabel": {
         "description": "The registry's name and color for a vehicle.",
@@ -5916,6 +6514,37 @@
           "peer_unknown"
         ],
         "type": "string"
+      },
+      "WorkloadSlots": {
+        "properties": {
+          "active": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {

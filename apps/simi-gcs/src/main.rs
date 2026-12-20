@@ -241,7 +241,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
-        vec![ai_deploy.kind(agent.clone())],
+        ai_deploy.kinds(agent.clone()),
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
@@ -251,6 +251,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         ops.guard.clone(),
         transfer.clone(),
     );
+    let ai_control = ai_deploy.control(deploy.clone());
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -367,6 +368,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             work_profiles: &work_profiles,
             deploy: &deploy,
             ai_rollouts: &ai_rollouts,
+            ai_control: &ai_control,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,
@@ -770,7 +772,7 @@ async fn print_openapi() -> Result<(), Error> {
         models.clone(),
         ops.guard.clone(),
         transfer.clone(),
-        vec![ai_deploy.kind(agent.clone())],
+        ai_deploy.kinds(agent.clone()),
     )
     .await
     .map_err(|error| format!("deploy engine did not open: {error:?}"))?;
@@ -780,6 +782,7 @@ async fn print_openapi() -> Result<(), Error> {
         ops.guard.clone(),
         transfer.clone(),
     );
+    let ai_control = ai_deploy.control(deploy.clone());
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),
@@ -833,6 +836,7 @@ async fn print_openapi() -> Result<(), Error> {
             work_profiles: &work_profiles,
             deploy: &deploy,
             ai_rollouts: &ai_rollouts,
+            ai_control: &ai_control,
             registry: &registry,
             agent: &agent,
             discovery: &discovery,

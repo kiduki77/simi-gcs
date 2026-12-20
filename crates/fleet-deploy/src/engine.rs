@@ -1,6 +1,10 @@
 //! The engine that drives every rollout: it releases waves, halts at the
 //! failure cap, holds vehicles the armed guard refuses, and runs each sent
 //! job on its own task so one slow vehicle never delays another.
+//!
+//! Control is stored intent: a paused or canceled rollout, a job's cancel word, an abandoned
+//! job. Routes only write it. A job's own task reads it from the store before every vehicle
+//! request, so it alone talks to the vehicle about that job.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -10,20 +14,24 @@ use ops_api::{
     ArmedGuard, BlockReason, Clock, ConfigPath, GuardDecision, GuardScope, GuardSite, Sysid,
     SysidSet,
 };
+use serde_json::{Value, json};
+use simi_http::{Actor, EventKind, record_audit};
+use simi_store::rusqlite::Transaction;
 use simi_store::{Durability, Store, StoreError};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use crate::book::DeployBook;
 use crate::kind::{
-    DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
+    CancelAnswer, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
 };
 use crate::model::{
-    ActivationHold, HoldReason, Job, JobId, JobState, NewRollout, Rollout, RolloutId, RolloutView,
+    ActivationHold, CancelResult, HoldReason, Job, JobId, JobState, NewRollout, Rollout, RolloutId,
+    RolloutView,
 };
 use crate::state::{self, Event, Finish};
 use crate::transfer::{ArtifactError, Transfer, unix_ms};
-use crate::views::{JobDetail, JobView, ListQuery, RolloutDetail, RolloutPage};
+use crate::views::{JobDetail, JobView, ListQuery, RolloutDetail, RolloutPage, RolloutSummary};
 use crate::{store, ticket, waves};
 
 /// How often the scheduler looks at open rollouts when nothing wakes it.
@@ -33,6 +41,21 @@ const RESEND_AFTER: Duration = Duration::from_secs(5);
 /// A send the vehicle refused for now waits at least [`RESEND_AFTER`], then until the GCS guard
 /// passes or this has passed (design §6: at most 60 sends an hour while they disagree).
 const DEFERRED_GIVE_UP: Duration = Duration::from_secs(60);
+/// An ended job whose cancel the vehicle did not answer is asked again after this (G5-27 §6).
+const FOLLOW_UP_EVERY: Duration = Duration::from_secs(30);
+/// The deploy book is published at most this often (`FRAME_EVERY`).
+const BOOK_EVERY: Duration = Duration::from_millis(500);
+/// Closed rollouts the book keeps beside the open ones, so the stream shows how they ended.
+const BOOK_FINISHED: u32 = 16;
+/// `GET /rollouts` page sizes.
+const LIST_LIMIT: std::ops::RangeInclusive<u32> = 1..=200;
+const LIST_DEFAULT: u32 = 50;
+
+const PAUSE: EventKind = EventKind::setting("fleet.rollout.pause");
+const RESUME: EventKind = EventKind::setting("fleet.rollout.resume");
+const CANCEL: EventKind = EventKind::setting("fleet.rollout.cancel");
+const JOB_CANCEL: EventKind = EventKind::setting("fleet.job.cancel");
+const JOB_ABANDON: EventKind = EventKind::setting("fleet.job.abandon");
 
 pub struct EngineParts {
     /// With [`crate::MIGRATIONS`] applied.
@@ -72,6 +95,8 @@ pub enum ControlError {
     RolloutFinished,
     RolloutCanceled,
     JobFinished,
+    /// A list `before` that no page answered.
+    InvalidCursor,
     Storage,
 }
 
@@ -89,6 +114,46 @@ impl From<StoreError> for EngineError {
     }
 }
 
+impl From<StoreError> for ControlError {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "deploy store failed");
+        ControlError::Storage
+    }
+}
+
+/// Who asked for a control action, and the request path its audit row names.
+#[derive(Debug, Clone)]
+pub(crate) struct AuditBy {
+    pub actor: Actor,
+    pub target: String,
+}
+
+impl AuditBy {
+    fn record(
+        by: Option<&AuditBy>,
+        tx: &Transaction<'_>,
+        kind: EventKind,
+        params: &Value,
+    ) -> Result<(), StoreError> {
+        if let Some(by) = by {
+            record_audit(tx, &by.actor, kind, &by.target, params)?;
+        }
+        Ok(())
+    }
+}
+
+fn sysids(jobs: &[Job]) -> Vec<u8> {
+    jobs.iter().map(|job| job.sysid.get()).collect()
+}
+
+/// A rollout control action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RolloutAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
 #[derive(Clone)]
 pub struct Engine {
     inner: Arc<Inner>,
@@ -101,11 +166,15 @@ struct Inner {
     transfer: Transfer,
     kinds: BTreeMap<&'static str, Arc<dyn JobKindSpec>>,
     wake: Notify,
-    /// Jobs with a task running them.
+    /// Jobs with a task talking to their vehicle: the job's own task, or a follow-up cancel.
     live: Mutex<HashSet<JobId>>,
     /// Jobs put back in the queue, and when to try again. In memory: a restart costs one
     /// extra send.
     resend_at: Mutex<HashMap<JobId, Resend>>,
+    /// Ended jobs whose cancel went unanswered, and when to ask again. In memory: a restart asks
+    /// at once.
+    follow_up_at: Mutex<HashMap<JobId, Instant>>,
+    book: watch::Sender<DeployBook>,
 }
 
 /// When a job put back in the queue may be sent again.
@@ -146,6 +215,10 @@ enum Start {
     Watch,
 }
 
+/// More rows a new rollout writes in its own transaction, such as its audit row.
+pub(crate) type AfterStart =
+    Box<dyn FnOnce(&Transaction<'_>, &RolloutId, &[Job]) -> Result<(), StoreError> + Send>;
+
 impl Engine {
     /// Opens the engine, picks up every job a vehicle had taken when the GCS
     /// stopped, and starts the scheduler.
@@ -164,7 +237,10 @@ impl Engine {
             wake: Notify::new(),
             live: Mutex::new(HashSet::new()),
             resend_at: Mutex::new(HashMap::new()),
+            follow_up_at: Mutex::new(HashMap::new()),
+            book: watch::Sender::new(DeployBook::default()),
         });
+        inner.publish().await?;
         let sent = inner.store.read(store::sent_jobs).await?;
         for job in sent {
             if inner.kinds.contains_key(job.kind.as_str()) {
@@ -185,12 +261,30 @@ impl Engine {
                 }
             }
         });
+        let publisher = Arc::clone(&inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(BOOK_EVERY).await;
+                if let Err(error) = publisher.publish().await {
+                    tracing::warn!(%error, "deploy book not read");
+                }
+            }
+        });
         Ok(Engine { inner })
     }
 
     /// Records a rollout with one queued job per target. Every artifact is
     /// hashed first, and a file that does not match starts nothing.
     pub async fn start(&self, new: NewRollout) -> Result<RolloutId, StartError> {
+        self.start_with(new, None).await
+    }
+
+    /// [`Self::start`], with `after` written in the same transaction, such as its audit row.
+    pub(crate) async fn start_with(
+        &self,
+        new: NewRollout,
+        after: Option<AfterStart>,
+    ) -> Result<RolloutId, StartError> {
         let inner = &self.inner;
         if !inner.kinds.contains_key(new.kind.as_str()) {
             return Err(StartError::UnknownKind);
@@ -266,6 +360,9 @@ impl Engine {
                     return Err(StartError::VehicleBusy(busy));
                 }
                 store::insert_rollout(tx, &rollout, &jobs)?;
+                if let Some(after) = after {
+                    after(tx, &rollout.id, &jobs)?;
+                }
                 Ok(())
             })
             .await?;
@@ -273,62 +370,262 @@ impl Engine {
         Ok(id)
     }
 
-    /// Lifts a halt, accepting the failures so far, and releases the next
-    /// wave if the released ones have ended.
-    pub async fn resume(&self, id: &RolloutId) -> Result<(), EngineError> {
-        let id = id.clone();
-        self.inner
-            .store
-            .write(Durability::Normal, move |tx| {
-                let Some((rollout, jobs)) = store::rollout(tx, &id)? else {
-                    return Err(EngineError::UnknownRollout);
-                };
-                let wave = waves::resume_wave(&rollout, &jobs);
-                store::resume(tx, &id, waves::failures(&jobs), wave)?;
-                Ok(())
-            })
-            .await?;
-        self.inner.wake.notify_one();
-        Ok(())
+    /// The first resume of a paused rollout only lifts the pause. Otherwise it lifts a halt,
+    /// accepting the failures so far, and releases the next wave if the released ones have
+    /// ended.
+    pub async fn resume(&self, id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Resume, None).await
     }
 
     /// Stops new sends and switches of the rollout until [`Self::resume`].
-    pub async fn pause(&self, _id: &RolloutId) -> Result<RolloutDetail, ControlError> {
-        todo!("G5-27 pause")
+    pub async fn pause(&self, id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Pause, None).await
     }
 
     /// Withdraws every job not yet sent and asks the vehicle to cancel every sent one.
-    pub async fn cancel(&self, _id: &RolloutId) -> Result<RolloutDetail, ControlError> {
-        todo!("G5-27 rollout cancel")
+    pub async fn cancel(&self, id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Cancel, None).await
+    }
+
+    pub(crate) async fn pause_by(
+        &self,
+        id: &RolloutId,
+        by: AuditBy,
+    ) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Pause, Some(by)).await
+    }
+
+    pub(crate) async fn resume_by(
+        &self,
+        id: &RolloutId,
+        by: AuditBy,
+    ) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Resume, Some(by)).await
+    }
+
+    pub(crate) async fn cancel_by(
+        &self,
+        id: &RolloutId,
+        by: AuditBy,
+    ) -> Result<RolloutDetail, ControlError> {
+        self.control(id, RolloutAction::Cancel, Some(by)).await
+    }
+
+    /// One control action on a rollout, read and written in one transaction with its audit row.
+    async fn control(
+        &self,
+        id: &RolloutId,
+        action: RolloutAction,
+        by: Option<AuditBy>,
+    ) -> Result<RolloutDetail, ControlError> {
+        let now = self.inner.now_ms();
+        let id = id.clone();
+        let detail = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let Some((rollout, jobs)) = store::rollout(tx, &id)? else {
+                    return Err(ControlError::UnknownRollout);
+                };
+                let canceled = rollout.canceled_at.is_some();
+                let ended = jobs.iter().all(|job| job.state.is_terminal());
+                let kind = match action {
+                    RolloutAction::Pause | RolloutAction::Resume if canceled => {
+                        return Err(ControlError::RolloutCanceled);
+                    }
+                    RolloutAction::Cancel if canceled => CANCEL,
+                    _ if ended => return Err(ControlError::RolloutFinished),
+                    RolloutAction::Pause => {
+                        if rollout.paused_at.is_none() {
+                            store::set_paused(tx, &id, Some(now))?;
+                        }
+                        PAUSE
+                    }
+                    RolloutAction::Resume if rollout.paused_at.is_some() => {
+                        store::set_paused(tx, &id, None)?;
+                        RESUME
+                    }
+                    RolloutAction::Resume => {
+                        let wave = waves::resume_wave(&rollout, &jobs);
+                        store::resume(tx, &id, waves::failures(&jobs), wave)?;
+                        RESUME
+                    }
+                    RolloutAction::Cancel => {
+                        store::set_canceled(tx, &id, now)?;
+                        for job in &jobs {
+                            withdraw(tx, job, now)?;
+                        }
+                        CANCEL
+                    }
+                };
+                let params = json!({ "rollout_id": id.as_str(), "sysids": sysids(&jobs) });
+                AuditBy::record(by.as_ref(), tx, kind, &params)?;
+                let (rollout, jobs) = store::rollout(tx, &id)?.ok_or(ControlError::Storage)?;
+                Ok(RolloutDetail::of(&rollout, &jobs, now))
+            })
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(detail)
     }
 
     /// Records a cancel of one job; the job's own task asks the vehicle.
-    pub async fn cancel_job(&self, _id: &JobId) -> Result<JobView, ControlError> {
-        todo!("G5-27 job cancel")
+    pub async fn cancel_job(&self, id: &JobId) -> Result<JobView, ControlError> {
+        self.cancel_job_by(id, None).await
     }
 
-    /// Closes an open job whatever its vehicle does. `note` is the admin's reason.
-    pub async fn abandon_job(&self, _id: &JobId, _note: &str) -> Result<JobView, ControlError> {
-        todo!("G5-27 abandon")
+    pub(crate) async fn cancel_job_by(
+        &self,
+        id: &JobId,
+        by: Option<AuditBy>,
+    ) -> Result<JobView, ControlError> {
+        let now = self.inner.now_ms();
+        let id = id.clone();
+        let view = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let job = store::job(tx, &id)?.ok_or(ControlError::UnknownJob)?;
+                if job.state.is_terminal() {
+                    return Err(ControlError::JobFinished);
+                }
+                withdraw(tx, &job, now)?;
+                let params = json!({ "job_id": id.as_str(), "sysid": job.sysid.get() });
+                AuditBy::record(by.as_ref(), tx, JOB_CANCEL, &params)?;
+                let job = store::job(tx, &id)?.ok_or(ControlError::Storage)?;
+                Ok(JobView::from(&job))
+            })
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(view)
     }
 
-    pub async fn job(&self, _id: &JobId) -> Result<Option<JobDetail>, ControlError> {
-        todo!("G5-27 job detail")
+    /// Closes an open job whatever its vehicle does. `note` is the admin's reason, 1 to 500
+    /// characters once trimmed.
+    pub async fn abandon_job(&self, id: &JobId, note: &str) -> Result<JobView, ControlError> {
+        self.abandon_job_by(id, note, None).await
     }
 
-    pub async fn rollouts(&self, _query: ListQuery) -> Result<RolloutPage, ControlError> {
-        todo!("G5-27 rollout list")
+    pub(crate) async fn abandon_job_by(
+        &self,
+        id: &JobId,
+        note: &str,
+        by: Option<AuditBy>,
+    ) -> Result<JobView, ControlError> {
+        let now = self.inner.now_ms();
+        let id = id.clone();
+        let note = note.trim().to_owned();
+        let view = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let job = store::job(tx, &id)?.ok_or(ControlError::UnknownJob)?;
+                if job.state.is_terminal() {
+                    return Err(ControlError::JobFinished);
+                }
+                let cancel = match job.cancel {
+                    Some(word @ (CancelResult::Confirmed | CancelResult::TooLate)) => word,
+                    _ => store::cancel_word(tx, &job)?,
+                };
+                let closed = store::close(
+                    tx,
+                    &job,
+                    JobState::Abandoned,
+                    Some(cancel),
+                    Some(&note),
+                    now,
+                )?
+                .ok_or(ControlError::Storage)?;
+                let params = json!({
+                    "job_id": id.as_str(),
+                    "sysid": job.sysid.get(),
+                    "reason": note,
+                });
+                AuditBy::record(by.as_ref(), tx, JOB_ABANDON, &params)?;
+                Ok(JobView::from(&closed))
+            })
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(view)
+    }
+
+    pub async fn job(&self, id: &JobId) -> Result<Option<JobDetail>, ControlError> {
+        let id = id.clone();
+        let detail = self
+            .inner
+            .store
+            .read(move |conn| {
+                let Some(job) = store::job(conn, &id)? else {
+                    return Ok(None);
+                };
+                let events = store::job_events(conn, &id)?;
+                Ok::<_, StoreError>(Some(JobDetail {
+                    view: JobView::from(&job),
+                    events,
+                }))
+            })
+            .await?;
+        Ok(detail)
+    }
+
+    pub async fn rollout_detail(&self, id: &RolloutId) -> Result<RolloutDetail, ControlError> {
+        let id = id.clone();
+        let found = self
+            .inner
+            .store
+            .read(move |conn| store::rollout(conn, &id))
+            .await?;
+        let (rollout, jobs) = found.ok_or(ControlError::UnknownRollout)?;
+        Ok(RolloutDetail::of(&rollout, &jobs, self.inner.now_ms()))
+    }
+
+    pub async fn rollouts(&self, query: ListQuery) -> Result<RolloutPage, ControlError> {
+        let before = query
+            .before
+            .as_deref()
+            .map(|text| cursor(text).ok_or(ControlError::InvalidCursor))
+            .transpose()?;
+        let limit = query
+            .limit
+            .unwrap_or(LIST_DEFAULT)
+            .clamp(*LIST_LIMIT.start(), *LIST_LIMIT.end());
+        let filter = store::ListFilter {
+            kind: query.kind,
+            open: query.open,
+            from: query.from,
+            to: query.to,
+            limit: limit + 1,
+            before,
+        };
+        let mut found = self
+            .inner
+            .store
+            .read(move |conn| store::list_rollouts(conn, &filter))
+            .await?;
+        let more = found.len() > limit as usize;
+        found.truncate(limit as usize);
+        let next = more
+            .then(|| found.last())
+            .flatten()
+            .map(|(rollout, _)| format!("{}_{}", rollout.created_at, rollout.id));
+        let now = self.inner.now_ms();
+        Ok(RolloutPage {
+            rollouts: found
+                .iter()
+                .map(|(rollout, jobs)| RolloutSummary::of(rollout, jobs, now))
+                .collect(),
+            next,
+        })
     }
 
     /// The deploy book, published as rollouts and jobs change.
     pub fn subscribe(&self) -> watch::Receiver<DeployBook> {
-        todo!("G5-27 deploy book")
+        self.inner.book.subscribe()
     }
 
     /// `/rollouts`, `/rollouts/{id}`, its pause, resume and cancel, `/jobs/{id}`, its cancel and
     /// abandon, for `/api/fleet/v1`.
     pub fn routes(&self) -> simi_http::Routes {
-        todo!("G5-27 control routes")
+        crate::routes::control(self.clone())
     }
 
     /// Whether `sysid` runs an unfinished job of any kind, so [`Self::start`] would refuse it.
@@ -357,9 +654,60 @@ impl Engine {
     }
 }
 
+/// `<created_at>_<rollout id>`, as a page's `next` names its last rollout.
+fn cursor(text: &str) -> Option<store::Cursor> {
+    let (at, id) = text.split_once('_')?;
+    let valid = !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+    valid.then_some(store::Cursor {
+        created_at: at.parse().ok()?,
+        id: RolloutId::from_db(id.to_owned()),
+    })
+}
+
+/// A person's cancel of `job`: one not yet sent ends `canceled` at once, a sent one gets the
+/// cancel word its task acts on.
+fn withdraw(tx: &Transaction<'_>, job: &Job, now: i64) -> Result<(), StoreError> {
+    match job.state {
+        JobState::Queued => {
+            let word = store::cancel_word(tx, job)?;
+            store::close(tx, job, JobState::Canceled, Some(word), None, now)?;
+        }
+        JobState::Dispatching | JobState::Running if job.cancel != Some(CancelResult::Pending) => {
+            store::set_cancel(tx, &job.id, job.cancel, CancelResult::Pending, now)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl Inner {
     fn now_ms(&self) -> i64 {
         unix_ms(self.clock.now().wall)
+    }
+
+    /// Reads the book and publishes it if it changed.
+    async fn publish(&self) -> Result<(), StoreError> {
+        let rows = self
+            .store
+            .read(|conn| store::book_rollouts(conn, BOOK_FINISHED))
+            .await?;
+        let now = self.now_ms();
+        let mut book = DeployBook::default();
+        for (rollout, jobs) in &rows {
+            book.rollouts.push(RolloutSummary::of(rollout, jobs, now));
+            book.jobs.extend(jobs.iter().map(JobView::from));
+        }
+        self.book.send_if_modified(|current| {
+            let changed = *current != book;
+            if changed {
+                *current = book;
+            }
+            changed
+        });
+        Ok(())
     }
 
     /// Why the guard refuses `site` for `job`'s vehicle now, if it does.
@@ -437,7 +785,7 @@ impl Inner {
             }
             self.dispatch_ready(&rollout, &jobs, now).await?;
         }
-        Ok(())
+        self.follow_up().await
     }
 
     async fn dispatch_ready(
@@ -446,7 +794,10 @@ impl Inner {
         jobs: &[Job],
         now: i64,
     ) -> Result<(), StoreError> {
-        if rollout.halted.is_some() || rollout.policy.scheduled_at.is_some_and(|at| at > now) {
+        if rollout.halted.is_some()
+            || rollout.stopped()
+            || rollout.policy.scheduled_at.is_some_and(|at| at > now)
+        {
             return Ok(());
         }
         let Some(kind) = self.kinds.get(rollout.kind.as_str()) else {
@@ -479,12 +830,81 @@ impl Inner {
             if !sent.artifacts.is_empty() && sent.base_url.is_none() {
                 sent.base_url = self.transfer.base_url_for(sent.transfer);
             }
-            if self.write(JobState::Queued, &sent, now).await? {
+            let claimed = sent.clone();
+            let taken = self
+                .store
+                .write(Durability::Normal, move |tx| {
+                    store::claim(tx, &claimed, now)
+                })
+                .await?;
+            if taken {
                 slots -= 1;
                 Self::spawn_job(self, sent, Start::Send);
             }
         }
         Ok(())
+    }
+
+    /// Asks the vehicle of every ended job whose cancel it has not answered, each at most every
+    /// [`FOLLOW_UP_EVERY`]. Only the follow-up talks to such a job's vehicle.
+    async fn follow_up(self: &Arc<Self>) -> Result<(), StoreError> {
+        let jobs = self.store.read(store::follow_ups).await?;
+        let now = Instant::now();
+        for job in jobs {
+            let due = self
+                .follow_up_at
+                .lock()
+                .expect("follow-up lock")
+                .get(&job.id)
+                .is_none_or(|at| now >= *at);
+            let Some(kind) = self.kinds.get(job.kind.as_str()).cloned() else {
+                continue;
+            };
+            if !due || !self.live.lock().expect("live lock").insert(job.id.clone()) {
+                continue;
+            }
+            let inner = Arc::clone(self);
+            tokio::spawn(async move {
+                let id = job.id.clone();
+                let answer = kind.cancel(&job).await;
+                let word = match answer {
+                    CancelAnswer::Sent => Some(CancelResult::Confirmed),
+                    CancelAnswer::TooLate => Some(CancelResult::TooLate),
+                    CancelAnswer::NotFound => Some(CancelResult::Unsent),
+                    CancelAnswer::Unreachable => None,
+                };
+                let asked_again = match word {
+                    Some(word) => inner
+                        .set_cancel(&job, Some(CancelResult::Pending), word)
+                        .await
+                        .is_err(),
+                    None => true,
+                };
+                let mut at = inner.follow_up_at.lock().expect("follow-up lock");
+                if asked_again {
+                    at.insert(id.clone(), Instant::now() + FOLLOW_UP_EVERY);
+                } else {
+                    at.remove(&id);
+                }
+                drop(at);
+                inner.live.lock().expect("live lock").remove(&id);
+            });
+        }
+        Ok(())
+    }
+
+    async fn set_cancel(
+        &self,
+        job: &Job,
+        from: Option<CancelResult>,
+        to: CancelResult,
+    ) -> Result<bool, StoreError> {
+        let (id, now) = (job.id.clone(), self.now_ms());
+        self.store
+            .write(Durability::Normal, move |tx| {
+                store::set_cancel(tx, &id, from, to, now)
+            })
+            .await
     }
 
     fn resend_pending(&self, kind: &dyn JobKindSpec, job: &Job) -> bool {
@@ -498,15 +918,6 @@ impl Inner {
         } else {
             true
         }
-    }
-
-    async fn write(&self, from: JobState, job: &Job, now: i64) -> Result<bool, StoreError> {
-        let job = job.clone();
-        self.store
-            .write(Durability::Normal, move |tx| {
-                store::transition(tx, from, &job, now)
-            })
-            .await
     }
 
     fn spawn_job(inner: &Arc<Self>, job: Job, start: Start) {
@@ -533,7 +944,8 @@ impl Inner {
 
     /// Moves `job` by `event`, with `edit` filling the fields that come with
     /// it. `None` when the event does not apply or another writer moved the
-    /// job first; the caller reads it again.
+    /// job first; the caller reads it again. A job the vehicle ended answers its unanswered
+    /// cancel in the same write.
     async fn step(
         &self,
         job: &Job,
@@ -557,11 +969,25 @@ impl Inner {
         if to != JobState::Running {
             moved.activation_hold = None;
         }
-        Ok(self.write(job.state, &moved, now).await?.then_some(moved))
+        let (from, written) = (job.state, moved.clone());
+        let ended = self
+            .store
+            .write(Durability::Normal, move |tx| {
+                if !store::transition(tx, from, &written, now)? {
+                    return Ok(false);
+                }
+                if let Some(word) = ended_cancel(written.state) {
+                    store::set_cancel(tx, &written.id, Some(CancelResult::Pending), word, now)?;
+                }
+                Ok::<_, StoreError>(true)
+            })
+            .await?;
+        Ok(ended.then_some(moved))
     }
 
     /// Records `progress`. A [`Progress::Staged`] job switches only when `may_activate` (an
-    /// observe, never a dispatch's answer) and the guard passes right then.
+    /// observe of a job nobody withdrew in a rollout that is not stopped, never a dispatch's
+    /// answer) and the guard passes right then.
     async fn progressed(
         &self,
         kind: &dyn JobKindSpec,
@@ -658,17 +1084,22 @@ impl Inner {
         }
     }
 
-    async fn reload(&self, id: &JobId) -> Result<Option<Job>, StoreError> {
+    /// The job and its rollout as the store has them now.
+    async fn current(&self, id: &JobId) -> Result<Option<(Job, Rollout)>, StoreError> {
         let id = id.clone();
-        self.store.read(move |conn| store::job(conn, &id)).await
+        self.store
+            .read(move |conn| store::job_and_rollout(conn, &id))
+            .await
     }
 
     /// The job once the store answers again, if it is still sent.
     async fn still_sent(&self, id: &JobId) -> Option<Job> {
         loop {
             tokio::time::sleep(RESEND_AFTER).await;
-            match self.reload(id).await {
-                Ok(Some(job)) if matches!(job.state, JobState::Dispatching | JobState::Running) => {
+            match self.current(id).await {
+                Ok(Some((job, _)))
+                    if matches!(job.state, JobState::Dispatching | JobState::Running) =>
+                {
                     return Some(job);
                 }
                 Ok(_) => return None,
@@ -677,15 +1108,58 @@ impl Inner {
         }
     }
 
+    /// Writes a sent job's way back to the queue, or its refusal. A job someone canceled since
+    /// ends `canceled` instead and is never sent again; `unsent` says the vehicle has no such
+    /// job, which answers its cancel. The state written, if the job was still being sent.
+    async fn back(&self, moved: Job, unsent: bool) -> Result<Option<JobState>, StoreError> {
+        let (from, now) = (JobState::Dispatching, self.now_ms());
+        let id = moved.id.clone();
+        let written = self
+            .store
+            .write(Durability::Normal, move |tx| {
+                let Some(written) = store::transition_unless_canceled(tx, from, &moved, now)?
+                else {
+                    return Ok(None);
+                };
+                if written.state == JobState::Canceled && unsent {
+                    store::set_cancel(
+                        tx,
+                        &written.id,
+                        Some(CancelResult::Pending),
+                        CancelResult::Unsent,
+                        now,
+                    )?;
+                }
+                store::delete_tickets(tx, &written.id)?;
+                Ok::<_, StoreError>(Some(written.state))
+            })
+            .await?;
+        if written != Some(JobState::Queued) {
+            self.resend_at.lock().expect("resend lock").remove(&id);
+        }
+        Ok(written)
+    }
+
     /// Puts a sent job back in the queue. The scheduler leaves it alone for
     /// a while, so it never picks the job up while this task still holds it.
-    async fn requeue(&self, job: &Job, hold: Option<HoldReason>) -> Result<(), StoreError> {
+    async fn requeue(
+        &self,
+        job: &Job,
+        hold: Option<HoldReason>,
+        unsent: bool,
+    ) -> Result<(), StoreError> {
         self.resend_at
             .lock()
             .expect("resend lock")
             .insert(job.id.clone(), Resend::After(Instant::now() + RESEND_AFTER));
-        self.step(job, Event::Requeue, |job| job.hold = hold)
-            .await?;
+        if state::next(job.state, Event::Requeue).is_none() {
+            return Ok(());
+        }
+        let mut moved = job.clone();
+        moved.state = JobState::Queued;
+        moved.hold = hold;
+        moved.activation_hold = None;
+        self.back(moved, unsent).await?;
         Ok(())
     }
 
@@ -696,12 +1170,11 @@ impl Inner {
             .lock()
             .expect("resend lock")
             .insert(job.id.clone(), Resend::deferred(Instant::now()));
-        let Some(to) = state::next(job.state, Event::Requeue) else {
+        if state::next(job.state, Event::Requeue).is_none() {
             return Ok(());
-        };
-        let now = self.now_ms();
+        }
         let mut moved = job.clone();
-        moved.state = to;
+        moved.state = JobState::Queued;
         moved.hold = match reason {
             DeferReason::Flight(reason) => Some(reason.into()),
             DeferReason::ThermalHigh | DeferReason::GateUnavailable => None,
@@ -709,18 +1182,38 @@ impl Inner {
         moved.activation_hold = None;
         moved.holds_slot = false;
         moved.word = Some(reason.word().to_owned());
-        let from = job.state;
-        self.store
-            .write(Durability::Normal, move |tx| {
-                if store::transition(tx, from, &moved, now)? {
-                    store::delete_tickets(tx, &moved.id)?;
-                }
-                Ok::<_, StoreError>(())
-            })
-            .await
+        self.back(moved, false).await?;
+        Ok(())
     }
 
-    async fn run_job(self: &Arc<Self>, mut job: Job, start: Start) -> Result<(), StoreError> {
+    /// The vehicle refused the send for good.
+    async fn rejected(&self, job: &Job, reason: String, detail: String) -> Result<(), StoreError> {
+        if state::next(job.state, Event::Rejected).is_none() {
+            return Ok(());
+        }
+        let mut moved = job.clone();
+        moved.state = JobState::Failed;
+        moved.reason = Some(reason);
+        moved.detail = detail;
+        moved.hold = None;
+        moved.activation_hold = None;
+        moved.holds_slot = false;
+        moved.finished_at = Some(self.now_ms());
+        self.back(moved, false).await?;
+        Ok(())
+    }
+
+    /// The vehicle does not know a job it was sent. One being sent goes back to the queue;
+    /// one it took is lost.
+    async fn not_found(&self, job: &Job, unsent: bool) -> Result<(), StoreError> {
+        if job.state == JobState::Dispatching {
+            return self.requeue(job, None, unsent).await;
+        }
+        self.step(job, Event::Lost, |_| {}).await?;
+        Ok(())
+    }
+
+    async fn run_job(self: &Arc<Self>, job: Job, start: Start) -> Result<(), StoreError> {
         let Some(kind) = self.kinds.get(job.kind.as_str()).cloned() else {
             return Ok(());
         };
@@ -739,58 +1232,91 @@ impl Inner {
             // Nothing awaits between this check and the send, so the guard
             // decides on the state the vehicle is sent in.
             if let Some(hold) = self.hold_for(kind.as_ref(), &job) {
-                return self.requeue(&job, Some(hold)).await;
+                return self.requeue(&job, Some(hold), false).await;
             }
             let send = Dispatch {
                 job: &job,
                 ticket,
                 base_url: job.base_url.as_deref(),
             };
-            let moved = match kind.dispatch(send).await {
+            match kind.dispatch(send).await {
                 Ok(progress) => {
                     self.progressed(kind.as_ref(), &job, progress, false)
-                        .await?
+                        .await?;
                 }
                 // The request may have arrived and the vehicle may be using
                 // its ticket. The job stays sent; watching it finds out
                 // (`NotFound` puts it back in the queue).
-                Err(DispatchError::Unreachable) => None,
+                Err(DispatchError::Unreachable) => {}
                 Err(DispatchError::Rejected { reason, detail }) => {
-                    self.step(&job, Event::Rejected, |job| {
-                        job.reason = Some(reason);
-                        job.detail = detail;
-                    })
-                    .await?
+                    self.rejected(&job, reason, detail).await?;
                 }
                 Err(DispatchError::Deferred(reason)) => return self.defer(&job, reason).await,
-            };
-            job = match moved {
-                Some(moved) => moved,
-                None => match self.reload(&job.id).await? {
-                    Some(current) => current,
-                    None => return Ok(()),
-                },
-            };
+            }
         }
-        while !job.state.is_terminal() {
+        self.watch(kind.as_ref(), &job.id).await
+    }
+
+    /// Polls a sent job until it ends. Every round reads the job from the store first, so a
+    /// cancel, an abandon or a pause written meanwhile decides what is asked next.
+    async fn watch(&self, kind: &dyn JobKindSpec, id: &JobId) -> Result<(), StoreError> {
+        loop {
             tokio::time::sleep(kind.poll_interval()).await;
-            let moved = match kind.observe(&job).await {
-                Ok(progress) => self.progressed(kind.as_ref(), &job, progress, true).await?,
-                Err(ObserveError::Unreachable) => continue,
-                Err(ObserveError::NotFound) if job.state == JobState::Dispatching => {
-                    return self.requeue(&job, None).await;
+            let Some((job, _)) = self.current(id).await? else {
+                return Ok(());
+            };
+            if !matches!(job.state, JobState::Dispatching | JobState::Running) {
+                return Ok(());
+            }
+            if job.cancel == Some(CancelResult::Pending) {
+                match kind.cancel(&job).await {
+                    CancelAnswer::Sent | CancelAnswer::Unreachable => {}
+                    CancelAnswer::TooLate => {
+                        self.set_cancel(&job, Some(CancelResult::Pending), CancelResult::TooLate)
+                            .await?;
+                    }
+                    CancelAnswer::NotFound => return self.not_found(&job, true).await,
                 }
-                Err(ObserveError::NotFound) => self.step(&job, Event::Lost, |_| {}).await?,
+            }
+            let observed = kind.observe(&job).await;
+            // Read again after the vehicle answered: a control written during the read stops
+            // a switch the answer would otherwise lead to.
+            let Some((job, rollout)) = self.current(id).await? else {
+                return Ok(());
             };
-            job = match moved {
-                Some(moved) => moved,
-                None => match self.reload(&job.id).await? {
-                    Some(current) => current,
-                    None => return Ok(()),
-                },
-            };
+            if !matches!(job.state, JobState::Dispatching | JobState::Running) {
+                return Ok(());
+            }
+            match observed {
+                Ok(Progress::Staged { word, .. }) if job.cancel == Some(CancelResult::TooLate) => {
+                    // Prepared again, so not switched: the cancel is asked once more.
+                    self.set_cancel(&job, Some(CancelResult::TooLate), CancelResult::Pending)
+                        .await?;
+                    let hold = self.activation_hold(kind, &job);
+                    self.waiting(&job, word, hold).await?;
+                }
+                Ok(progress) => {
+                    let may_activate = !job.withdrawn() && !rollout.stopped();
+                    self.progressed(kind, &job, progress, may_activate).await?;
+                }
+                Err(ObserveError::Unreachable) => {}
+                Err(ObserveError::NotFound) => {
+                    let unsent = job.cancel == Some(CancelResult::Pending);
+                    return self.not_found(&job, unsent).await;
+                }
+            }
         }
-        Ok(())
+    }
+}
+
+/// How a job the vehicle ended answers a cancel it had not answered: it canceled or failed,
+/// switched to the end, or does not know the job.
+fn ended_cancel(state: JobState) -> Option<CancelResult> {
+    match state {
+        JobState::Canceled | JobState::Failed => Some(CancelResult::Confirmed),
+        JobState::Succeeded => Some(CancelResult::TooLate),
+        JobState::Lost => Some(CancelResult::Unsent),
+        JobState::Queued | JobState::Dispatching | JobState::Running | JobState::Abandoned => None,
     }
 }
 
@@ -818,5 +1344,23 @@ mod tests {
         let resend = Resend::After(start + RESEND_AFTER);
         assert!(!resend.due(start, || panic!("no guard for a lost send")));
         assert!(resend.due(start + RESEND_AFTER, || panic!("no guard for a lost send")));
+    }
+
+    #[test]
+    fn cursors_name_a_time_and_a_rollout() {
+        let id = "8c1f2a90-1b2c-4d3e-8f00-0123456789ab";
+        let parsed = cursor(&format!("1000_{id}")).unwrap();
+        assert_eq!(parsed.created_at, 1000);
+        assert_eq!(parsed.id.as_str(), id);
+        for bad in [
+            "",
+            "1000",
+            "x_abc",
+            "1000_",
+            "1000_no spaces",
+            "1000_<script>",
+        ] {
+            assert_eq!(cursor(bad), None, "{bad:?}");
+        }
     }
 }
