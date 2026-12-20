@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use ops_api::{BlockReason, Sysid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use utoipa::ToSchema;
 
 use crate::transfer::Artifact;
 
@@ -82,8 +83,8 @@ macro_rules! words {
     ($(#[$meta:meta])* $vis:vis enum $name:ident {
         $($(#[$vmeta:meta])* $variant:ident = $word:literal,)+
     }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         $vis enum $name {
             $($(#[$vmeta])* #[serde(rename = $word)] $variant,)+
         }
@@ -110,6 +111,7 @@ macro_rules! words {
 words! {
     /// Where a job stands in the engine. The kind's own vocabulary rides
     /// alongside as [`Job::word`].
+    #[schema(as = DeployJobState)]
     pub enum JobState {
         /// Waiting for its wave, a free slot, or the vehicle to be safe.
         Queued = "queued",
@@ -141,6 +143,7 @@ impl JobState {
 
 words! {
     /// Why a queued job is not being sent.
+    #[schema(as = DeployHoldReason)]
     pub enum HoldReason {
         Armed = "armed",
         ArmedUnknown = "armed_unknown",
@@ -184,6 +187,20 @@ impl From<BlockReason> for ActivationHold {
             BlockReason::Stale => Self::Stale,
             BlockReason::LinkLost => Self::LinkLost,
         }
+    }
+}
+
+words! {
+    /// What became of a cancel the GCS asked for (DEP-13).
+    pub enum CancelResult {
+        /// Asked for and not yet answered by the vehicle.
+        Pending = "pending",
+        /// The vehicle canceled the job.
+        Confirmed = "confirmed",
+        /// The vehicle had already switched; the job runs to its own end.
+        TooLate = "too_late",
+        /// The vehicle never had the job.
+        Unsent = "unsent",
     }
 }
 
@@ -288,6 +305,9 @@ pub struct Rollout {
     pub released_wave: u32,
     pub failures_acknowledged: u32,
     pub halted: Option<(i64, HaltReason)>,
+    /// Nothing new is sent or switched while set, Unix milliseconds.
+    pub paused_at: Option<i64>,
+    pub canceled_at: Option<i64>,
     pub created_by: String,
     pub created_at: i64,
 }
@@ -311,6 +331,10 @@ pub struct Job {
     pub word: Option<String>,
     pub reason: Option<String>,
     pub detail: String,
+    /// Set once an admin canceled the job, or its rollout.
+    pub cancel: Option<CancelResult>,
+    /// Why an admin abandoned the job.
+    pub abandon_note: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
@@ -321,10 +345,23 @@ impl Job {
     pub fn busy(&self) -> bool {
         self.state == JobState::Dispatching || (self.state == JobState::Running && self.holds_slot)
     }
+
+    /// The vehicle must not switch to what this job prepared: a person canceled or abandoned
+    /// it.
+    pub fn withdrawn(&self) -> bool {
+        self.cancel.is_some() || self.state == JobState::Abandoned
+    }
+}
+
+impl Rollout {
+    /// Nothing new of it is sent or switched.
+    pub fn stopped(&self) -> bool {
+        self.paused_at.is_some() || self.canceled_at.is_some()
+    }
 }
 
 /// A rollout's standing, derived from its jobs every time it is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RolloutStatus {
     Scheduled,
@@ -334,6 +371,11 @@ pub enum RolloutStatus {
     Halted {
         reason: HaltReason,
     },
+    /// An admin paused it: nothing new is sent or switched.
+    Paused,
+    /// Canceled, with cancels still unanswered.
+    Canceling,
+    Canceled,
     Finished,
 }
 

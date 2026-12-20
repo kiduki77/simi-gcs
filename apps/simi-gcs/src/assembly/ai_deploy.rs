@@ -1,7 +1,8 @@
-//! AI model deploy (spec DEP-10, DEP-11): the `ai_model` job kind on the deploy engine and the
-//! wizard's routes. The kind reaches each vehicle's agent through its paired companion, asks the
-//! model registry's gate, and the wizard judges vehicles from the registry and the capability
-//! reports the model registry already cached.
+//! AI model deploy (spec DEP-10, DEP-11, DEP-14): the `ai_model` and `ai_rollback` job kinds on
+//! the deploy engine, the wizard's routes and the rollback route. The kinds reach each vehicle's
+//! agent through its paired companion, the model kind asks the model registry's gate, and the
+//! wizard judges vehicles from the registry and the capability reports the model registry
+//! already cached.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -14,6 +15,10 @@ use fleet_deploy::kinds::ai_model::{
     ApprovalState, Compatibility, DeployJobStatus, DeployRequest, FactsUnavailable, ModelGate,
     ModelGateError, ModelPackage, ModelTarget, RolloutFacts, RolloutVehicle, agent_http,
 };
+use fleet_deploy::kinds::ai_rollback::{
+    AiRollbackAgent, AiRollbackKind, AiRollbacks, RollbackRequest, RollbackVehicle,
+    RollbackVehicles,
+};
 use fleet_deploy::{BoxFuture, Engine, JobKindSpec, Transfer, TransferTarget};
 use fleet_models::{
     CompatibilityVerdict, FleetModels, GateError, Observed, Target, VehicleFacts, VehicleKind,
@@ -22,7 +27,9 @@ use fleet_models::{
 use fleet_registry::Registry;
 use ops_api::{ArmedGuard, Sysid};
 use simi_store::Store;
+use tokio::sync::watch;
 
+use crate::assembly::deploy_feed::{VehicleAiBook, vehicle_ai_book};
 use crate::assembly::models::RegistryFacts;
 
 /// The pause between two reads of a vehicle's deploy job (design §6).
@@ -115,6 +122,82 @@ impl AiDeployAgent for CompanionAgents {
             agent_http::canceled(status, &body)
         })
     }
+}
+
+impl AiRollbackAgent for CompanionAgents {
+    fn rollback(
+        &self,
+        sysid: Sysid,
+        request: RollbackRequest,
+    ) -> BoxFuture<'_, Result<AgentAccepted, AgentError>> {
+        Box::pin(async move {
+            let path = agent_http::rollback_path(&request.workload);
+            let body = agent_http::rollback_body(&request);
+            let (status, body) = self.post(sysid, &path, body).await?;
+            agent_http::accepted(status, &body)
+        })
+    }
+}
+
+/// Registered vehicles for the rollback route, with the model slots their cached capability
+/// reports name. Reads no vehicle.
+struct RegistryRollbackVehicles {
+    registry: Registry,
+    facts: Option<Arc<RegistryFacts>>,
+}
+
+impl RollbackVehicles for RegistryRollbackVehicles {
+    fn vehicle(&self, sysid: Sysid, workload: String) -> BoxFuture<'_, Option<RollbackVehicle>> {
+        Box::pin(async move {
+            if !self.registry.vehicles().contains_key(&sysid) {
+                return None;
+            }
+            let paired = self
+                .registry
+                .paired_device(sysid)
+                .and_then(|device| PairedAgent::parse(&device.address, &device.public_key));
+            let known = match &self.facts {
+                Some(facts) => facts.known().await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let vehicle = known
+                .into_iter()
+                .find(|vehicle| vehicle.sysid == sysid.get());
+            let transfer = match vehicle.as_ref().map(|vehicle| vehicle.origin) {
+                Some(VehicleKind::Sim) => TransferTarget::Sim {
+                    host: paired
+                        .as_ref()
+                        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |agent| agent.address.ip()),
+                },
+                Some(VehicleKind::Real) | None => TransferTarget::Real,
+            };
+            let slots = vehicle.and_then(|vehicle| match vehicle.observed {
+                Observed::Seen { report, .. } => report
+                    .ai
+                    .and_then(|ai| ai.workloads.get(&workload).map(|state| state.slots.clone())),
+                _ => None,
+            });
+            Some(RollbackVehicle {
+                sysid,
+                transfer,
+                paired: paired.is_some(),
+                active: slots
+                    .as_ref()
+                    .and_then(|slots| slots.active.as_ref())
+                    .map(|slot| slot.release_digest.clone()),
+                previous: slots
+                    .as_ref()
+                    .and_then(|slots| slots.previous.as_ref())
+                    .map(|slot| slot.release_digest.clone()),
+            })
+        })
+    }
+}
+
+/// The rollback route and the stream's per-vehicle AI frames.
+pub struct AiControl {
+    pub rollbacks: AiRollbacks,
+    pub vehicle_ai: watch::Receiver<VehicleAiBook>,
 }
 
 /// The model registry's deploy gate.
@@ -299,19 +382,42 @@ impl AiDeploy {
         }
     }
 
-    /// The `ai_model` job kind for the deploy engine.
-    pub fn kind(&self, agent: FleetAgent) -> Arc<dyn JobKindSpec> {
-        Arc::new(AiModelKind::new(
-            Arc::new(CompanionAgents {
-                registry: self.registry.clone(),
-                agent,
-            }),
-            self.gate.clone(),
-            POLL_EVERY,
-        ))
+    /// The `ai_model` and `ai_rollback` job kinds for the deploy engine.
+    pub fn kinds(&self, agent: FleetAgent) -> Vec<Arc<dyn JobKindSpec>> {
+        let agents = Arc::new(CompanionAgents {
+            registry: self.registry.clone(),
+            agent,
+        });
+        vec![
+            Arc::new(AiModelKind::new(
+                agents.clone(),
+                self.gate.clone(),
+                POLL_EVERY,
+            )),
+            Arc::new(AiRollbackKind::new(agents.clone(), agents, POLL_EVERY)),
+        ]
     }
 
-    /// The wizard's routes on `engine`, which runs [`Self::kind`].
+    /// The rollback route on `engine`, which runs [`Self::kinds`], and each vehicle's AI frame
+    /// from its deploy book. Without the capability cache no vehicle has frames or slots.
+    pub fn control(&self, engine: Engine) -> AiControl {
+        let vehicle_ai = match &self.facts {
+            Some(facts) => vehicle_ai_book(engine.subscribe(), facts.clone()),
+            None => watch::channel(VehicleAiBook::default()).1,
+        };
+        AiControl {
+            rollbacks: AiRollbacks::new(
+                engine,
+                Arc::new(RegistryRollbackVehicles {
+                    registry: self.registry.clone(),
+                    facts: self.facts.clone(),
+                }),
+            ),
+            vehicle_ai,
+        }
+    }
+
+    /// The wizard's routes on `engine`, which runs [`Self::kinds`].
     pub fn rollouts(
         &self,
         store: Store,

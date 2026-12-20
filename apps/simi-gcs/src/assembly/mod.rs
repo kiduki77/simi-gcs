@@ -5,6 +5,7 @@ pub mod agents;
 pub mod ai_deploy;
 pub mod assistant;
 pub mod basemap;
+mod deploy_feed;
 mod fleet;
 mod links;
 mod missions;
@@ -87,6 +88,8 @@ pub struct Domains<'a> {
     pub deploy: &'a fleet_deploy::Engine,
     /// The AI model deploy wizard.
     pub ai_rollouts: &'a fleet_deploy::kinds::ai_model::AiRollouts,
+    /// One vehicle's rollback, and each vehicle's AI frame on the stream.
+    pub ai_control: &'a ai_deploy::AiControl,
     pub registry: &'a fleet_registry::Registry,
     pub agent: &'a FleetAgent,
     /// Enrollment candidates from identity beacons.
@@ -149,6 +152,7 @@ pub fn assemble(
         work_profiles,
         deploy,
         ai_rollouts,
+        ai_control,
         registry,
         agent,
         discovery,
@@ -293,6 +297,8 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    deploy: deploy.subscribe(),
+                    vehicle_ai: ai_control.vehicle_ai.clone(),
                     rehearsals: rehearsals.subscribe(),
                     notices: inbox.notices(),
                     accounts: accounts.clone(),
@@ -329,6 +335,8 @@ pub fn assemble(
         .nest(FLEET_API, signings.routes())
         .nest(FLEET_API, work_profiles.routes())
         .nest(FLEET_API, ai_rollouts.routes())
+        .nest(FLEET_API, deploy.routes())
+        .nest(FLEET_API, ai_control.rollbacks.routes())
         .nest(
             FLEET_API,
             work_profile::routes(work_profiles.clone(), deploy.clone()),

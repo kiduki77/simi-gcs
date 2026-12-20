@@ -7,9 +7,10 @@ use simi_store::StoreError;
 use simi_store::rusqlite::{self, Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::model::{
-    ActivationHold, HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId,
+    ActivationHold, CancelResult, HaltReason, HoldReason, Job, JobId, JobState, Rollout, RolloutId,
     RolloutPolicy, Strategy,
 };
+use crate::views::JobEvent;
 
 fn conversion(at: usize, message: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, message.into())
@@ -42,7 +43,8 @@ fn unsigned(row: &Row<'_>, at: usize) -> rusqlite::Result<u32> {
 }
 
 const ROLLOUT_COLUMNS: &str = "id, kind, strategy, max_concurrent, max_failures, scheduled_at, \
-     released_wave, failures_acknowledged, halted_at, halt_reason, created_by, created_at";
+     released_wave, failures_acknowledged, halted_at, halt_reason, created_by, created_at, \
+     paused_at, canceled_at";
 
 fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
     let strategy: Strategy = json(row, 2)?;
@@ -62,6 +64,8 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
         released_wave: unsigned(row, 6)?,
         failures_acknowledged: unsigned(row, 7)?,
         halted: halted_at.zip(halt_reason),
+        paused_at: row.get(12)?,
+        canceled_at: row.get(13)?,
         created_by: row.get(10)?,
         created_at: row.get(11)?,
     })
@@ -70,7 +74,7 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
 const JOB_COLUMNS: &str = "jobs.id, jobs.rollout_id, jobs.kind, jobs.sysid, jobs.wave, \
      jobs.target, jobs.payload, jobs.artifacts, jobs.base_url, jobs.state, jobs.hold_reason, \
      jobs.holds_slot, jobs.word, jobs.reason, jobs.detail, jobs.created_at, jobs.updated_at, \
-     jobs.finished_at, jobs.activation_hold";
+     jobs.finished_at, jobs.activation_hold, jobs.cancel_request, jobs.abandon_note";
 
 fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let sysid: u8 = row.get(3)?;
@@ -91,6 +95,8 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         word: row.get(12)?,
         reason: row.get(13)?,
         detail: row.get(14)?,
+        cancel: optional_word(row, 19, CancelResult::parse)?,
+        abandon_note: row.get(20)?,
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
         finished_at: row.get(17)?,
@@ -147,7 +153,7 @@ pub fn insert_rollout(
     jobs: &[Job],
 ) -> Result<(), StoreError> {
     tx.execute(
-        &format!("INSERT INTO rollouts ({ROLLOUT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10)"),
+        &format!("INSERT INTO rollouts ({ROLLOUT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, NULL, NULL)"),
         params![
             rollout.id.as_str(),
             rollout.kind,
@@ -395,6 +401,302 @@ pub fn ticket_job(conn: &Connection, sha256: &str, now: i64) -> Result<Option<Jo
             job_row,
         )
         .optional()?)
+}
+
+/// Whether `id` ever went out to its vehicle, so a late request may still reach it.
+pub fn ever_dispatched(conn: &Connection, id: &JobId) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM job_events WHERE job_id = ?1 AND to_state = 'dispatching' LIMIT 1",
+        )?
+        .exists([id.as_str()])?)
+}
+
+/// The cancel word a person's cancel or abandon of `job` records: `pending` once a send may
+/// have reached the vehicle, else `unsent`.
+pub fn cancel_word(conn: &Connection, job: &Job) -> Result<CancelResult, StoreError> {
+    Ok(if ever_dispatched(conn, &job.id)? {
+        CancelResult::Pending
+    } else {
+        CancelResult::Unsent
+    })
+}
+
+/// Moves `id`'s cancel word from `from` to `to`. `false` when another writer changed it first.
+pub fn set_cancel(
+    tx: &Transaction<'_>,
+    id: &JobId,
+    from: Option<CancelResult>,
+    to: CancelResult,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE jobs SET cancel_request = ?1, updated_at = ?2 WHERE id = ?3 AND cancel_request IS ?4",
+        params![
+            to.as_str(),
+            now,
+            id.as_str(),
+            from.map(CancelResult::as_str)
+        ],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The cancel word as the store has it, if the job is still in `state`.
+fn stored_cancel(
+    tx: &Transaction<'_>,
+    id: &JobId,
+    state: JobState,
+) -> Result<Option<Option<CancelResult>>, StoreError> {
+    let word: Option<Option<String>> = tx
+        .query_row(
+            "SELECT cancel_request FROM jobs WHERE id = ?1 AND state = ?2",
+            params![id.as_str(), state.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(word.map(|word| word.as_deref().and_then(CancelResult::parse)))
+}
+
+/// Writes a sent `job` back to `queued`, or to `failed` after a refusal, like [`transition`]. A
+/// job someone canceled since is never queued or failed for the vehicle's answer: it ends
+/// `canceled` instead, keeping its cancel word, so it is never sent again. `None` when another
+/// writer moved the job first.
+pub fn transition_unless_canceled(
+    tx: &Transaction<'_>,
+    from: JobState,
+    job: &Job,
+    now: i64,
+) -> Result<Option<Job>, StoreError> {
+    let Some(cancel) = stored_cancel(tx, &job.id, from)? else {
+        return Ok(None);
+    };
+    let mut moved = job.clone();
+    moved.cancel = cancel;
+    if cancel.is_some() && matches!(job.state, JobState::Queued | JobState::Failed) {
+        moved.state = JobState::Canceled;
+        moved.hold = None;
+        moved.activation_hold = None;
+        moved.holds_slot = false;
+        moved.finished_at = Some(now);
+    }
+    Ok(transition(tx, from, &moved, now)?.then_some(moved))
+}
+
+/// Takes a queued job for sending, unless its rollout is paused or canceled. Its vehicle gets
+/// nothing new from a stopped rollout.
+pub fn claim(tx: &Transaction<'_>, job: &Job, now: i64) -> Result<bool, StoreError> {
+    let stopped: bool = tx.query_row(
+        "SELECT paused_at IS NOT NULL OR canceled_at IS NOT NULL FROM rollouts WHERE id = ?1",
+        [job.rollout.as_str()],
+        |row| row.get(0),
+    )?;
+    if stopped {
+        return Ok(false);
+    }
+    transition(tx, JobState::Queued, job, now)
+}
+
+/// The job, and its rollout, as the store has them now.
+pub fn job_and_rollout(
+    conn: &Connection,
+    id: &JobId,
+) -> Result<Option<(Job, Rollout)>, StoreError> {
+    let Some(job) = job(conn, id)? else {
+        return Ok(None);
+    };
+    let rollout = conn.query_row(
+        &format!("SELECT {ROLLOUT_COLUMNS} FROM rollouts WHERE id = ?1"),
+        [job.rollout.as_str()],
+        rollout_row,
+    )?;
+    Ok(Some((job, rollout)))
+}
+
+/// Ends a job a person closed: `canceled` before it was sent, `abandoned` whatever its state.
+/// The cancel word and the note are written after the state, so the table's checks hold at every
+/// statement. `None` when another writer moved the job first.
+pub fn close(
+    tx: &Transaction<'_>,
+    job: &Job,
+    to: JobState,
+    cancel: Option<CancelResult>,
+    note: Option<&str>,
+    now: i64,
+) -> Result<Option<Job>, StoreError> {
+    let mut closed = job.clone();
+    closed.state = to;
+    closed.hold = None;
+    closed.activation_hold = None;
+    closed.holds_slot = false;
+    closed.finished_at = Some(now);
+    closed.updated_at = now;
+    if to == JobState::Abandoned {
+        closed.reason = Some("abandoned".to_owned());
+    }
+    if !transition(tx, job.state, &closed, now)? {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE jobs SET cancel_request = ?1, abandon_note = ?2 WHERE id = ?3",
+        params![cancel.map(CancelResult::as_str), note, closed.id.as_str()],
+    )?;
+    closed.cancel = cancel;
+    closed.abandon_note = note.map(str::to_owned);
+    Ok(Some(closed))
+}
+
+pub fn set_paused(
+    tx: &Transaction<'_>,
+    id: &RolloutId,
+    paused_at: Option<i64>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE rollouts SET paused_at = ?1 WHERE id = ?2",
+        params![paused_at, id.as_str()],
+    )?;
+    Ok(())
+}
+
+pub fn set_canceled(tx: &Transaction<'_>, id: &RolloutId, now: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE rollouts SET canceled_at = coalesce(canceled_at, ?1) WHERE id = ?2",
+        params![now, id.as_str()],
+    )?;
+    Ok(())
+}
+
+/// The newest [`EVENTS_SHOWN`] state changes of a job, oldest first.
+pub fn job_events(conn: &Connection, id: &JobId) -> Result<Vec<JobEvent>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT at, from_state, to_state, word, reason FROM \
+         (SELECT id, at, from_state, to_state, word, reason FROM job_events WHERE job_id = ?1 \
+          ORDER BY id DESC LIMIT ?2) ORDER BY id",
+    )?;
+    let events = statement
+        .query_map(params![id.as_str(), EVENTS_SHOWN], |row| {
+            Ok(JobEvent {
+                at: row.get(0)?,
+                from: optional_word(row, 1, JobState::parse)?,
+                to: word(row, 2, JobState::parse)?,
+                word: row.get(3)?,
+                reason: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(events)
+}
+
+/// Events a job detail shows at most.
+pub const EVENTS_SHOWN: i64 = 500;
+
+/// A rollout is open while a job of it runs, or, once canceled, while a cancel of one is
+/// unanswered: its status is neither `finished` nor `canceled`.
+const OPEN: &str = "EXISTS (SELECT 1 FROM jobs WHERE jobs.rollout_id = rollouts.id AND \
+     (jobs.state IN ('queued', 'dispatching', 'running') \
+      OR (rollouts.canceled_at IS NOT NULL AND jobs.cancel_request = 'pending')))";
+
+fn with_jobs(
+    conn: &Connection,
+    rollouts: Vec<Rollout>,
+) -> Result<Vec<(Rollout, Vec<Job>)>, StoreError> {
+    rollouts
+        .into_iter()
+        .map(|rollout| {
+            let jobs = jobs_of(conn, &rollout.id)?;
+            Ok((rollout, jobs))
+        })
+        .collect()
+}
+
+/// Where a page of the rollout list starts: rollouts older than this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub created_at: i64,
+    pub id: RolloutId,
+}
+
+/// Rollouts newest first, `limit` of them, before `cursor`.
+pub fn list_rollouts(
+    conn: &Connection,
+    query: &ListFilter,
+) -> Result<Vec<(Rollout, Vec<Job>)>, StoreError> {
+    let mut sql = format!("SELECT {ROLLOUT_COLUMNS} FROM rollouts WHERE 1 = 1");
+    if query.kind.is_some() {
+        sql.push_str(" AND kind = ?1");
+    }
+    match query.open {
+        Some(true) => sql.push_str(&format!(" AND {OPEN}")),
+        Some(false) => sql.push_str(&format!(" AND NOT {OPEN}")),
+        None => {}
+    }
+    if query.from.is_some() {
+        sql.push_str(" AND created_at >= ?2");
+    }
+    if query.to.is_some() {
+        sql.push_str(" AND created_at < ?3");
+    }
+    if query.before.is_some() {
+        sql.push_str(" AND (created_at < ?4 OR (created_at = ?4 AND id < ?5))");
+    }
+    sql.push_str(" ORDER BY created_at DESC, id DESC LIMIT ?6");
+    let mut statement = conn.prepare(&sql)?;
+    let before = query.before.as_ref();
+    let rollouts = statement
+        .query_map(
+            params![
+                query.kind,
+                query.from,
+                query.to,
+                before.map(|cursor| cursor.created_at),
+                before.map(|cursor| cursor.id.as_str()),
+                query.limit,
+            ],
+            rollout_row,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    with_jobs(conn, rollouts)
+}
+
+/// `GET /rollouts` filters as the store reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListFilter {
+    pub kind: Option<String>,
+    pub open: Option<bool>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub limit: u32,
+    pub before: Option<Cursor>,
+}
+
+/// Every open rollout and the `finished` newest closed ones, newest first.
+pub fn book_rollouts(
+    conn: &Connection,
+    finished: u32,
+) -> Result<Vec<(Rollout, Vec<Job>)>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {ROLLOUT_COLUMNS} FROM rollouts WHERE {OPEN} \
+         UNION ALL \
+         SELECT * FROM (SELECT {ROLLOUT_COLUMNS} FROM rollouts WHERE NOT {OPEN} \
+                        ORDER BY created_at DESC, id DESC LIMIT ?1) \
+         ORDER BY created_at DESC, id DESC"
+    ))?;
+    let rollouts = statement
+        .query_map([finished], rollout_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    with_jobs(conn, rollouts)
+}
+
+/// Ended jobs whose cancel the vehicle has not answered yet.
+pub fn follow_ups(conn: &Connection) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {JOB_COLUMNS} FROM jobs WHERE cancel_request = 'pending' \
+         AND state NOT IN ('queued', 'dispatching', 'running') ORDER BY updated_at"
+    ))?;
+    let jobs = statement
+        .query_map([], job_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(jobs)
 }
 
 #[cfg(test)]

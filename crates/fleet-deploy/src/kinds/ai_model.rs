@@ -18,7 +18,8 @@ use simi_wire::ai::{
 };
 
 use crate::kind::{
-    BoxFuture, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
+    BoxFuture, CancelAnswer, DeferReason, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError,
+    Progress,
 };
 use crate::model::{Job, TransferTarget};
 use crate::state::Finish;
@@ -140,6 +141,20 @@ pub mod agent_http {
         format!("{JOBS}/{}/cancel", segment(job_id))
     }
 
+    /// `POST /api/v1/ai/workloads/{workload}/rollback`.
+    pub fn rollback_path(workload: &str) -> String {
+        format!("/api/v1/ai/workloads/{}/rollback", segment(workload))
+    }
+
+    /// A rollback body never carries `policy`, so the agent switches only when the GCS sends it.
+    pub fn rollback_body(request: &simi_wire::ai::RollbackRequest) -> Vec<u8> {
+        let request = simi_wire::ai::RollbackRequest {
+            policy: None,
+            ..request.clone()
+        };
+        serde_json::to_vec(&request).expect("a rollback request serializes")
+    }
+
     pub fn submit_body(request: &DeployRequest) -> Vec<u8> {
         serde_json::to_vec(request).expect("a deploy request serializes")
     }
@@ -211,6 +226,37 @@ pub mod agent_http {
         } else {
             Err(refusal(status, body))
         }
+    }
+}
+
+/// Cancels the agent job a GCS job sent: finds it by request id in the workload's listing,
+/// then asks the agent to cancel it. The `ai_model` and `ai_rollback` kinds share it.
+pub(super) async fn cancel_agent_job(
+    agent: &dyn AiDeployAgent,
+    job: &Job,
+    workload: String,
+) -> CancelAnswer {
+    let Ok(jobs) = agent.jobs(job.sysid, workload).await else {
+        return CancelAnswer::Unreachable;
+    };
+    let request_id = job.id.request_id();
+    let Some(found) = jobs
+        .into_iter()
+        .find(|status| status.request_id == request_id)
+    else {
+        return CancelAnswer::NotFound;
+    };
+    match agent.cancel(job.sysid, found.job_id).await {
+        Ok(()) => CancelAnswer::Sent,
+        Err(AgentError::Refused {
+            code: Word::Known(DeployRefusal::AlreadySwitched),
+            ..
+        }) => CancelAnswer::TooLate,
+        Err(AgentError::Refused {
+            code: Word::Known(DeployRefusal::JobNotFound),
+            ..
+        }) => CancelAnswer::NotFound,
+        Err(_) => CancelAnswer::Unreachable,
     }
 }
 
@@ -331,7 +377,7 @@ impl AiModelKind {
                 Ok(()) => {}
                 Err(error) => {
                     return match error.refusal() {
-                        Some(refusal) => self.cancel(job, job_id, &word, refusal).await,
+                        Some(refusal) => self.withdraw_refused(job, job_id, &word, refusal).await,
                         None => working(GATE_UNAVAILABLE.to_owned(), holds_slot(known)),
                     };
                 }
@@ -363,7 +409,13 @@ impl AiModelKind {
     }
 
     /// Withdraws a job whose model the registry refused before it switched.
-    async fn cancel(&self, job: &Job, job_id: String, word: &str, refusal: &str) -> Progress {
+    async fn withdraw_refused(
+        &self,
+        job: &Job,
+        job_id: String,
+        word: &str,
+        refusal: &str,
+    ) -> Progress {
         match self.agent.cancel(job.sysid, job_id).await {
             Ok(()) => done(
                 Finish::Canceled,
@@ -378,11 +430,11 @@ impl AiModelKind {
 }
 
 /// The parts of an agent job status this kind reads.
-struct AgentStatus {
-    job_id: String,
-    state: Word<AgentState>,
-    reason: Option<String>,
-    detail: String,
+pub(super) struct AgentStatus {
+    pub(super) job_id: String,
+    pub(super) state: Word<AgentState>,
+    pub(super) reason: Option<String>,
+    pub(super) detail: String,
 }
 
 impl From<DeployJobStatus> for AgentStatus {
@@ -403,11 +455,16 @@ const fn holds_slot(state: AgentState) -> bool {
     matches!(state, AgentState::Downloading)
 }
 
-fn working(word: String, holds_slot: bool) -> Progress {
+pub(super) fn working(word: String, holds_slot: bool) -> Progress {
     Progress::Working { word, holds_slot }
 }
 
-fn done(finish: Finish, word: String, reason: Option<String>, detail: String) -> Progress {
+pub(super) fn done(
+    finish: Finish,
+    word: String,
+    reason: Option<String>,
+    detail: String,
+) -> Progress {
     Progress::Done {
         finish,
         word,
@@ -423,8 +480,8 @@ fn payload_of(job: &Job) -> Result<AiModelPayload, DispatchError> {
     })
 }
 
-/// What a refusal of a submit or an activate means for the job.
-fn refused(code: Word<DeployRefusal>, detail: String) -> DispatchError {
+/// What a refusal of a submit, an activate or a rollback means for the job.
+pub(super) fn refused(code: Word<DeployRefusal>, detail: String) -> DispatchError {
     let flight = |reason| DispatchError::Deferred(DeferReason::Flight(reason));
     match code {
         Word::Known(DeployRefusal::VehicleArmed) => flight(BlockReason::Armed),
@@ -567,6 +624,15 @@ impl JobKindSpec for AiModelKind {
                 }) => Ok(working(AgentState::Staged.as_str().to_owned(), false)),
                 Err(AgentError::Refused { code, detail }) => Err(refused(code, detail)),
             }
+        })
+    }
+
+    fn cancel<'a>(&'a self, job: &'a Job) -> BoxFuture<'a, CancelAnswer> {
+        Box::pin(async move {
+            let Ok(payload) = payload_of(job) else {
+                return CancelAnswer::NotFound;
+            };
+            cancel_agent_job(self.agent.as_ref(), job, payload.workload).await
         })
     }
 

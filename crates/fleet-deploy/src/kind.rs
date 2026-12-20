@@ -89,6 +89,19 @@ pub enum ObserveError {
     NotFound,
 }
 
+/// How the vehicle answered a cancel of a job it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelAnswer {
+    /// The vehicle took the cancel.
+    Sent,
+    /// The vehicle had already switched, or the kind has no cancel.
+    TooLate,
+    /// The vehicle does not have the job.
+    NotFound,
+    /// No answer; the cancel is asked again.
+    Unreachable,
+}
+
 /// One send of a job.
 #[derive(Debug)]
 pub struct Dispatch<'a> {
@@ -128,6 +141,12 @@ pub trait JobKindSpec: Send + Sync + 'static {
                 detail: String::new(),
             })
         })
+    }
+
+    /// Cancels a sent job on the vehicle. Exactly one vehicle request; never while the job is
+    /// being sent. A kind with no cancel answers [`CancelAnswer::TooLate`].
+    fn cancel<'a>(&'a self, _job: &'a Job) -> BoxFuture<'a, CancelAnswer> {
+        Box::pin(async { CancelAnswer::TooLate })
     }
 
     /// The pause between two [`Self::observe`] calls.
