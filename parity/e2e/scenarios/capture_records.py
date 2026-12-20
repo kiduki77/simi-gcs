@@ -1,8 +1,8 @@
 """A sortie's export carries one capture record per photo, and the photos of its RTK float stretch score
 a lower pose confidence than those of its RTK fixed stretch (G6-18 S1, REC-28).
 
-The bench is enrolled and armed as in auto_retrieval_after_landing. While the vehicle is armed a sortie
-is written onto the agent's shelf: channels for position, attitude, velocity, gimbal and GNSS quality,
+The bench is enrolled and armed as in auto_retrieval_after_landing. A sortie is written onto the agent's
+shelf, its manifest last while the vehicle is armed: channels for position, attitude, velocity, gimbal and GNSS quality,
 a shutter log, and four photos whose EXIF holds the exposure. SITL's GNSS reports only a 3D fix, so the
 GNSS quality lines the drone would log under RTK are written as they would be: rtk_fixed over the first
 two photos and rtk_float over the last two. After the disarm the landing job and an admin retrieval
@@ -133,10 +133,14 @@ def sortie_files(epoch_ns: int) -> dict[str, tuple[str, bytes]]:
     return files
 
 
-def write_sortie(stack, files: dict[str, tuple[str, bytes]]) -> None:
+def write_files(stack, files: dict[str, tuple[str, bytes]]) -> None:
+    """The sortie's files without its manifest, which the agent does not list."""
     for path, (_, data) in files.items():
         target = f"{SHELF}/{SORTIE}/{path}"
         in_agent(stack, f"mkdir -p \"$(dirname {target})\" && cat > {target}", data).check_returncode()
+
+
+def write_manifest(stack, files: dict[str, tuple[str, bytes]]) -> None:
     manifest = {
         "schema_version": 2,
         "sortie_id": SORTIE,
@@ -149,6 +153,17 @@ def write_sortie(stack, files: dict[str, tuple[str, bytes]]) -> None:
     }
     in_agent(stack, f"cat > {SHELF}/{SORTIE}/sortie.json && chmod -R a+rwX {SHELF}/{SORTIE}",
              json.dumps(manifest).encode()).check_returncode()
+
+
+def landing_verified(gcs: Gcs, sysid: int) -> None:
+    deadline = time.monotonic() + LANDING_S
+    while not any(j["trigger"] == "landing" and j["state"] == "verified" for j in jobs(gcs, sysid)):
+        if time.monotonic() >= deadline:
+            _, every = gcs.call("GET", f"/api/ops/v1/retrievals?sysid={sysid}")
+            _, offered = gcs.call("GET", f"/api/ops/v1/vehicles/{sysid}/sorties", timeout_s=60)
+            pytest.fail(f"no verified landing job within {LANDING_S:.0f} s\njobs: {every}\nsorties: {offered}\n"
+                        f"stderr: {gcs._stderr()}", pytrace=False)
+        time.sleep(0.5)
 
 
 def verified(gcs: Gcs, sysid: int, job_id: int) -> bool:
@@ -183,15 +198,16 @@ def test_an_export_carries_one_record_per_photo_and_float_scores_lower(name, sit
         _until(lambda: ready(gcs, sysid), READY_S, f"sysid {sysid} trusted with home known")
         time.sleep(BASELINE_S)
 
-        arm(gcs, obs, sysid)
         epoch_ns = time.time_ns() - START_FC
-        write_sortie(stack, sortie_files(epoch_ns))
+        files = sortie_files(epoch_ns)
+        write_files(stack, files)
+        arm(gcs, obs, sysid)
+        write_manifest(stack, files)
         status, answer = command(gcs, sysid, "disarm")
         assert status == 200 or answer.get("code") == "already_disarmed", answer
         obs.wait_until(lambda: not obs.armed(sysid), MODE_S, f"sysid {sysid} disarmed")
 
-        _until(lambda: any(j["trigger"] == "landing" and j["state"] == "verified" for j in jobs(gcs, sysid)),
-               LANDING_S, "the landing job verified")
+        landing_verified(gcs, sysid)
         status, full = gcs.call("POST", f"/api/ops/v1/vehicles/{sysid}/retrievals", {"sortie_id": SORTIE})
         assert status == 202, full
         _until(lambda: verified(gcs, sysid, full["id"]), RETRIEVE_S, "the admin retrieval verified")
