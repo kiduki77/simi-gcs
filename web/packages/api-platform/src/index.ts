@@ -404,6 +404,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks a backup and restarts the GCS to restore it, unless a vehicle may be armed. With no
+         *     admin, only a local request with the install token in `X-Setup-Token`.
+         */
+        post: operations["post_backup_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/retention": {
         parameters: {
             query?: never;
@@ -1080,6 +1100,35 @@ export interface components {
          * @enum {string}
          */
         RecordOrigin: "real" | "sim";
+        /** @description What `POST /restore` accepted. The GCS then restarts to apply it. */
+        RestoreAccepted: {
+            gcs_id: string;
+            includes_sortie_archives: boolean;
+            restore_id: string;
+            /** Format: int64 */
+            run_id: number;
+            /** Format: int64 */
+            snapshot_at_ms: number;
+            software_version: string;
+            /** @description Counted at staging; the start that applies counts again. */
+            sortie_files: components["schemas"]["SortieFileCounts"];
+            source: components["schemas"]["RestoreSource"];
+        };
+        /** @description The form of `POST /restore`, in part order: `backup_id`, or `password` then `file` last. */
+        RestoreForm: {
+            /**
+             * Format: int64
+             * @description A kept backup's id.
+             */
+            backup_id?: number | null;
+            /**
+             * Format: binary
+             * @description The `.dxsbak`.
+             */
+            file?: string | null;
+            /** @description The upload's password: 1 to 1024 characters. Never stored, logged or audited. */
+            password?: string | null;
+        };
         RestoreModelFiles: {
             /** @description A listed removable drive's mount. */
             drive: string;
@@ -1088,6 +1137,8 @@ export interface components {
             /** @description The backup password the archive was sealed with: 1 to 1024 characters. */
             password: string;
         };
+        /** @enum {string} */
+        RestoreSource: "kept" | "upload";
         /** @enum {string} */
         RetentionClass: "flight_events" | "audit_events" | "sorties" | "data_lineage";
         RetentionClassView: {
@@ -1279,6 +1330,29 @@ export interface components {
             base_version: number;
             /** @description Its `section` must be the one in the path. */
             settings: components["schemas"]["SectionSettings"];
+        };
+        /** @description The backup's sortie archive files against `var/sorties/`. */
+        SortieFileCounts: {
+            /**
+             * Format: int32
+             * @description Absent here; the restore adds them.
+             */
+            add: number;
+            /**
+             * Format: int32
+             * @description Here with other bytes; left as they are.
+             */
+            conflict: number;
+            /**
+             * Format: int32
+             * @description Named by the backup's index but not in the backup.
+             */
+            missing: number;
+            /**
+             * Format: int32
+             * @description Here with the same bytes.
+             */
+            present: number;
         };
         StartBackup: {
             /** @description Overrides the schedule setting for this run. */
@@ -2551,6 +2625,110 @@ export interface operations {
             };
             /** @description `adapters_unavailable`: the OS did not list them */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_backup_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["RestoreForm"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreAccepted"];
+                };
+            };
+            /** @description `unauthorized` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `forbidden`, `restore_local_only`, `install_token_invalid` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unknown_backup`, `backup_file_missing` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `maintenance_blocked` with `params.blockers`; `links_settling` with `params.retry_after_s`; `restore_in_progress`; `restart_pending` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `bundle_too_large` with `params.max_bytes` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `restore_form_invalid`, `password_too_short`, `password_too_long`, `wrong_password`, `bundle_invalid`, `bundle_unsupported`, `bundle_tampered`, `backup_invalid` with `params.reason`, `backup_corrupt`, `backup_from_newer_version` with `params.unknown` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `restore_failed` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `store_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `insufficient_disk_space` with `params.needed_bytes` and `params.free_bytes` */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
