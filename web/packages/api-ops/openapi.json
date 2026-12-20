@@ -7502,6 +7502,29 @@
               }
             ],
             "description": "One site photographed for a world (spec MIS-34)."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PatrolIntent",
+                "description": "The same points flown lap after lap (spec MIS-40)."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "patrol"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "The same points flown lap after lap (spec MIS-40)."
           }
         ]
       },
@@ -7992,6 +8015,25 @@
         ],
         "type": "object"
       },
+      "MissionResumed": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/ResumePlan"
+          },
+          "steps": {
+            "description": "The steps that went out, in order.",
+            "items": {
+              "$ref": "#/components/schemas/ResumeStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "steps"
+        ],
+        "type": "object"
+      },
       "MissionRevision": {
         "allOf": [
           {
@@ -8129,6 +8171,10 @@
           "outcome": {
             "$ref": "#/components/schemas/UploadOutcome"
           },
+          "patrol_map": {
+            "$ref": "#/components/schemas/PatrolMap",
+            "description": "Which patrol point and lap each item of `wire` belongs to (MIS-40). Empty without a\npatrol."
+          },
           "rehearsal": {
             "$ref": "#/components/schemas/UploadRehearsal",
             "description": "The newest rehearsal result of the same revision, lane and vehicle."
@@ -8184,7 +8230,8 @@
           "safety",
           "warnings",
           "rehearsal",
-          "capture"
+          "capture",
+          "patrol_map"
         ],
         "type": "object"
       },
@@ -9933,6 +9980,240 @@
         ],
         "type": "object"
       },
+      "PatrolAction": {
+        "oneOf": [
+          {
+            "description": "One photo from every camera.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "photo"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "video_start"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "video_stop"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "gimbal"
+                ],
+                "type": "string"
+              },
+              "pitch_deg": {
+                "description": "−90 looks down, 0 ahead.",
+                "format": "double",
+                "type": "number"
+              },
+              "yaw_deg": {
+                "description": "From the nose, positive to the right.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "pitch_deg",
+              "yaw_deg",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Turns the nose to `deg` clockwise from north, the shortest way.",
+            "properties": {
+              "deg": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "yaw"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "deg",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PatrolIntent": {
+        "additionalProperties": false,
+        "description": "A patrol route as one step of a plan.",
+        "properties": {
+          "points": {
+            "description": "In flight order. Each lap flies them all.",
+            "items": {
+              "$ref": "#/components/schemas/PatrolPoint"
+            },
+            "type": "array"
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/Repeat"
+          },
+          "speed_mps": {
+            "description": "Ground speed for the whole patrol. `null` keeps the vehicle's.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "points",
+          "repeat"
+        ],
+        "type": "object"
+      },
+      "PatrolLap": {
+        "oneOf": [
+          {
+            "description": "Flown in lap `n` only, counted from 1.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "lap"
+                ],
+                "type": "string"
+              },
+              "n": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "n",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Inside a `DO_JUMP` loop, so flown every lap: its `n`th MISSION_ITEM_REACHED is lap `n`.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "every_lap"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PatrolMap": {
+        "description": "Which point and lap each item the vehicle is sent belongs to, by its MISSION_ITEM_INT `seq`.\nItems of no point (takeoff, speed, the jump) are not in it. The lap records (G6-16) read it.",
+        "properties": {
+          "entries": {
+            "description": "In `seq` order.",
+            "items": {
+              "$ref": "#/components/schemas/PatrolMapEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "PatrolMapEntry": {
+        "properties": {
+          "lap": {
+            "$ref": "#/components/schemas/PatrolLap"
+          },
+          "point_id": {
+            "$ref": "#/components/schemas/PointId"
+          },
+          "seq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "point_id",
+          "lap"
+        ],
+        "type": "object"
+      },
+      "PatrolPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Done in order on arrival.",
+            "items": {
+              "$ref": "#/components/schemas/PatrolAction"
+            },
+            "type": "array"
+          },
+          "alt": {
+            "$ref": "#/components/schemas/PlanAltitude"
+          },
+          "dwell_s": {
+            "description": "How long the vehicle holds at the point after its actions. 0 flies on.",
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "$ref": "#/components/schemas/PointId",
+            "description": "Unique in the plan. Laps are compared by it."
+          },
+          "position": {
+            "$ref": "#/components/schemas/PlanPoint"
+          }
+        },
+        "required": [
+          "id",
+          "position",
+          "alt",
+          "dwell_s",
+          "actions"
+        ],
+        "type": "object"
+      },
       "Pending": {
         "properties": {
           "land_here": {
@@ -10144,7 +10425,10 @@
           "rally_alt_not_whole",
           "above_altitude_limit",
           "world_accuracy_low",
-          "capture_capability_unchecked"
+          "capture_capability_unchecked",
+          "patrol_loop_needs_battery_action",
+          "patrol_loop_firmware_unsupported",
+          "duplicate_patrol_point_id"
         ],
         "type": "string"
       },
@@ -10508,6 +10792,12 @@
           "wanted"
         ],
         "type": "object"
+      },
+      "PointId": {
+        "description": "A patrol point's id, 1 to 64 characters.",
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
       },
       "Position": {
         "description": "WGS84 degrees.",
@@ -11818,10 +12108,150 @@
         ],
         "type": "object"
       },
+      "Repeat": {
+        "oneOf": [
+          {
+            "description": "1..=999 laps.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "times"
+                ],
+                "type": "string"
+              },
+              "laps": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "laps",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Laps until the operator or the battery reserve stops it. ArduPilot only.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "until_stopped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ReserveAction": {
         "enum": [
           "rtl",
           "land"
+        ],
+        "type": "string"
+      },
+      "ResumePlan": {
+        "description": "Where the mission resumes. Item numbers are PX4 wire seqs.",
+        "properties": {
+          "fc_item": {
+            "description": "MISSION_CURRENT's item.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "The survey line the resume item is on, from 1. `null` outside every line.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lines_remaining": {
+            "description": "Lines that end at or after the resume item.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resume_item": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rewound_from": {
+            "description": "`fc_item` when the resume item was rewound to a line start, `null` otherwise.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_lines": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "description": "The upload row the vehicle's mission matched. `null` when `unverified`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verification": {
+            "$ref": "#/components/schemas/ResumeVerification"
+          }
+        },
+        "required": [
+          "resume_item",
+          "fc_item",
+          "lines_remaining",
+          "total_lines",
+          "verification"
+        ],
+        "type": "object"
+      },
+      "ResumeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_unverified": {
+            "description": "The operator resumes a mission this GCS has no upload record of.",
+            "type": "boolean"
+          },
+          "from_item": {
+            "description": "The item the operator saw as the resume item: the plan's `resume_item`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_item"
+        ],
+        "type": "object"
+      },
+      "ResumeStep": {
+        "description": "One step of a resume.",
+        "enum": [
+          "set_current",
+          "set_mode",
+          "arm",
+          "mission_start"
+        ],
+        "type": "string"
+      },
+      "ResumeVerification": {
+        "enum": [
+          "match",
+          "unverified"
         ],
         "type": "string"
       },
@@ -23218,6 +23648,70 @@
           }
         ],
         "summary": "Uploads one lane of a saved plan revision to the vehicle once every check of spec appendix C\npassed and the safety values were pushed and read back. The upload runs to its end even when\nthe caller goes away."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/mission/resume": {
+      "post": {
+        "operationId": "resume_vehicle_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionResumed"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Resumes the PX4 mission the vehicle holds from the item the server judges, once the vehicle\nlanded and disarmed (MIS-26). Holds the vehicle's upload slot to the end; the resume runs to\nits end even when the caller goes away."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/mission/safety": {

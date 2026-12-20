@@ -105,6 +105,7 @@ class _Vehicle:
     armed: list[tuple[float, bool]]
     gps_fix: int = 0
     position: Position | None = None
+    reached: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -168,6 +169,12 @@ class Observer:
                 return
             time.sleep(0.2)
         raise ObserverTimeout(f"{what}: not reached within {timeout_s:.0f} s ({self._summary()})")
+
+    def items_reached(self, sysid: int) -> list[int]:
+        """The `seq` of every MISSION_ITEM_REACHED the vehicle sent since the observer attached, in order."""
+        vehicle = self._vehicle(sysid)
+        with self._cond:
+            return list(vehicle.reached)
 
     def mission_items(self, sysid: int) -> list[MissionItem]:
         return self._download(sysid, mavlink.MAV_MISSION_TYPE_MISSION)
@@ -321,6 +328,8 @@ def _ingest(state: _State, msg: Any, now: float) -> None:
         return
     if kind == "GPS_RAW_INT":
         vehicle.gps_fix = msg.fix_type
+    elif kind == "MISSION_ITEM_REACHED":
+        vehicle.reached.append(msg.seq)
     elif kind == "GLOBAL_POSITION_INT" and (msg.lat or msg.lon):
         vehicle.position = Position(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0,
                                     msg.relative_alt / 1000.0, vehicle.gps_fix)

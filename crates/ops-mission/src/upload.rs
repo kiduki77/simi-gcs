@@ -7,6 +7,7 @@
 //! The vehicle and the pre-upload gate are ports the assembly plugs in.
 
 pub mod http;
+pub mod resume;
 pub mod verify;
 
 use std::collections::HashSet;
@@ -34,6 +35,7 @@ use crate::airspace::{self, ExpandedPath};
 use crate::altitude::AltitudePolicy;
 use crate::expand::{OrderedMission, expand};
 use crate::library::{LibraryError, MissionKey};
+use crate::patrol::{PatrolMap, patrol_map};
 use crate::plan::{MissionItem, MissionPlan, PlanPoint};
 use crate::rehearsal::{RehearsedResult, newest_result};
 use crate::safety::fence_rtl::judge_return_fences;
@@ -48,6 +50,7 @@ use crate::terrain_follow::{FollowConfig, Followed, HomeGround, HomeSource, foll
 use crate::validate::{self, Checks, IssueSeverity, PlanFences, PlanIssue, PlanIssueCode};
 
 use self::http::UploadApi;
+use self::resume::{ResumeStep, ResumeStepFailure, ResumeView};
 use self::verify::LastVerify;
 
 /// How long an upload waits for the vehicle's next HOME_POSITION: three periods of the 1 Hz
@@ -117,6 +120,17 @@ pub trait UploadVehicle: Send + Sync {
     /// MISSION_CLEAR_ALL for the mission only; onboard fences and rally points stay. `Ok` only on
     /// an ACCEPTED ACK.
     fn clear_mission(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>>;
+
+    /// The vehicle and the rest of the fleet as a resume judges them (G4-12).
+    fn resume_view(&self, sysid: Sysid, now: Instant) -> Result<ResumeView, StateRefusal>;
+
+    /// The resume's steps from `item`, a PX4 wire seq. The steps that went out, or where they
+    /// stopped.
+    fn resume(
+        &self,
+        sysid: Sysid,
+        item: u16,
+    ) -> BoxFuture<'_, Result<Vec<ResumeStep>, ResumeStepFailure>>;
 }
 
 /// The pre-upload checks of spec appendix C-1 to C-4 (G5-30). A refusal is 409 with its code and
@@ -194,6 +208,9 @@ pub struct MissionUploadRecord {
     /// One capture manifest per world capture the lane flies, in flight order (MIS-34). The
     /// sortie archive carries them to Studio.
     pub capture: Vec<CaptureManifest>,
+    /// Which patrol point and lap each item of `wire` belongs to (MIS-40). Empty without a
+    /// patrol.
+    pub patrol_map: PatrolMap,
 }
 
 /// The newest rehearsal with a result (`passed` or `failed`) of an upload's revision, lane and
@@ -391,6 +408,9 @@ impl Row {
         record.insert("finished_at_ms".to_owned(), json!(self.finished_at_ms));
         record.insert("cleared_at_ms".to_owned(), json!(self.cleared_at_ms));
         record.entry("capture").or_insert_with(|| json!([]));
+        record
+            .entry("patrol_map")
+            .or_insert_with(|| json!(PatrolMap::default()));
         record.insert("outcome".to_owned(), Value::Object(outcome));
         record.insert(
             "wire".to_owned(),
@@ -1055,6 +1075,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         rehearsal,
         cleared_at_ms: None,
         capture,
+        patrol_map: patrol_map(&followed.items, firmware),
         last_verify: None,
     };
     let audits = Audits {

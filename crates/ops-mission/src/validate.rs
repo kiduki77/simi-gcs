@@ -17,7 +17,8 @@ use simi_mavlink::Firmware;
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavCmd;
 use utoipa::ToSchema;
 
-use crate::expand::expand_order;
+use crate::expand::expansion;
+use crate::patrol::{PatrolAction, PatrolIntent, Repeat};
 use crate::plan::{
     AltitudeFrame, MAX_RALLY_POINTS, MissionIntent, MissionItem, MissionPlan, PhotoTrigger,
     PlanAltitude, PlanLane, PlanPoint, PlanStep, SafetyProfile, SlotRef, StepRef,
@@ -174,6 +175,13 @@ pub enum PlanIssueCode {
     /// Warning. The flight has a world capture, and the vehicle's camera and gimbal were not
     /// checked against it: this build decodes neither CAMERA_INFORMATION nor the gimbal manager.
     CaptureCapabilityUnchecked,
+    /// A patrol that laps until stopped needs the safety profile's battery reserve, the one thing
+    /// that ends it when nobody does (MIS-40).
+    PatrolLoopNeedsBatteryAction,
+    /// A patrol that laps until stopped needs `DO_JUMP`, which `params.firmware` does not take.
+    PatrolLoopFirmwareUnsupported,
+    /// Two patrol points of the plan share the id `params.id`. Laps are compared by it.
+    DuplicatePatrolPointId,
 }
 
 /// Whether an issue stops the plan. Each code has one severity.
@@ -349,6 +357,27 @@ fn plan_issues(plan: &MissionPlan, checks: &Checks<'_>, issues: &mut Issues) {
                     &at,
                     json!({ "id": step.id }),
                 );
+            }
+        }
+    }
+    let mut point_ids = BTreeSet::new();
+    for (slot, steps) in plan.slots() {
+        for (index, step) in steps.iter().enumerate() {
+            let Some(patrol) = step.item.patrol() else {
+                continue;
+            };
+            for point in &patrol.points {
+                if !point_ids.insert(point.id.as_str()) {
+                    let at = StepRef {
+                        slot: slot.clone(),
+                        index,
+                    };
+                    issues.at(
+                        PlanIssueCode::DuplicatePatrolPointId,
+                        &at,
+                        json!({ "id": point.id }),
+                    );
+                }
             }
         }
     }
@@ -630,8 +659,36 @@ fn ranged_values(item: &MissionItem) -> Vec<(Range, f64)> {
                 )
             })
             .collect(),
+        MissionItem::Intent {
+            intent: MissionIntent::Patrol(patrol),
+        } => patrol_values(patrol),
         MissionItem::Land | MissionItem::Rtl | MissionItem::ClearRoi => Vec::new(),
     }
+}
+
+fn patrol_values(patrol: &PatrolIntent) -> Vec<(Range, f64)> {
+    let mut values = Vec::new();
+    if let Repeat::Times { laps } = patrol.repeat {
+        values.push((range("repeat.laps", 1.0, 999.0), f64::from(laps)));
+    }
+    if let Some(speed) = patrol.speed_mps {
+        values.push((range("speed_mps", 0.1, 50.0), speed));
+    }
+    for point in &patrol.points {
+        values.push(alt_range(&point.alt));
+        values.push((range("dwell_s", 0.0, 3600.0), point.dwell_s));
+        for action in &point.actions {
+            match *action {
+                PatrolAction::Gimbal { pitch_deg, yaw_deg } => {
+                    values.push((range("pitch_deg", -90.0, 45.0), pitch_deg));
+                    values.push((range("yaw_deg", -180.0, 180.0), yaw_deg));
+                }
+                PatrolAction::Yaw { deg } => values.push((range("angle_deg", 0.0, 359.9), deg)),
+                PatrolAction::Photo | PatrolAction::VideoStart | PatrolAction::VideoStop => {}
+            }
+        }
+    }
+    values
 }
 
 pub(crate) fn position_of(item: &MissionItem) -> Option<Option<PlanPoint>> {
@@ -661,7 +718,8 @@ fn lane_issues(
     let lane_slot = lane.map(|lane| SlotRef::Lane {
         lane: lane.id.clone(),
     });
-    let expanded = expand_order(&order, checks.launch);
+    let expansion = expansion(&order, checks.launch, checks.firmware);
+    let expanded = expansion.items;
     if expanded.is_empty() {
         issues.push(
             PlanIssueCode::EmptyMission,
@@ -670,12 +728,12 @@ fn lane_issues(
             json!({}),
         );
     }
-    if expanded.len() > MAX_MISSION_ITEMS {
+    if expansion.needed > MAX_MISSION_ITEMS {
         issues.push(
             PlanIssueCode::TooManyItems,
             lane_slot,
             None,
-            json!({ "count": expanded.len(), "max": MAX_MISSION_ITEMS }),
+            json!({ "count": expansion.needed, "max": MAX_MISSION_ITEMS }),
         );
     }
 
@@ -721,6 +779,9 @@ fn lane_issues(
                         issues.at(PlanIssueCode::InvalidPosition, at, json!({}));
                     }
                     Some(_) => {}
+                }
+                if let MissionIntent::Patrol(patrol) = intent {
+                    patrol_loop_issues(patrol, &plan.safety, checks.firmware, at, issues);
                 }
                 for trigger in intent.photo_triggers() {
                     match trigger {
@@ -773,6 +834,30 @@ fn lane_issues(
     }
     if !fences.is_empty() {
         fence_issues(&order, checks.launch, fences, issues);
+    }
+}
+
+fn patrol_loop_issues(
+    patrol: &PatrolIntent,
+    safety: &SafetyProfile,
+    firmware: Option<Firmware>,
+    at: &StepRef,
+    issues: &mut Issues,
+) {
+    if patrol.repeat != Repeat::UntilStopped {
+        return;
+    }
+    if safety.battery.is_none() {
+        issues.at(PlanIssueCode::PatrolLoopNeedsBatteryAction, at, json!({}));
+    }
+    if let Some(firmware) = firmware
+        && !support::supports(firmware, MavCmd::MAV_CMD_DO_JUMP)
+    {
+        issues.at(
+            PlanIssueCode::PatrolLoopFirmwareUnsupported,
+            at,
+            json!({ "firmware": firmware_name(firmware) }),
+        );
     }
 }
 

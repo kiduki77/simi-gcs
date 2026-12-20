@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use ops_api::{
     AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
-    PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid, TargetComponent,
-    VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
+    MissionTransfer, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid,
+    TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -36,13 +36,14 @@ pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::{VerdictWait, Witness};
 use crate::command::gimbal;
 use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
-use crate::command::types::{Clamp, Command, Reach, YawTarget};
+use crate::command::types::{Clamp, Command, ItemNo, Reach, YawTarget};
 use crate::command::validate::{self, Ceiling, Validated, validate};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
 use crate::sequencer::land_here::LandHere;
 use crate::sequencer::pad_order::{Layer, PadOrders};
+use crate::sequencer::resume::{self, ResumeStage, ResumeStopped};
 
 /// Who issued a command. Only the server sets it: the HTTP body has no such field (spec A-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,7 +53,8 @@ pub enum CommandSource {
     Internal(Internal),
 }
 
-/// A command the server sends on its own: a pad order's pause or resume, or a land_here landing.
+/// A command the server sends on its own: a pad order's pause or resume, a land_here landing, or
+/// a mission resume's step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Internal(pub(crate) InternalKind);
 
@@ -116,7 +118,8 @@ pub enum IssueError {
     /// A newer request to the vehicle came while this one waited to go out, for the log download
     /// pause (A-23), a fence clamp or the safety check (C-8). Nothing was sent (A-19).
     Overtaken,
-    /// A pad order's own command for a vehicle the order no longer flies. Nothing was sent.
+    /// A pad order's own command for a vehicle the order no longer flies, or a resume's arm or
+    /// mission start for a vehicle no longer seen in the mission mode. Nothing was sent.
     SequencerReleased,
     /// The link manager refused it, or the vehicle's answer was not a clean accept.
     Send(SendError),
@@ -239,9 +242,26 @@ impl Commander {
         &self.pad_orders
     }
 
+    pub(crate) fn lane(&self, sysid: Sysid) -> Arc<Lane> {
+        self.lanes.get(sysid)
+    }
+
     /// Registers vehicles that take off and land from one pad (spec FLT-11).
     pub fn register_pad_order(&self, layers: &[Layer], vertical_minimum_m: f64) -> PadOrderId {
         self.pad_orders.register(self, layers, vertical_minimum_m)
+    }
+
+    /// Resumes the PX4 mission `sysid` holds from `item` (spec MIS-26): the current item moved
+    /// by MISSION_SET_CURRENT and confirmed by telemetry, the mission mode, the arm confirmed by
+    /// telemetry and the mission start. Each step goes only while no operator input came since
+    /// the resume began. The first step that fails ends it; nothing sent is undone.
+    pub async fn resume_mission(
+        &self,
+        transfer: Arc<dyn MissionTransfer>,
+        sysid: Sysid,
+        item: ItemNo,
+    ) -> Result<Vec<ResumeStage>, ResumeStopped> {
+        resume::run(self, transfer.as_ref(), sysid, item).await
     }
 
     /// Ends a pad order; false for an unknown id. Vehicles it holds stay held.
@@ -459,6 +479,16 @@ impl Commander {
                 }
                 QueuedBy::LandHere
             }
+            InternalKind::Resume { after, in_mission } => {
+                if self.land_here.generation(sysid) != after {
+                    return Err(IssueError::Overtaken);
+                }
+                let mode = fresh_value(&vehicle.mode, now().mono).and_then(|mode| mode.category());
+                if in_mission && mode != Some(ModeCategory::AutoMission) {
+                    return Err(IssueError::SequencerReleased);
+                }
+                QueuedBy::Operator
+            }
         };
         let confirmed_by = match self
             .send(turn, sysid, &command, outgoing, by, EarlierCopies::Keep)
@@ -646,8 +676,9 @@ fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> b
     }
 }
 
-/// G4-22 V21. Only a pad order's resume of a vehicle seen armed just now may reuse a recent pass:
-/// while armed, no parameter write path can change the values it passed on.
+/// G4-22 V21. Only a pad order's resume and a mission resume's start of a vehicle seen armed just
+/// now may reuse a recent pass: while armed, no parameter write path can change the values it
+/// passed on.
 fn verify_reuse(
     vehicle: &VehicleSnapshot,
     command: &Command,
@@ -655,8 +686,12 @@ fn verify_reuse(
     now: Instant,
 ) -> VerifyReuse {
     let armed = fresh_value(&vehicle.armed, now).is_some_and(|(armed, _)| *armed == Armed::Armed);
-    let pad_order = matches!(kind, InternalKind::PadOrder { .. });
-    if pad_order && matches!(command, Command::Continue) && armed {
+    let reuses = match kind {
+        InternalKind::PadOrder { .. } => matches!(command, Command::Continue),
+        InternalKind::Resume { .. } => matches!(command, Command::MissionStart { .. }),
+        InternalKind::LandHere { .. } => false,
+    };
+    if reuses && armed {
         VerifyReuse::RecentPass
     } else {
         VerifyReuse::Fresh

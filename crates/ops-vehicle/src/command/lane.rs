@@ -19,8 +19,18 @@ pub(crate) const LANE_WAITING_MAX: usize = 16;
 /// A command the server sends on its own, and what it checks at admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum InternalKind {
-    PadOrder { order: PadOrderId },
-    LandHere { wait: Generation },
+    PadOrder {
+        order: PadOrderId,
+    },
+    LandHere {
+        wait: Generation,
+    },
+    /// A resume's step. `in_mission` for the arm and the mission start, which go only to a
+    /// vehicle seen in the mission mode (G4-12).
+    Resume {
+        after: Generation,
+        in_mission: bool,
+    },
 }
 
 /// What an operator request does on arrival.

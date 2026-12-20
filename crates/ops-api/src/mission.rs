@@ -59,8 +59,8 @@ pub struct Downloaded<T> {
     pub decoded: Result<T, CodecError>,
 }
 
-/// Fence transfers. Callers that change what a vehicle holds decide about [`crate::ArmedGuard`]
-/// first; this trait only moves items.
+/// Fence transfers and the mission's current item. Callers that change what a vehicle holds
+/// decide about [`crate::ArmedGuard`] first; this trait only moves items.
 pub trait MissionTransfer: Send + Sync {
     /// Replaces the vehicle's fence with `polygons`. The firmware gate for missions applies
     /// (spec A-24), and a set the codec refuses is never sent.
@@ -76,4 +76,13 @@ pub trait MissionTransfer: Send + Sync {
     ) -> BoxFuture<'_, Result<Downloaded<Vec<FencePolygon>>, MissionError>>;
 
     fn clear_fence(&self, sysid: Sysid) -> BoxFuture<'_, Result<(), MissionError>>;
+
+    /// One MISSION_SET_CURRENT for item `seq`, sent while holding the vehicle's mission slot.
+    /// `Ok` once it is queued: the message has no ACK, so MISSION_CURRENT tells whether the
+    /// vehicle took it.
+    fn set_mission_current(
+        &self,
+        sysid: Sysid,
+        seq: u16,
+    ) -> BoxFuture<'_, Result<(), MissionError>>;
 }

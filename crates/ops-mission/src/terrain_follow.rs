@@ -690,6 +690,7 @@ fn assemble(
             out.push(Expanded {
                 item: added_waypoint(path[n].at, path[n].amsl() - home_amsl),
                 from: expanded.from.clone(),
+                patrol: None,
             });
         }
         item_at.push(out.len());
@@ -703,6 +704,7 @@ fn assemble(
         out.push(Expanded {
             item,
             from: expanded.from.clone(),
+            patrol: expanded.patrol.clone(),
         });
     }
     for (n, p) in path.iter().enumerate() {
@@ -895,10 +897,12 @@ pub async fn preview(terrain: &Terrain, request: FollowPreviewRequest) -> Follow
             (home.position, home.above_ground_m)
         }
         None => {
-            let first = expand_order(&order, None).into_iter().find(|expanded| {
-                moves_vehicle(expanded.item.command)
-                    && expanded.item.command != MavCmd::MAV_CMD_NAV_TAKEOFF
-            });
+            let first = expand_order(&order, None, None)
+                .into_iter()
+                .find(|expanded| {
+                    moves_vehicle(expanded.item.command)
+                        && expanded.item.command != MavCmd::MAV_CMD_NAV_TAKEOFF
+                });
             match first {
                 Some(first) => (plan_point(item_lonlat(&first.item)), 0.0),
                 None => {
@@ -923,7 +927,7 @@ pub async fn preview(terrain: &Terrain, request: FollowPreviewRequest) -> Follow
     {
         return rejected(issues);
     }
-    let items = expand_order(&order, Some(launch));
+    let items = expand_order(&order, Some(launch), None);
     let home = match home_ground(terrain, launch, above_ground_m, HomeSource::PlannedTakeoff).await
     {
         Ok(home) => home,
