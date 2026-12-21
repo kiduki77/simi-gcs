@@ -23,6 +23,7 @@ mod stream;
 pub mod studio_link;
 pub mod terrain;
 mod upload;
+mod upload_gate;
 pub mod video;
 pub mod work_profile;
 
@@ -134,6 +135,8 @@ pub struct Domains<'a> {
     pub inbox: &'a platform::inbox::Inbox,
     /// Derived sortie data: the map tracks the sortie queries read.
     pub derived_cache: &'a ops_records::cache::SortieCache,
+    /// Each paired companion's capabilities, asked by the mission upload gate.
+    pub capability_facts: &'a Arc<models::RegistryFacts>,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -185,6 +188,7 @@ pub fn assemble(
         basemap,
         inbox,
         derived_cache,
+        capability_facts,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -261,6 +265,11 @@ pub fn assemble(
             terrain: terrain.clone(),
             spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
             limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
+            mounts: Arc::new(upload::RegistryMounts {
+                payloads: payloads.clone(),
+                catalog: Arc::new(catalog.clone()),
+            }),
+            companions: Arc::new(upload::RegistryCompanions(Arc::clone(capability_facts))),
         },
     );
     let uploads = ops_mission::upload::http::routes(upload_api.clone());

@@ -1,9 +1,11 @@
 //! The mission upload's vehicle port over the fleet and the link (G4-09).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use catalog_api::{CatalogRead, PartDetail, PartSpec, PartSummary};
+use fleet_registry::Payloads;
 use fleet_setup::params::Params;
 use ops_api::link::BoxFuture;
 use ops_api::{
@@ -13,16 +15,15 @@ use ops_api::{
 };
 use ops_link::LinkManager;
 use ops_mission::Library;
-use ops_mission::expand::OrderedMission;
 use ops_mission::http::FenceSource;
 use ops_mission::plan::PlanPoint;
-use ops_mission::safety::{HeldPush, PassCache, SafetyVehicle};
+use ops_mission::safety::{HeldPush, PassCache, SafetyReader, SafetyVehicle};
 use ops_mission::terrain::Terrain;
 use ops_mission::upload::http::UploadApi;
 use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView, VehicleView};
 use ops_mission::upload::{
-    FirmwareVersion, GateRefusal, HomeFault, HomeReading, MissionKind, StateRefusal, UploadError,
-    UploadGate, UploadState, UploadVehicle, WireItem,
+    FirmwareVersion, HomeFault, HomeReading, MissionKind, StateRefusal, UploadError, UploadState,
+    UploadVehicle, WireItem,
 };
 use ops_mission::vworld::SpatialHost;
 use ops_mission::vworld::store::SpatialStore;
@@ -35,7 +36,12 @@ use simi_http::DomainError;
 use simi_store::Store;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::models::RegistryFacts;
 use super::ops::Ops;
+use super::upload_gate::{
+    CapabilityAsk, CaptureGate, Companions, Mounted, MountedCamera, Mounts, MountsUnreadable,
+    capability_ask,
+};
 
 /// The home `frame` gives for `sysid`: a HOME_POSITION from its autopilot, on a link whose
 /// telemetry counts under `identity` (spec A-15). Its position and reported altitude above sea
@@ -306,16 +312,80 @@ impl UploadVehicle for VehicleUpload {
     }
 }
 
-/// Spec appendix C-1 to C-4 arrive with G5-30. Until then every mission passes.
-struct NoGate;
+/// The mounts the upload gate compares the survey camera with: what each station holds now, the
+/// part resolved in the catalog. A catalog that cannot be read leaves the camera unknown.
+pub(crate) struct RegistryMounts {
+    pub payloads: Payloads,
+    pub catalog: Arc<dyn CatalogRead>,
+}
 
-impl UploadGate for NoGate {
-    fn check<'a>(
-        &'a self,
-        _sysid: Sysid,
-        _mission: &'a OrderedMission,
-    ) -> BoxFuture<'a, Result<(), GateRefusal>> {
-        Box::pin(async { Ok(()) })
+impl Mounts for RegistryMounts {
+    fn mounted(&self, sysid: Sysid) -> BoxFuture<'_, Result<Vec<Mounted>, MountsUnreadable>> {
+        Box::pin(async move {
+            let now = self
+                .payloads
+                .audit_time(None)
+                .await
+                .map_err(|_| MountsUnreadable)?;
+            let mounts = self
+                .payloads
+                .mounts_at(sysid, &now)
+                .await
+                .map_err(|_| MountsUnreadable)?;
+            let mut mounted = Vec::with_capacity(mounts.len());
+            for mount in mounts {
+                let detail = self
+                    .catalog
+                    .resolve(mount.part)
+                    .await
+                    .map_err(|_| MountsUnreadable)?;
+                mounted.push(Mounted {
+                    station: mount.station.as_str().to_owned(),
+                    camera: detail.and_then(mounted_camera),
+                });
+            }
+            Ok(mounted)
+        })
+    }
+}
+
+fn mounted_camera(detail: PartDetail) -> Option<MountedCamera> {
+    let PartSummary {
+        vendor,
+        model_name,
+        spec,
+        ..
+    } = detail.summary;
+    match spec {
+        PartSpec::Camera { camera } | PartSpec::GimbalCamera { camera, .. } => {
+            Some(MountedCamera {
+                name: format!("{vendor} {model_name}"),
+                spec: camera,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The companions the upload gate asks, through the registry's capability facts. A vehicle the
+/// registry does not know has no companion.
+pub(crate) struct RegistryCompanions(pub Arc<RegistryFacts>);
+
+impl Companions for RegistryCompanions {
+    fn ask(&self, sysid: Sysid, within: Duration) -> BoxFuture<'_, CapabilityAsk> {
+        Box::pin(async move {
+            let started = tokio::time::Instant::now();
+            let rows = self
+                .0
+                .refresh_where(|id| id == sysid.get(), within, within)
+                .await;
+            let asked_for = started.elapsed();
+            rows.into_iter()
+                .find(|(registered, _)| registered.vehicle.sysid == sysid.get())
+                .map_or(CapabilityAsk::NoCompanion, |(registered, asked)| {
+                    capability_ask(&registered.vehicle.observed, asked, asked_for)
+                })
+        })
     }
 }
 
@@ -332,6 +402,9 @@ pub(crate) struct UploadParts {
     pub terrain: Terrain,
     pub spatial_host: Arc<dyn SpatialHost>,
     pub limit: Arc<dyn AltitudeLimit>,
+    /// The upload gate's mounts and companions (spec appendix C-1, C-2).
+    pub mounts: Arc<dyn Mounts>,
+    pub companions: Arc<dyn Companions>,
 }
 
 /// The upload's vehicle, gate and shared parts, for its routes and the rehearsal's.
@@ -344,7 +417,11 @@ pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
             commander: ops.commander.clone(),
             transfer: Arc::new(ops.manager.clone()),
         }),
-        gate: Arc::new(NoGate),
+        gate: Arc::new(CaptureGate {
+            mounts: parts.mounts,
+            companions: parts.companions,
+            reader: Arc::clone(&parts.safety) as Arc<dyn SafetyReader>,
+        }),
         safety: parts.safety,
         turns: ops.turns.clone(),
         guard: ops.guard.clone(),
@@ -362,6 +439,10 @@ pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
 #[cfg(test)]
 #[path = "upload_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "upload_gate_tests.rs"]
+mod gate_tests;
 
 #[cfg(test)]
 mod resume_tests {

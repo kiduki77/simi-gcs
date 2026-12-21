@@ -235,8 +235,11 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         Some(capability_facts.clone()),
         &var,
     );
-    let software_deploy =
-        assembly::software::SoftwareDeploy::new(registry.clone(), Some(capability_facts), &var);
+    let software_deploy = assembly::software::SoftwareDeploy::new(
+        registry.clone(),
+        Some(capability_facts.clone()),
+        &var,
+    );
     let (identity, _) = GcsIdentity::load_or_create(&var.join("gcs-identity.key"))?;
     let identity = Arc::new(identity);
     let transfer = fleet_deploy::Transfer::new(
@@ -433,6 +436,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             basemap: &basemap,
             inbox: &inbox,
             derived_cache: &sortie_cache,
+            capability_facts: &capability_facts,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -946,6 +950,7 @@ async fn print_openapi() -> Result<(), Error> {
             basemap: &basemap,
             inbox: &inbox,
             derived_cache: &sortie_cache,
+            capability_facts: &assembly::models::registry_facts(registry.clone(), agent.clone()),
         },
         dir.path(),
         AllowedHosts::new(&[]),
