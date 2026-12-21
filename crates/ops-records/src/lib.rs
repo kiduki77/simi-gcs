@@ -19,6 +19,7 @@ pub mod inefficiency;
 mod lineage;
 pub mod listing;
 mod message_log;
+pub mod patrol_runs;
 pub mod query;
 pub mod release;
 pub mod retrieval;
@@ -129,6 +130,34 @@ pub fn review_routes(
             cache,
             context,
             terrain,
+        })
+}
+
+/// `GET /patrols/{route_key}/runs`, `/runs/{device_id}/{sortie_id}` and `/compare`, to nest under
+/// `/api/ops/v1`. They read the index, the derived cache and the archive, and ask `context` for
+/// each candidate's plan card and `uploads` for the route's upload records. Nothing is written.
+pub fn patrol_routes(
+    index: Store,
+    cache: cache::SortieCache,
+    archive: index::Archive,
+    context: std::sync::Arc<dyn archive_io::ContextPort>,
+    uploads: std::sync::Arc<dyn patrol_runs::PatrolUploads>,
+) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(patrol_runs::patrol_runs), read)
+        .route(simi_http::handler!(patrol_runs::patrol_run), read)
+        .route(simi_http::handler!(patrol_runs::patrol_compare), read)
+        .with_state(patrol_runs::PatrolRuns {
+            index,
+            cache,
+            archive,
+            context,
+            uploads,
         })
 }
 

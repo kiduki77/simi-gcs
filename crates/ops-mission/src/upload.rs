@@ -521,6 +521,29 @@ pub async fn mission_at_arm(
         .await
 }
 
+/// One `uploaded` record of a patrol route, as the patrol runs read it (G6-16).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatrolUpload {
+    pub id: i64,
+    pub sysid: Sysid,
+    pub revision: u32,
+    /// Unix milliseconds.
+    pub finished_at_ms: i64,
+    /// Unix milliseconds at which the vehicle stopped holding it: the start of the vehicle's next
+    /// row that is not a failure leaving the mission untouched, or the clear that marked it,
+    /// whichever is earlier. `None` while it may still be on board.
+    pub until_ms: Option<i64>,
+    pub map: PatrolMap,
+}
+
+/// The `uploaded` records of `key` with a non-empty patrol map, newest first.
+pub async fn patrol_uploads(
+    _store: &Store,
+    _key: &MissionKey,
+) -> Result<Vec<PatrolUpload>, StoreError> {
+    todo!("G6-16")
+}
+
 fn corrupt(error: serde_json::Error) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
         0,
