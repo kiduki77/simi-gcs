@@ -682,9 +682,31 @@ export interface paths {
         put?: never;
         /**
          * Plans a world capture of one site: its passes, its photo points, the quality report, and the
-         *     plan step that flies them with its capture manifest. Reshoots do not come in here (G4-34).
+         *     plan step that flies them with its capture manifest. Building rings are judged against the
+         *     buildings kept on this PC. Reshoots do not come in here (G4-34).
          */
         post: operations["world_capture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/missions/world-capture/buildings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The buildings in and around a world capture site with their footprints, heights and sources:
+         *     imported world packages' building layers first, else the V-World building layers kept on this
+         *     PC. Never calls V-World.
+         */
+        post: operations["world_capture_buildings"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2241,6 +2263,44 @@ export interface components {
         };
         /** @enum {string} */
         BreachActionName: "report" | "rtl" | "land" | "brake";
+        Building: {
+            /** @description The outline as a ring, not closed. */
+            footprint: components["schemas"]["PlanPoint"][];
+            height: components["schemas"]["StructureHeight"];
+            source: components["schemas"]["BuildingSource"];
+        };
+        BuildingCandidates: {
+            buildings: components["schemas"]["Building"][];
+            /** @description Whether the data names every building in the area. See the module notes. */
+            complete: boolean;
+            source: components["schemas"]["BuildingsFrom"];
+            /** @description Footprints with no height in the data. Draw one as a manual building to capture it. */
+            unknown_height: components["schemas"]["UnmeasuredBuilding"][];
+        };
+        BuildingSource: {
+            id: string;
+            /** @enum {string} */
+            kind: "world_package";
+        } | {
+            feature_id: string;
+            /** Format: int64 */
+            fetched_at: number;
+            /** @enum {string} */
+            kind: "vworld";
+            layer: string;
+        } | {
+            /** @enum {string} */
+            kind: "manual";
+        };
+        /**
+         * @description Which data the buildings came from first. Each building names its own source.
+         * @enum {string}
+         */
+        BuildingsFrom: "world_package" | "vworld" | "none";
+        BuildingsRequest: {
+            /** @description The site ring as drawn, not closed. */
+            site: components["schemas"]["PlanPoint"][];
+        };
         CacheFill: {
             /** Format: int64 */
             cleared_at_ms?: number | null;
@@ -2295,6 +2355,12 @@ export interface components {
             from: components["schemas"]["PlanPoint"];
             /** Format: double */
             gimbal_yaw_deg: number;
+            /**
+             * Format: double
+             * @description The heading the nose keeps on the line, degrees clockwise from true north. `null` follows
+             *     the path.
+             */
+            nose_deg?: number | null;
             to: components["schemas"]["PlanPoint"];
         };
         CaptureList: {
@@ -2358,14 +2424,26 @@ export interface components {
             kind: "five_dir_oblique";
             /** Format: double */
             pitch_deg: number;
-        };
+        } | (components["schemas"]["StructureCapture"] & {
+            /** @enum {string} */
+            kind: "building_orbit";
+        });
         CaptureQuality: {
             /** Format: int32 */
             expected_photos: number;
-            /** @description Where the site is seen by fewer photos than the target, each the outer ring of one area. */
+            /**
+             * @description Where the site's ground is seen by fewer photos than the target, each the outer ring of
+             *     one area.
+             */
             gaps: components["schemas"]["PlanPoint"][][];
-            /** @description No gap, and every overlap within 1 % of its target or above. */
+            /**
+             * @description No gap, every overlap within 1 % of its target or above, and for building rings every wall
+             *     sample seen by `min_views` photos and every ring's median GSD at the target or finer.
+             */
             meets_targets: boolean;
+            /** @description The wall rings, each judged on the band of wall it is planned for. */
+            rings?: components["schemas"]["RingStat"][];
+            /** @description `ground` when a grid profile flies, `roof` and `facade` when building rings fly. */
             surfaces: components["schemas"]["SurfaceStat"][];
         };
         CaptureTargets: {
@@ -3064,6 +3142,15 @@ export interface components {
              */
             shutter_max_s: number;
         };
+        FacadePass: {
+            /**
+             * Format: double
+             * @description From the wall to the rows, as for rings.
+             */
+            standoff_m: number;
+            /** @description The wall's two ends, on the outline. */
+            wall: components["schemas"]["PlanPoint"][];
+        };
         /** @enum {string} */
         FailReason: "incomplete" | "fence_breach" | "airspace_hit" | "terrain_clearance" | "structure_clearance";
         FeatureList: {
@@ -3649,6 +3736,15 @@ export interface components {
         };
         /** @enum {string} */
         HealthStatus: "ok" | "degraded" | "failed" | "unknown" | "disabled";
+        HeightBasis: {
+            /** @enum {string} */
+            kind: "measured";
+        } | {
+            /** Format: int32 */
+            floors: number;
+            /** @enum {string} */
+            kind: "estimated_from_floors";
+        };
         /** @enum {string} */
         HeightDatum: "egm2008";
         /** @description A file the archive holds for the sortie. */
@@ -4846,6 +4942,30 @@ export interface components {
             heading_deg: number;
             /** @enum {string} */
             kind: "oblique";
+        } | {
+            /** Format: int32 */
+            building: number;
+            /** @enum {string} */
+            kind: "ring";
+            /** Format: int32 */
+            ring: number;
+        } | {
+            /** Format: int32 */
+            building: number;
+            /** @enum {string} */
+            kind: "roof_ring";
+        } | {
+            /** Format: int32 */
+            building: number;
+            /** Format: int32 */
+            facade: number;
+            /** @enum {string} */
+            kind: "facade";
+            /** Format: int32 */
+            row: number;
+        } | {
+            /** @enum {string} */
+            kind: "transit";
         };
         /** @description The stretch between two path points. */
         PathLeg: {
@@ -5009,7 +5129,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "world_accuracy_low" | "capture_capability_unchecked" | "patrol_loop_needs_battery_action" | "patrol_loop_firmware_unsupported" | "duplicate_patrol_point_id";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "structure_clearance_violation" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "world_accuracy_low" | "capture_capability_unchecked" | "patrol_loop_needs_battery_action" | "patrol_loop_firmware_unsupported" | "duplicate_patrol_point_id";
         /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
         PlanItem: {
             /** Format: int32 */
@@ -5711,6 +5831,62 @@ export interface components {
             /** @description Newest first. */
             revisions: components["schemas"]["RevisionInfo"][];
         };
+        RingSpec: {
+            /**
+             * Format: double
+             * @description From the outline to the ring: 5 to 200 m, and no farther than a level photo keeps the
+             *     target GSD.
+             */
+            standoff_m: number;
+            /**
+             * Format: double
+             * @description The top ring's gimbal toward the roof edge, −80 to −20.
+             */
+            top_pitch_deg: number;
+            /**
+             * Format: double
+             * @description Of one ring's band of wall with the next, above 0 and below 1.
+             */
+            vertical_overlap: number;
+        };
+        /** @description One wall ring of one building, sampled on its band of wall. */
+        RingStat: {
+            /**
+             * Format: int32
+             * @description The building's place among the capture's building profiles, from 0.
+             */
+            building: number;
+            /**
+             * Format: double
+             * @description Along the ring, from the photo distance against one photo's width on the wall.
+             */
+            front_overlap: number;
+            /**
+             * @description The finest GSD this ring's photos give each sample of its band: minimum, median and
+             *     maximum. `null` when they see none.
+             */
+            gsd_m_per_px?: [
+                number,
+                number,
+                number
+            ] | null;
+            /**
+             * Format: int32
+             * @description The fewest photos, of every pass, that see one sample of its band.
+             */
+            min_views: number;
+            /**
+             * Format: int32
+             * @description From the lowest, from 0.
+             */
+            ring: number;
+            /**
+             * Format: double
+             * @description With the ring above it, or below it for the top ring. `null` when one ring covers the
+             *     wall.
+             */
+            vertical_overlap?: number | null;
+        };
         /**
          * @description What a zone was made from.
          * @enum {string}
@@ -6280,6 +6456,18 @@ export interface components {
              */
             radio_hz: number;
         };
+        StructureCapture: {
+            building: components["schemas"]["Building"];
+            /** @description Facade passes; none unless listed. */
+            facades?: components["schemas"]["FacadePass"][];
+            rings: components["schemas"]["RingSpec"];
+        };
+        /** @description Above the ground the building stands on. */
+        StructureHeight: {
+            basis: components["schemas"]["HeightBasis"];
+            /** Format: double */
+            m: number;
+        };
         /**
          * @description Why a subscription was refused. The one before it stays.
          * @enum {string}
@@ -6332,7 +6520,7 @@ export interface components {
         SurfaceStat: {
             /**
              * Format: double
-             * @description The lowest of the passes' front overlaps.
+             * @description The lowest of the passes' front overlaps. For walls and roofs, along the rings and rows.
              */
             front_overlap: number;
             /**
@@ -6352,7 +6540,8 @@ export interface components {
             min_views: number;
             /**
              * Format: double
-             * @description The lowest of the passes' side overlaps.
+             * @description The lowest of the passes' side overlaps. For walls, between rings and rows one above the
+             *     other, 1 when one band covers the wall. For roofs 0: one ring per building sees a roof.
              */
             side_overlap: number;
         };
@@ -6702,6 +6891,11 @@ export interface components {
         UnknownCauseName: "unreachable" | "unreadable" | "not_configured";
         /** @enum {string} */
         UnknownElevation: "void" | "no_coverage" | "offline" | "fallback_off" | "unreadable";
+        /** @description A building the data names without a height. */
+        UnmeasuredBuilding: {
+            footprint: components["schemas"]["PlanPoint"][];
+            source: components["schemas"]["BuildingSource"];
+        };
         Unresolved: {
             node: components["schemas"]["TraceNode"];
             reason: components["schemas"]["UnresolvedReason"];
@@ -7157,7 +7351,7 @@ export interface components {
              *     report.
              */
             ground_checks: components["schemas"]["PlanPoint"][];
-            /** @description Exactly one in this build. Combinations come with G4-33. */
+            /** @description One grid profile, or one building ring profile per building. Combinations come with G4-33. */
             profiles: components["schemas"]["CaptureProfile"][];
             /** @description The site's polygon ring as drawn, not closed. */
             site: components["schemas"]["PlanPoint"][];
@@ -9098,6 +9292,54 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorldCaptureResult"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    world_capture_buildings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuildingsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildingCandidates"];
+                };
+            };
+            /** @description `survey_area_invalid` or `building_layer_unreadable` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {

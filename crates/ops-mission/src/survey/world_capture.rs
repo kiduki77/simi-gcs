@@ -19,10 +19,15 @@
 //! `m` is the closest two photos may be; `time` fires every `s` seconds, and each pass flies at
 //! the speed that spaces its photos as the front overlap needs, at most [`MAX_SPEED_MPS`].
 //!
+//! **Buildings.** The building ring profile ([`super::structure`]) flies rings and facade passes
+//! around buildings instead of grids. One intent flies either one grid profile or building rings
+//! for one or more buildings; combining them is G4-33.
+//!
 //! The plan's quality report ([`super::capture_quality`]) and the capture manifest
 //! ([`super::capture_manifest`]) come with the passes.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
@@ -36,7 +41,9 @@ use world_api::CaptureTargets;
 
 use super::capture_manifest::{CaptureManifest, intent_digest};
 use super::capture_quality::{self, CaptureQuality, Photo, QualityGrid};
+use super::structure::{self, StructureCapture};
 use super::{MAX_PHOTOS, area_polygon, issue, out_of_range, plan_point, positive};
+use crate::buildings::BuildingData;
 use crate::http::blocking;
 use crate::plan::{
     AltitudeFrame, MissionIntent, MissionItem, PhotoTrigger, PlanAltitude, PlanPoint, PlanStep,
@@ -63,7 +70,7 @@ const LINE_COUNT_EPS: f64 = 1e-9;
 pub struct WorldCaptureIntent {
     /// The site's polygon ring as drawn, not closed.
     pub site: Vec<PlanPoint>,
-    /// Exactly one in this build. Combinations come with G4-33.
+    /// One grid profile, or one building ring profile per building. Combinations come with G4-33.
     pub profiles: Vec<CaptureProfile>,
     pub altitude: AltitudeMode,
     pub camera: SurveyCamera,
@@ -87,6 +94,8 @@ pub enum CaptureProfile {
         pitch_deg: f64,
         headings: [f64; 4],
     },
+    /// Rings around one building at several heights, and facade passes on chosen walls (MIS-39).
+    BuildingOrbit(StructureCapture),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -168,6 +177,24 @@ pub enum PassView {
     Oblique {
         heading_deg: f64,
     },
+    /// A wall ring of the `building`th building profile, from the lowest.
+    Ring {
+        building: u32,
+        ring: u32,
+    },
+    /// The top ring of a building, looking down at its roof edge.
+    RoofRing {
+        building: u32,
+    },
+    /// One row of a facade pass, from the lowest.
+    Facade {
+        building: u32,
+        facade: u32,
+        row: u32,
+    },
+    /// No photos: a climb or descent in place above a ring or facade pass's start or end, or the
+    /// way between them above the roofs.
+    Transit,
 }
 
 /// One line, flown from `from` to `to` with the gimbal `gimbal_yaw_deg` from the nose.
@@ -177,6 +204,10 @@ pub struct CaptureLine {
     pub from: PlanPoint,
     pub to: PlanPoint,
     pub gimbal_yaw_deg: f64,
+    /// The heading the nose keeps on the line, degrees clockwise from true north. `null` follows
+    /// the path.
+    #[serde(default)]
+    pub nose_deg: Option<f64>,
 }
 
 impl WorldCaptureStep {
@@ -222,8 +253,16 @@ pub struct PlannedWorldCapture {
     pub step: WorldCaptureStep,
     /// Where each photo is taken, every pass in flight order.
     pub photos: Vec<PlanPoint>,
-    /// The home a `fixed` altitude is above. `null` when following the terrain.
+    /// The home a `fixed` altitude is above. `null` when following the terrain, and for
+    /// building rings, which fly above sea level.
     pub home: Option<PlanPoint>,
+}
+
+/// What world capture plans over: the terrain, and the buildings kept on this PC.
+#[derive(Clone)]
+pub struct CaptureWorld {
+    pub terrain: Terrain,
+    pub buildings: Arc<dyn BuildingData>,
 }
 
 /// The ground band one photo counts, along the camera's heading from the vehicle: from `near_m`
@@ -310,20 +349,29 @@ pub(crate) struct PassPhoto {
     pub line: Option<usize>,
 }
 
-/// Every check of the intent that needs no terrain, then the passes.
-pub(crate) fn plan_passes(
-    intent: &WorldCaptureIntent,
-) -> Result<(ValidPolygon, Vec<PassPlan>), PlanIssue> {
-    let polygon = area_polygon(&intent.site, None)?;
-    let profile = match intent.profiles.as_slice() {
-        [profile] => profile,
-        profiles => {
-            return Err(issue(
-                PlanIssueCode::CaptureProfilesUnsupported,
-                json!({ "count": profiles.len() }),
-            ));
+/// The intent's profiles: one grid, or building rings only.
+enum Profiles<'a> {
+    Grid(&'a CaptureProfile),
+    Buildings(Vec<&'a StructureCapture>),
+}
+
+fn profiles(intent: &WorldCaptureIntent) -> Result<Profiles<'_>, PlanIssue> {
+    let buildings = structure::structures(&intent.profiles);
+    match intent.profiles.as_slice() {
+        [profile] if buildings.is_empty() => Ok(Profiles::Grid(profile)),
+        profiles if !profiles.is_empty() && buildings.len() == profiles.len() => {
+            Ok(Profiles::Buildings(buildings))
         }
-    };
+        profiles => Err(issue(
+            PlanIssueCode::CaptureProfilesUnsupported,
+            json!({ "count": profiles.len() }),
+        )),
+    }
+}
+
+/// Every check of the intent that needs no terrain and no profile.
+fn check_intent(intent: &WorldCaptureIntent) -> Result<ValidPolygon, PlanIssue> {
+    let polygon = area_polygon(&intent.site, None)?;
     check_camera(&intent.camera)?;
     check_targets(&intent.targets)?;
     check_exposure(&intent.exposure)?;
@@ -345,7 +393,20 @@ pub(crate) fn plan_passes(
             ));
         }
     }
+    Ok(polygon)
+}
 
+/// Every check of a grid intent that needs no terrain, then the passes.
+pub(crate) fn plan_passes(
+    intent: &WorldCaptureIntent,
+) -> Result<(ValidPolygon, Vec<PassPlan>), PlanIssue> {
+    let polygon = check_intent(intent)?;
+    let Profiles::Grid(profile) = profiles(intent)? else {
+        return Err(issue(
+            PlanIssueCode::CaptureProfilesUnsupported,
+            json!({ "count": intent.profiles.len() }),
+        ));
+    };
     let camera = &intent.camera;
     let targets = &intent.targets;
     let nadir_alt = altitude_for_gsd(camera, targets.gsd_m_per_px);
@@ -362,6 +423,12 @@ pub(crate) fn plan_passes(
         CaptureProfile::Nadir(grid) => {
             finite("angle_deg", grid.angle_deg)?;
             vec![nadir(grid.angle_deg)]
+        }
+        CaptureProfile::BuildingOrbit(_) => {
+            return Err(issue(
+                PlanIssueCode::CaptureProfilesUnsupported,
+                json!({ "count": intent.profiles.len() }),
+            ));
         }
         CaptureProfile::FiveDirOblique {
             grid,
@@ -666,7 +733,7 @@ pub(crate) fn pass_photos(pass: &PassPlan) -> Vec<PassPhoto> {
 
 /// The ground under every point the quality report and the photo altitudes need, or the first
 /// point without one (spec appendix C-7: unknown is never 0 m).
-async fn grounds(terrain: &Terrain, points: Vec<Utmk>) -> Result<Vec<f64>, PlanIssue> {
+pub(crate) async fn grounds(terrain: &Terrain, points: Vec<Utmk>) -> Result<Vec<f64>, PlanIssue> {
     let lonlats: Vec<LonLat> = points.iter().map(|p| simi_geo::from_utmk(*p)).collect();
     let refused = |reason: Value, at: Option<LonLat>| {
         let mut params = json!({ "reason": reason });
@@ -697,11 +764,27 @@ async fn grounds(terrain: &Terrain, points: Vec<Utmk>) -> Result<Vec<f64>, PlanI
         .collect()
 }
 
-/// Plans the passes, judges their photos against the ground, and builds the step a plan stores.
+/// Plans the passes, judges their photos against the ground or the walls, and builds the step a
+/// plan stores.
 pub async fn plan_world_capture(
-    terrain: &Terrain,
+    world: &CaptureWorld,
     request: WorldCaptureRequest,
 ) -> Result<PlannedWorldCapture, PlanIssue> {
+    check_intent(&request.intent)?;
+    if let Profiles::Buildings(captures) = profiles(&request.intent)? {
+        let intent = &request.intent;
+        let planned =
+            structure::plan_structures(&world.terrain, world.buildings.as_ref(), intent, &captures)
+                .await?;
+        return Ok(planned_step(
+            intent.clone(),
+            planned.passes,
+            planned.photos,
+            planned.quality,
+            None,
+        ));
+    }
+    let terrain = &world.terrain;
     let intent = request.intent;
     let planned = {
         let intent = intent.clone();
@@ -797,10 +880,28 @@ pub async fn plan_world_capture(
                     from: plan_point(line.from),
                     to: plan_point(line.to),
                     gimbal_yaw_deg: line.gimbal_yaw_deg,
+                    nose_deg: None,
                 })
                 .collect(),
         })
         .collect();
+    Ok(planned_step(
+        intent,
+        plan_passes,
+        flat.iter().map(|photo| plan_point(photo.at)).collect(),
+        quality,
+        home.map(plan_point),
+    ))
+}
+
+/// The plan step for the passes, with the manifest that carries their report.
+fn planned_step(
+    intent: WorldCaptureIntent,
+    passes: Vec<CapturePass>,
+    photos: Vec<PlanPoint>,
+    quality: CaptureQuality,
+    home: Option<PlanPoint>,
+) -> PlannedWorldCapture {
     let manifest = CaptureManifest {
         intent_digest: intent_digest(&intent),
         camera: intent.camera.clone(),
@@ -811,18 +912,18 @@ pub async fn plan_world_capture(
         rtk_expected: true,
         quality,
     };
-    Ok(PlannedWorldCapture {
-        photos: flat.iter().map(|photo| plan_point(photo.at)).collect(),
-        home: home.map(plan_point),
+    PlannedWorldCapture {
+        photos,
+        home,
         step: WorldCaptureStep {
             path: Some(CapturePath {
                 planned_for: intent.clone(),
-                passes: plan_passes,
+                passes,
                 manifest,
             }),
             intent,
         },
-    })
+    }
 }
 
 /// The steps of a flight that are world captures planned for their intent, in flight order.
@@ -902,7 +1003,7 @@ pub(crate) fn follow_config(order: &[(StepRef, &PlanStep)]) -> FollowConfig {
 }
 
 /// `POST /missions/world-capture`, for `/api/ops/v1`.
-pub fn routes(terrain: Terrain) -> Routes {
+pub fn routes(world: CaptureWorld) -> Routes {
     Routes::new()
         .route(
             simi_http::handler!(world_capture),
@@ -912,11 +1013,12 @@ pub fn routes(terrain: Terrain) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
-        .with_state(terrain)
+        .with_state(world)
 }
 
 /// Plans a world capture of one site: its passes, its photo points, the quality report, and the
-/// plan step that flies them with its capture manifest. Reshoots do not come in here (G4-34).
+/// plan step that flies them with its capture manifest. Building rings are judged against the
+/// buildings kept on this PC. Reshoots do not come in here (G4-34).
 #[utoipa::path(
     post,
     path = "/missions/world-capture",
@@ -924,10 +1026,10 @@ pub fn routes(terrain: Terrain) -> Routes {
     responses((status = 200, body = WorldCaptureResult))
 )]
 async fn world_capture(
-    State(terrain): State<Terrain>,
+    State(world): State<CaptureWorld>,
     Json(body): Json<WorldCaptureRequest>,
 ) -> Json<WorldCaptureResult> {
-    Json(match plan_world_capture(&terrain, body).await {
+    Json(match plan_world_capture(&world, body).await {
         Ok(planned) => WorldCaptureResult::Planned(Box::new(planned)),
         Err(issue) => WorldCaptureResult::Rejected {
             issues: vec![issue],
