@@ -117,6 +117,35 @@
         ],
         "type": "object"
       },
+      "AiChip": {
+        "description": "What a vehicle's video card AI chip shows (DEP-17): the same verdict as its resource.",
+        "properties": {
+          "enabled": {
+            "description": "AI is switched on: neither the operator nor the vehicle turned it off. A vehicle with no\nmodel is on, with `status` `ai_off`.",
+            "type": "boolean"
+          },
+          "model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/FleetAiStatus"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "enabled"
+        ],
+        "type": "object"
+      },
       "AirspaceCoverage": {
         "enum": [
           "verified",
@@ -1864,6 +1893,36 @@
       "CaptureSetId": {
         "description": "The photo set a request was made from: 1 to 64 of `[A-Za-z0-9_.-]`, case-sensitive.",
         "type": "string"
+      },
+      "CaptureStamp": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "sigma_ns": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "t_ns": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "t_ns",
+          "domain",
+          "method"
+        ],
+        "type": "object"
       },
       "CaptureTargets": {
         "additionalProperties": false,
@@ -3858,6 +3917,268 @@
         ],
         "type": "string"
       },
+      "DetectionBox": {
+        "additionalProperties": false,
+        "description": "A box in normalized image coordinates, top-left origin.",
+        "properties": {
+          "class_id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "h": {
+            "format": "double",
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "track_id": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "w": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h",
+          "class_id",
+          "label",
+          "score"
+        ],
+        "type": "object"
+      },
+      "DetectionFrame": {
+        "additionalProperties": false,
+        "description": "The frame the boxes belong to. The overlay joins on `(stream_id, stream_epoch, rtp_timestamp)`.",
+        "properties": {
+          "capture": {
+            "$ref": "#/components/schemas/CaptureStamp"
+          },
+          "frame_seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rtp_timestamp": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ssrc": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stream_epoch": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stream_id": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream_id",
+          "stream_epoch",
+          "rtp_timestamp",
+          "frame_seq",
+          "ssrc",
+          "width",
+          "height",
+          "capture"
+        ],
+        "type": "object"
+      },
+      "DetectionInference": {
+        "additionalProperties": false,
+        "properties": {
+          "latency_ms": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "latency_ms"
+        ],
+        "type": "object"
+      },
+      "DetectionMessage": {
+        "additionalProperties": false,
+        "description": "The vehicle's detection message (`simi-wire` `DetectionMessage`, `vectors-ai.json`).",
+        "properties": {
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionBox"
+            },
+            "type": "array"
+          },
+          "frame": {
+            "$ref": "#/components/schemas/DetectionFrame"
+          },
+          "inference": {
+            "$ref": "#/components/schemas/DetectionInference"
+          },
+          "profile_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "release_digest": {
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "description": "Always `detections`.",
+            "type": "string"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "schema_version",
+          "sysid",
+          "workload",
+          "release_digest",
+          "profile_revision",
+          "frame",
+          "inference",
+          "boxes"
+        ],
+        "type": "object"
+      },
+      "DetectionStreamMessage": {
+        "description": "Every message the detection stream sends, one JSON text frame each.",
+        "oneOf": [
+          {
+            "description": "First, once.",
+            "properties": {
+              "sysid": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "hello"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "sysid",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The GCS's stream from the vehicle's agent. Sent after `hello` and on each change.",
+            "properties": {
+              "type": {
+                "enum": [
+                  "upstream"
+                ],
+                "type": "string"
+              },
+              "upstream": {
+                "$ref": "#/components/schemas/UpstreamState"
+              }
+            },
+            "required": [
+              "upstream",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The video card's AI chip, sent after `hello` and on each change. `null` when the vehicle's\nAI cannot be judged.",
+            "properties": {
+              "ai": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AiChip"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "ai"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The newest detections of one frame, as the vehicle sent them. Empty `boxes` is a heartbeat.",
+            "properties": {
+              "message": {
+                "$ref": "#/components/schemas/DetectionMessage"
+              },
+              "type": {
+                "enum": [
+                  "detections"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "message",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Diagnostics": {
         "properties": {
           "declarations": {
@@ -5275,6 +5596,24 @@
             "type": "object"
           }
         ]
+      },
+      "FleetAiStatus": {
+        "description": "In priority order: the first is judged first, and lists sort this way.",
+        "enum": [
+          "no_response",
+          "queued",
+          "installing",
+          "testing",
+          "awaiting_landing",
+          "runtime_error",
+          "deploy_failed",
+          "cannot_install",
+          "ai_off",
+          "config_mismatch",
+          "degraded",
+          "normal"
+        ],
+        "type": "string"
       },
       "FleetApproach": {
         "description": "The closest two vehicles come.",
@@ -25828,6 +26167,62 @@
           }
         ],
         "summary": "Sends one command and answers once the vehicle did: its ACK, or for a mode change, arm, disarm\nor PX4 takeoff whose ACK was lost or ambiguous, its telemetry. Any other end is an error,\nincluding `ack_timeout`, `ack_ambiguous`, `vehicle_in_other_mode` and `superseded`, where the\nvehicle may or may not have acted. The audit row records which it was. Any request to the\nvehicle, even one that does not parse, first ends its land_here wait (spec A-5). A flight\nrequest, or one that does not parse, also stops the copies of earlier commands unless it repeats\nthe same command, and cancels a request still waiting to go out (A-19, A-23). The same request\nagain while the first still waits to go out answers `request_in_flight` at once. Every\n`request_in_flight` names who queued the command in flight in `params.source`: `operator`,\n`pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn, or\nwhen a gimbal request cannot take the map pointing back in time, the answer is `vehicle_busy`\nand nothing is sent; return, land, mode change, pause, continue and speed change are never\nrefused so (A-26). A request whose client goes away still runs to its end, and its audit row\nrecords that end."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/detections/stream": {
+      "get": {
+        "operationId": "detection_stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionStreamMessage"
+                }
+              }
+            },
+            "description": "WebSocket of DetectionStreamMessage text frames"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Watches the vehicle's onboard AI detections and its video card AI chip (spec OPS-23,\nDEP-17). The server sends `DetectionStreamMessage` text frames; the client sends nothing.\nEvery client of one vehicle shares one stream from its agent. Closes with 4401 when the\nsession ends."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {

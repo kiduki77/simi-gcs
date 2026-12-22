@@ -1642,6 +1642,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/detections/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Watches the vehicle's onboard AI detections and its video card AI chip (spec OPS-23,
+         *     DEP-17). The server sends `DetectionStreamMessage` text frames; the client sends nothing.
+         *     Every client of one vehicle shares one stream from its agent. Closes with 4401 when the
+         *     session ends.
+         */
+        get: operations["detection_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/diagnostics": {
         parameters: {
             query?: never;
@@ -2082,6 +2104,17 @@ export interface components {
             /** @description The worst subsystem status. */
             status: components["schemas"]["HealthStatus"];
             subsystems?: components["schemas"]["SubsystemHealth"][];
+        };
+        /** @description What a vehicle's video card AI chip shows (DEP-17): the same verdict as its resource. */
+        AiChip: {
+            /**
+             * @description AI is switched on: neither the operator nor the vehicle turned it off. A vehicle with no
+             *     model is on, with `status` `ai_off`.
+             */
+            enabled: boolean;
+            model_id?: string | null;
+            status: components["schemas"]["FleetAiStatus"];
+            version?: string | null;
         };
         /** @enum {string} */
         AirspaceCoverage: "verified" | "unverified";
@@ -2672,6 +2705,14 @@ export interface components {
         };
         /** @description The photo set a request was made from: 1 to 64 of `[A-Za-z0-9_.-]`, case-sensitive. */
         CaptureSetId: string;
+        CaptureStamp: {
+            domain: string;
+            method: string;
+            /** Format: int64 */
+            sigma_ns?: number | null;
+            /** Format: int64 */
+            t_ns: number;
+        };
         CaptureTargets: {
             /**
              * Format: double
@@ -3242,6 +3283,80 @@ export interface components {
         };
         /** @enum {string} */
         DeletionOutcome: "deleted" | "already_deleted";
+        /** @description A box in normalized image coordinates, top-left origin. */
+        DetectionBox: {
+            /** Format: int64 */
+            class_id: number;
+            /** Format: double */
+            h: number;
+            label: string;
+            /** Format: double */
+            score: number;
+            /** Format: int64 */
+            track_id?: number | null;
+            /** Format: double */
+            w: number;
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        };
+        /** @description The frame the boxes belong to. The overlay joins on `(stream_id, stream_epoch, rtp_timestamp)`. */
+        DetectionFrame: {
+            capture: components["schemas"]["CaptureStamp"];
+            /** Format: int64 */
+            frame_seq: number;
+            /** Format: int32 */
+            height: number;
+            /** Format: int32 */
+            rtp_timestamp: number;
+            /** Format: int32 */
+            ssrc: number;
+            /** Format: int64 */
+            stream_epoch: number;
+            stream_id: string;
+            /** Format: int32 */
+            width: number;
+        };
+        DetectionInference: {
+            /** Format: double */
+            latency_ms: number;
+        };
+        /** @description The vehicle's detection message (`simi-wire` `DetectionMessage`, `vectors-ai.json`). */
+        DetectionMessage: {
+            boxes: components["schemas"]["DetectionBox"][];
+            frame: components["schemas"]["DetectionFrame"];
+            inference: components["schemas"]["DetectionInference"];
+            /** Format: int64 */
+            profile_revision: number;
+            release_digest: string;
+            /** Format: int32 */
+            schema_version: number;
+            /** Format: int32 */
+            sysid: number;
+            /** @description Always `detections`. */
+            type: string;
+            workload: string;
+        };
+        /** @description Every message the detection stream sends, one JSON text frame each. */
+        DetectionStreamMessage: {
+            /** Format: int32 */
+            sysid: number;
+            /** @enum {string} */
+            type: "hello";
+        } | {
+            /** @enum {string} */
+            type: "upstream";
+            upstream: components["schemas"]["UpstreamState"];
+        } | {
+            ai?: components["schemas"]["AiChip"] | null;
+            /** @enum {string} */
+            type: "ai";
+        } | {
+            message: components["schemas"]["DetectionMessage"];
+            /** @enum {string} */
+            type: "detections";
+        };
         Diagnostics: {
             declarations: components["schemas"]["DeclarationsReading"];
             device_id: string;
@@ -3659,6 +3774,11 @@ export interface components {
             /** Format: int32 */
             other: number;
         };
+        /**
+         * @description In priority order: the first is judged first, and lists sort this way.
+         * @enum {string}
+         */
+        FleetAiStatus: "no_response" | "queued" | "installing" | "testing" | "awaiting_landing" | "runtime_error" | "deploy_failed" | "cannot_install" | "ai_off" | "config_mismatch" | "degraded" | "normal";
         /** @description The closest two vehicles come. */
         FleetApproach: {
             a: string;
@@ -13073,6 +13193,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommandAccepted"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    detection_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WebSocket of DetectionStreamMessage text frames */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectionStreamMessage"];
                 };
             };
             /** @description ErrorEnvelope */

@@ -68,6 +68,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/ai/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every registered vehicle's AI status for one workload, most urgent first, with the counts per
+         *     group the sidebar shows. Reads the reports the GCS polls every 10 s; it asks no vehicle.
+         */
+        get: operations["ai_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/candidates/{device_id}/hidden": {
         parameters: {
             query?: never;
@@ -1012,6 +1032,85 @@ export interface paths {
         patch: operations["patch_vehicle"];
         trace?: never;
     };
+    "/api/fleet/v1/vehicles/{sysid}/ai": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One vehicle's AI: its status and why, the report it was judged from, the operator's switch,
+         *     and its newest jobs, all read at one moment.
+         */
+        get: operations["vehicle_ai"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/ai/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turns the vehicle's onboard inference off, in flight too. As enable otherwise. */
+        post: operations["disable_ai"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/ai/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turns the vehicle's onboard inference on. The answer says whether the vehicle took it
+         *     (`delivery_state`) and whether its environment still forces AI off (`forced_by_env`). A
+         *     vehicle not reached keeps the record with `delivery_state: failed`.
+         */
+        post: operations["enable_ai"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/vehicles/{sysid}/ai/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The last lines of the vehicle's AI runtime log, from its agent. 409 `agent_too_old` when the
+         *     agent does not offer logs; 502 `agent_unreachable` or 504 `agent_timeout` when it does not
+         *     answer within 5 s.
+         */
+        get: operations["vehicle_ai_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/vehicles/{sysid}/ai/rollback": {
         parameters: {
             query?: never;
@@ -1684,6 +1783,106 @@ export interface components {
          * @enum {string}
          */
         AgentNotice: "forgotten" | "unreachable" | "not_confirmed";
+        /**
+         * @description The AI switch of one vehicle and workload: the GCS's record when there is one, else what the
+         *     vehicle reports.
+         */
+        AiControlView: {
+            /** @description Who switched: the user name recorded here, or the vehicle's actor name. */
+            actor?: string | null;
+            /** @description Why the last switch did not reach the vehicle. */
+            agent_error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of a switch recorded here.
+             */
+            changed_at?: number | null;
+            delivery_state?: components["schemas"]["DeliveryState"] | null;
+            enabled: boolean;
+            /** @description `DXSKY_AI_ENABLED=0` on the vehicle keeps AI off whatever is asked. */
+            forced_by_env: boolean;
+            reason?: string | null;
+            /** @description The vehicle's own `changed_at` text, when the switch was not recorded here. */
+            reported_changed_at?: string | null;
+            /** @description The agent offers the switch. `false` also when it is not known. */
+            supported: boolean;
+        };
+        /**
+         * @description The inference engine: what the runtime reports it runs, else what the active model was built
+         *     for. Names are the runtime's (`provider` is `cpu`, `cuda` or `tensorrt`).
+         */
+        AiEngineView: {
+            backend?: string | null;
+            /** @description A TensorRT engine came from the vehicle's engine cache. Only the runtime reports it. */
+            cached?: boolean | null;
+            precision?: string | null;
+            provider?: string | null;
+            /** @description For TensorRT, the board's TensorRT version when the board reports one. */
+            version?: string | null;
+        };
+        AiEnvironment: {
+            board?: string | null;
+            engine?: components["schemas"]["AiEngineView"] | null;
+            /** Format: double */
+            gpu_temp_c?: number | null;
+            /** Format: int64 */
+            memory_total_mb?: number | null;
+            /** Format: int64 */
+            memory_used_mb?: number | null;
+            /** Format: int64 */
+            storage_total_mb?: number | null;
+            /** Format: int64 */
+            storage_used_mb?: number | null;
+        };
+        /** @description The unfinished job a deploying status shows. */
+        AiJobDetail: {
+            download?: components["schemas"]["DownloadProgress"] | null;
+            hold_reason?: string | null;
+            job_id: string;
+            kind: components["schemas"]["AiJobKind"];
+            queue?: components["schemas"]["QueuePlace"] | null;
+            rollout_id?: string | null;
+            /** Format: int64 */
+            scheduled_at?: number | null;
+            stage?: string | null;
+            state: string;
+            test?: Record<string, unknown> | null;
+        };
+        /** @enum {string} */
+        AiJobKind: "model_deploy" | "model_rollback" | "profile_apply";
+        /** @description The runtime log tail. */
+        AiLogs: {
+            lines: string[];
+            /** @description The agent kept more lines than it sent. */
+            truncated: boolean;
+            workload: string;
+        };
+        AiMetrics: {
+            /** @description Counted by the GCS from the runtime's totals: the agent reports no ratio. */
+            drop_estimated: boolean;
+            /** Format: double */
+            drop_pct_10m?: number | null;
+            /** Format: double */
+            fps?: number | null;
+            /**
+             * Format: double
+             * @description The fps the running profile asks for, when known.
+             */
+            fps_target?: number | null;
+            /** Format: double */
+            latency_p95_ms?: number | null;
+            /** Format: double */
+            latency_threshold_ms: number;
+            /** Format: int64 */
+            restarts_24h?: number | null;
+            /** @description The runtime's restart count since it started, not a 24-hour count: the agent is old. */
+            restarts_estimated: boolean;
+        };
+        /** @enum {string} */
+        AiOffCause: "env" | "operator" | "no_model_installed";
+        AiOffDetail: (components["schemas"]["OffBy"] | null) & {
+            cause: components["schemas"]["AiOffCause"];
+        };
         AiRollbackRequest: {
             /** @description The agent's workload key, such as `camera.detection`. */
             workload: string;
@@ -1823,6 +2022,46 @@ export interface components {
             /** Format: int32 */
             wave: number;
         };
+        /** @description The workload's runtime as the vehicle reported it. */
+        AiRuntimeView: {
+            enabled?: boolean | null;
+            last_error?: string | null;
+            loading_phase?: string | null;
+            profile_id?: string | null;
+            /** Format: int32 */
+            profile_revision?: number | null;
+            state?: string | null;
+        };
+        AiSelfTestView: {
+            detail?: string | null;
+            passed?: boolean | null;
+        };
+        /** @description The model in a slot, as the vehicle reported it. */
+        AiSlotView: {
+            /** @description What the model was built for, in the runtime's words. */
+            backend?: string | null;
+            /** @description The vehicle's own install time text. */
+            installed_at?: string | null;
+            model_id?: string | null;
+            precision?: string | null;
+            provider?: string | null;
+            release_digest: string;
+            test?: components["schemas"]["AiSelfTestView"] | null;
+            version?: string | null;
+        };
+        /** @description The workload's slots as the vehicle reported them. */
+        AiSlotsView: {
+            active?: components["schemas"]["AiSlotView"] | null;
+            previous?: components["schemas"]["AiSlotView"] | null;
+            staging?: components["schemas"]["AiSlotView"] | null;
+        };
+        /** @description Why the operator switches AI. Allowed in flight: it stops or starts inference only. */
+        AiSwitchRequest: {
+            /** @description At most 200 characters once trimmed, without line breaks. */
+            reason?: string | null;
+            /** @description `camera.detection` when absent. */
+            workload?: string | null;
+        };
         Airframe: {
             /** @enum {string} */
             class: "multicopter";
@@ -1849,6 +2088,11 @@ export interface components {
             link?: components["schemas"]["LinkSettings"] | null;
             token: string;
         };
+        /**
+         * @description How one ask for a report went.
+         * @enum {string}
+         */
+        Asked: "reached" | "unreachable" | "timed_out" | "not_asked";
         /** @description What `PUT /vehicles/{sysid}/work-profile` asks for. */
         AssignRequest: {
             profile_id?: components["schemas"]["WorkProfileId"] | null;
@@ -2221,11 +2465,33 @@ export interface components {
          * @enum {string}
          */
         ConfigWarning: "video_camera_missing" | "video_camera_local" | "video_record_unsupported" | "rtk_caster_missing" | "link_change_may_disconnect" | "ai_task_profile_unsupported" | "ai_task_regions_unsupported";
+        /** @enum {string} */
+        DegradedCause: "runtime_degraded" | "fps_low" | "latency_high" | "drop_high";
+        DegradedDetail: {
+            causes: components["schemas"]["DegradedCause"][];
+            /** Format: double */
+            drop_pct_10m?: number | null;
+            /** Format: double */
+            drop_threshold_pct: number;
+            /** Format: double */
+            fps?: number | null;
+            /** Format: double */
+            fps_floor?: number | null;
+            /** Format: double */
+            latency_p95_ms?: number | null;
+            /** Format: double */
+            latency_threshold_ms: number;
+        };
         /**
          * @description How a vehicle gets its key.
          * @enum {string}
          */
         Delivery: "companion" | "link";
+        /**
+         * @description Whether the operator's switch reached the vehicle.
+         * @enum {string}
+         */
+        DeliveryState: "pending" | "applied" | "failed";
         /**
          * @description Why a queued job is not being sent.
          * @enum {string}
@@ -2303,6 +2569,19 @@ export interface components {
         DocumentView: {
             digest: string;
             document: Record<string, unknown>;
+        };
+        DownloadProgress: {
+            /** Format: int64 */
+            bytes_done?: number | null;
+            /** Format: int64 */
+            bytes_total?: number | null;
+            /**
+             * Format: double
+             * @description 0 to 100, one decimal.
+             */
+            percent: number;
+            /** Format: double */
+            rate_kbps?: number | null;
         };
         /** @description A stored release. */
         DroneRelease: {
@@ -2398,6 +2677,80 @@ export interface components {
          * @enum {string}
          */
         Exclusion: "armed" | "armed_unknown" | "stale" | "link_lost" | "device_not_paired" | "agent_unreachable" | "in_sync" | "push_in_flight" | "push_disabled" | "local_setup_required" | "digest_mismatch" | "desired_invalid" | "container_unsupported" | "secret_missing" | "already_signing" | "already_enforced" | "stage_not_ready" | "rotation_in_progress" | "not_enforced" | "agent_unverified" | "agent_refused" | "capability_missing";
+        /** @description The fleet's vehicles per group, as the sidebar counts them. */
+        FleetAiCounts: {
+            deploying: number;
+            needs_attention: number;
+            normal: number;
+            offline_or_off: number;
+            total: number;
+        };
+        /**
+         * @description The tabs and sidebar counts group statuses this way.
+         * @enum {string}
+         */
+        FleetAiGroup: "needs_attention" | "deploying" | "offline_or_off" | "normal";
+        /** @description One row of the fleet list. */
+        FleetAiRow: {
+            detail: components["schemas"]["FleetAiStatusDetail"];
+            group: components["schemas"]["FleetAiGroup"];
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description When the last report arrived, Unix milliseconds.
+             */
+            observed_at?: number | null;
+            running?: components["schemas"]["AiSlotView"] | null;
+            status: components["schemas"]["FleetAiStatus"];
+            /**
+             * Format: int64
+             * @description Since when this GCS has judged this status. It starts again when the GCS restarts.
+             */
+            status_since: number;
+            /** Format: int32 */
+            sysid: number;
+            /** @description The release the vehicle should run, only while it runs another. */
+            target_release?: string | null;
+        };
+        /**
+         * @description In priority order: the first is judged first, and lists sort this way.
+         * @enum {string}
+         */
+        FleetAiStatus: "no_response" | "queued" | "installing" | "testing" | "awaiting_landing" | "runtime_error" | "deploy_failed" | "cannot_install" | "ai_off" | "config_mismatch" | "degraded" | "normal";
+        /** @description Why a status was judged, shaped per status. */
+        FleetAiStatusDetail: {
+            cause: components["schemas"]["NoResponseCause"];
+            /** Format: int64 */
+            last_report_at?: number | null;
+        } | components["schemas"]["AiJobDetail"] | {
+            cause: components["schemas"]["RuntimeErrorCause"];
+            last_error?: string | null;
+            loading_phase?: string | null;
+            /**
+             * Format: int64
+             * @description Since when the runtime reports this state, as far as the GCS has watched.
+             */
+            since?: number | null;
+        } | {
+            /** Format: int64 */
+            finished_at?: number | null;
+            job_id: string;
+            kind: components["schemas"]["AiJobKind"];
+            reason?: string | null;
+            rollout_id?: string | null;
+            stage?: string | null;
+            state: string;
+        } | {
+            blockers: string[];
+        } | components["schemas"]["AiOffDetail"] | components["schemas"]["DegradedDetail"] | Record<string, unknown>;
+        /** @description Every registered vehicle's AI status, most urgent first, and the counts per group. */
+        FleetAiStatusPage: {
+            counts: components["schemas"]["FleetAiCounts"];
+            /** Format: int64 */
+            generated_at: number;
+            vehicles: components["schemas"]["FleetAiRow"][];
+            workload: string;
+        };
         /** @description Every registered vehicle once: in its team, or in `unassigned`. */
         FleetReadiness: {
             /** @description By name, ignoring case. */
@@ -2405,6 +2758,11 @@ export interface components {
             /** @description Registered vehicles in no team, by sysid. */
             unassigned: components["schemas"]["VehicleReadiness"][];
         };
+        /**
+         * @description The armed state as the AI activation guard reads it.
+         * @enum {string}
+         */
+        FlightState: "armed" | "disarmed" | "unknown";
         /** @enum {string} */
         GuardReason: "armed" | "armed_unknown" | "stale" | "link_lost";
         /** @description Whether appendix B lets this push run now. */
@@ -3011,6 +3369,8 @@ export interface components {
         };
         /** @enum {string} */
         NoPreview: "not_assigned" | "nothing_to_show";
+        /** @enum {string} */
+        NoResponseCause: "not_paired" | "never_observed" | "stale";
         NotApplied: {
             guard: components["schemas"]["GuardReason"];
             /** @enum {string} */
@@ -3081,6 +3441,21 @@ export interface components {
             /** Format: double */
             min: number;
             unit: string;
+        };
+        /**
+         * @description What the GCS holds of a vehicle's agent.
+         * @enum {string}
+         */
+        ObservedState: "no_companion" | "never" | "agent_too_old" | "unreadable" | "seen";
+        OffActor: {
+            id: string;
+            name?: string | null;
+        };
+        OffBy: {
+            actor?: components["schemas"]["OffActor"] | null;
+            /** @description As the vehicle wrote it. */
+            changed_at?: string | null;
+            reason?: string | null;
         };
         /** @description A station a vehicle offers now. */
         OfferedStation: {
@@ -3652,6 +4027,12 @@ export interface components {
             prefill?: components["schemas"]["Prefill"] | null;
             section: components["schemas"]["Section"];
         };
+        QueuePlace: {
+            /** Format: int32 */
+            position: number;
+            /** Format: int32 */
+            size: number;
+        };
         /** @description What an RC apply wrote. Every row carries the value it replaced. */
         RcApplied: {
             outcome: components["schemas"]["RcApplyOutcome"];
@@ -3998,6 +4379,8 @@ export interface components {
             /** @enum {string} */
             state: "unknown";
         };
+        /** @enum {string} */
+        RuntimeErrorCause: "failed" | "stopped" | "loading_timeout";
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
          *     it was set.
@@ -4459,6 +4842,40 @@ export interface components {
             name?: string | null;
             notes?: string | null;
             version?: string | null;
+        };
+        /**
+         * @description One vehicle's AI: the judged status with its reasons and the report it was judged from, read at
+         *     one moment.
+         */
+        VehicleAiView: {
+            control: components["schemas"]["AiControlView"];
+            detail: components["schemas"]["FleetAiStatusDetail"];
+            environment: components["schemas"]["AiEnvironment"];
+            flight_state: components["schemas"]["FlightState"];
+            group: components["schemas"]["FleetAiGroup"];
+            matches_target: boolean;
+            metrics: components["schemas"]["AiMetrics"];
+            name?: string | null;
+            observed: components["schemas"]["ObservedState"];
+            /**
+             * Format: int64
+             * @description When the last report arrived, Unix milliseconds.
+             */
+            observed_at?: number | null;
+            /** @description This workload's newest jobs, newest first. */
+            recent_jobs: components["schemas"]["JobView"][];
+            refreshed?: components["schemas"]["Asked"] | null;
+            runtime?: components["schemas"]["AiRuntimeView"] | null;
+            slots?: components["schemas"]["AiSlotsView"] | null;
+            /** @description The report is older than the no-response limit, or there is none. */
+            stale: boolean;
+            status: components["schemas"]["FleetAiStatus"];
+            /** Format: int64 */
+            status_since: number;
+            /** Format: int32 */
+            sysid: number;
+            target_release?: string | null;
+            workload: string;
         };
         /**
          * @description A vehicle's identity color on every screen. The server picks the first one no other vehicle
@@ -4963,6 +5380,46 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    ai_status: {
+        parameters: {
+            query?: {
+                /** @description `camera.detection` when absent. */
+                workload?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetAiStatusPage"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {
@@ -8253,6 +8710,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryVehicle"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_ai: {
+        parameters: {
+            query?: {
+                /** @description `camera.detection` when absent. */
+                workload?: string;
+                /** @description Ask the vehicle's agent now, at most 3 s, and say how that went in `refreshed`. */
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VehicleAiView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    disable_ai: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiSwitchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiControlView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    enable_ai: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AiSwitchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiControlView"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vehicle_ai_logs: {
+        parameters: {
+            query?: {
+                /** @description `camera.detection` when absent. */
+                workload?: string;
+                /** @description 1 to 500, 200 when absent. */
+                lines?: number;
+            };
+            header?: never;
+            path: {
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiLogs"];
                 };
             };
             /** @description ErrorEnvelope */

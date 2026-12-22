@@ -160,6 +160,8 @@ mod tests {
     /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
+        // No capability cache in the probe server.
+        ("fleet_ai_status", "vehicle_facts_unavailable"),
         ("fleet_approval_view", "unknown_model"),
         ("fleet_compatibility", "unknown_model"),
         ("fleet_evidence_detail", "unknown_model"),
@@ -173,6 +175,8 @@ mod tests {
         ("fleet_param_metadata", "metadata_unavailable"),
         ("fleet_roi_preview", "work_profile_not_found"),
         ("fleet_run_get", "unknown_run"),
+        ("fleet_vehicle_ai", "vehicle_facts_unavailable"),
+        ("fleet_vehicle_ai_logs", "vehicle_facts_unavailable"),
         ("fleet_work_profile_revisions", "work_profile_not_found"),
         ("ops_flown_plan", "sortie_not_held"),
         ("ops_get_lineage", "invalid_lineage_node"),
