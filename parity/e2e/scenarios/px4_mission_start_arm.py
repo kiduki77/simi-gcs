@@ -238,7 +238,7 @@ def test_px4_mission_mode_gate(name, sitl, observer, virtual_rc):
         obs.wait_until(lambda: (_current(obs, sysid) or 0) >= 2, REACH_S, f"sysid {sysid} past item 1")
         assert pilot.set_mode(RTL) == mavlink.MAV_RESULT_ACCEPTED, "RTL accepted"
         obs.wait_until(lambda: "RTL" in obs.mode(sysid), MODE_S, f"sysid {sysid} in RTL")
-        obs.wait_until(lambda: (_current(obs, sysid) or 0) >= 3, MODE_S, f"sysid {sysid} RTL at its land start")
+        obs.wait_until(lambda: (_current(obs, sysid) or 0) >= 3, REACH_S, f"sysid {sysid} RTL at its land start")
         before = _current(obs, sysid)
         _cursor_at(pilot, obs, sysid, 1)
         assert "RTL" in obs.mode(sysid), f"G3: the mode after MISSION_SET_CURRENT: {obs.mode(sysid)}"
