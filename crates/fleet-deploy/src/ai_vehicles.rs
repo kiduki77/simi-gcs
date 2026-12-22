@@ -24,7 +24,7 @@ use crate::ai_status::{
 };
 use crate::kind::BoxFuture;
 use crate::kinds::ai_model::{self, AiModelPayload, FactsUnavailable};
-use crate::kinds::ai_rollback::{self, AiRollbackPayload};
+use crate::kinds::ai_rollback;
 use crate::model::{HoldReason, Job, JobState};
 use crate::store;
 use crate::views::JobView;
@@ -334,12 +334,26 @@ pub struct AiControlView {
     pub supported: bool,
 }
 
-/// The model in a slot.
+/// The model in a slot, as the vehicle reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AiSlotView {
     pub release_digest: String,
     pub model_id: Option<String>,
     pub version: Option<String>,
+    /// What the model was built for, in the runtime's words.
+    pub backend: Option<String>,
+    pub provider: Option<String>,
+    pub precision: Option<String>,
+    /// The vehicle's own install time text.
+    pub installed_at: Option<String>,
+    /// The self-test the vehicle ran on the model after installing it.
+    pub test: Option<AiSelfTestView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AiSelfTestView {
+    pub passed: Option<bool>,
+    pub detail: Option<String>,
 }
 
 impl From<&Slot> for AiSlotView {
@@ -348,8 +362,65 @@ impl From<&Slot> for AiSlotView {
             release_digest: slot.release_digest.clone(),
             model_id: slot.model_id.clone(),
             version: slot.version.clone(),
+            backend: slot.backend.clone(),
+            provider: slot.provider.clone(),
+            precision: slot.precision.clone(),
+            installed_at: slot.installed_at.clone(),
+            test: slot.test.as_ref().map(|test| AiSelfTestView {
+                passed: test.passed,
+                detail: test.detail.clone(),
+            }),
         }
     }
+}
+
+/// The inference engine: what the runtime reports it runs, else what the active model was built
+/// for. Names are the runtime's (`provider` is `cpu`, `cuda` or `tensorrt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AiEngineView {
+    pub backend: Option<String>,
+    pub provider: Option<String>,
+    pub precision: Option<String>,
+    /// For TensorRT, the board's TensorRT version when the board reports one.
+    pub version: Option<String>,
+    /// A TensorRT engine came from the vehicle's engine cache. Only the runtime reports it.
+    pub cached: Option<bool>,
+}
+
+fn engine_of(
+    runtime: Option<&WorkloadRuntime>,
+    active: Option<&Slot>,
+    board_tensorrt: Option<&String>,
+) -> Option<AiEngineView> {
+    let mut engine = match (runtime.and_then(|runtime| runtime.engine.as_ref()), active) {
+        (Some(engine), _) => AiEngineView {
+            backend: engine.backend.clone(),
+            provider: engine.provider.clone(),
+            precision: engine.precision.clone(),
+            version: engine.version.clone(),
+            cached: engine.cached,
+        },
+        (None, Some(slot)) => AiEngineView {
+            backend: slot.backend.clone(),
+            provider: slot.provider.clone(),
+            precision: slot.precision.clone(),
+            version: None,
+            cached: None,
+        },
+        (None, None) => return None,
+    };
+    if engine.provider.is_none() && engine.backend.is_none() {
+        return None;
+    }
+    let tensorrt = engine.backend.as_deref() == Some("tensorrt")
+        || matches!(
+            engine.provider.as_deref(),
+            Some("tensorrt" | "TensorrtExecutionProvider")
+        );
+    if tensorrt && let Some(version) = board_tensorrt {
+        engine.version = Some(version.clone());
+    }
+    Some(engine)
 }
 
 /// One row of the fleet list.
@@ -396,6 +467,7 @@ pub struct AiMetrics {
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AiEnvironment {
     pub board: Option<String>,
+    pub engine: Option<AiEngineView>,
     pub memory_used_mb: Option<u64>,
     pub memory_total_mb: Option<u64>,
     pub gpu_temp_c: Option<f64>,
@@ -836,6 +908,11 @@ impl AiVehicles {
             },
             environment: AiEnvironment {
                 board: compute.and_then(|compute| compute.board.clone()),
+                engine: engine_of(
+                    runtime,
+                    reported.and_then(|reported| reported.slots.active.as_ref()),
+                    compute.and_then(|compute| compute.tensorrt.as_ref()),
+                ),
                 memory_used_mb: compute.and_then(|compute| compute.memory_used_mb),
                 memory_total_mb: compute.and_then(|compute| compute.memory_mb),
                 gpu_temp_c: compute.and_then(|compute| compute.gpu_temp_c),
@@ -1083,17 +1160,26 @@ fn job_workload(job: &Job) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The release a job asks the vehicle to run.
-fn job_release(job: &Job) -> Option<String> {
-    match job.kind.as_str() {
-        ai_model::KIND => serde_json::from_value::<AiModelPayload>(job.payload.clone())
+/// What the vehicle should run, from its jobs newest first. A deploy names its release. A rollback
+/// that has not failed leaves the vehicle on whatever it goes back to, so its own active slot is
+/// the target: the rollback payload holds only the slots cached when it started. A failed rollback
+/// changed nothing, and a canceled job was taken back, so the job before either decides.
+fn target_of(jobs: &[Job]) -> Option<TargetFact> {
+    let decisive = jobs.iter().find(|job| {
+        !matches!(job.state, JobState::Canceled)
+            && !(job.kind == ai_rollback::KIND
+                && matches!(
+                    job.state,
+                    JobState::Failed | JobState::Abandoned | JobState::Lost
+                ))
+    })?;
+    (decisive.kind == ai_model::KIND).then(|| TargetFact {
+        release_digest: serde_json::from_value::<AiModelPayload>(decisive.payload.clone())
             .ok()
             .map(|payload| payload.release_digest),
-        ai_rollback::KIND => serde_json::from_value::<AiRollbackPayload>(job.payload.clone())
-            .ok()
-            .and_then(|payload| payload.to_release),
-        _ => None,
-    }
+        profile_id: None,
+        profile_revision: None,
+    })
 }
 
 /// A job in the deploy words the status rules read. An open job carries the vehicle's own word;
@@ -1151,15 +1237,7 @@ fn inputs_of(
     let active_digest = reported
         .and_then(|reported| reported.slots.active.as_ref())
         .map(|slot| slot.release_digest.clone());
-    // The newest job a person did not take back says what the vehicle should run.
-    let target = jobs
-        .iter()
-        .find(|job| job.state != JobState::Canceled)
-        .map(|job| TargetFact {
-            release_digest: job_release(job),
-            profile_id: None,
-            profile_revision: None,
-        });
+    let target = target_of(jobs);
     let blockers = if vehicle.observed.supports(AiCapability::AiDeploy) == Some(false) {
         vec!["agent_too_old".to_owned()]
     } else {

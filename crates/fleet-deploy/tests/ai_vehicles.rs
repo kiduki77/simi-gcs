@@ -675,3 +675,156 @@ async fn a_vehicle_without_a_model_has_ai_switched_on() {
     assert!(chip.enabled, "no model is not the switch turned off");
     assert_eq!(chip.model_id, None);
 }
+
+fn report_on(words: &[&str], slots: &Value, runtime: &Value) -> Value {
+    json!({
+        "capabilities": words,
+        "ai": {
+            "schema_version": 1,
+            "workloads": {"camera.detection": {"slots": slots, "runtime": runtime}}
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_rollback_leaves_the_vehicle_on_the_model_it_went_back_to() {
+    const STALE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    // The rollback payload holds the slots cached when it started, which a deploy does not refresh.
+    let cases = [
+        (&["ai_deploy", "ai_control"][..], json!(null)),
+        (&[][..], json!(null)),
+        (&["ai_deploy", "ai_control"][..], json!(STALE)),
+    ];
+    for (words, cached_previous) in cases {
+        let w = world(vec![vehicle(1, seen(report(words, &running()), 1))]).await;
+        w.insert_job("j1", "ai_model", "succeeded", None, model_payload(B), 1_000)
+            .await;
+        w.insert_job(
+            "j2",
+            "ai_rollback",
+            "succeeded",
+            None,
+            json!({"workload": "camera.detection", "from_release": STALE, "to_release": cached_previous}),
+            2_000,
+        )
+        .await;
+
+        let one = w
+            .vehicles
+            .vehicle(sysid(1), "camera.detection", false)
+            .await
+            .unwrap();
+        let case = format!("words {words:?}, cached previous {cached_previous}");
+        assert_eq!(one.status, AiStatus::Normal, "{case}");
+        assert!(one.matches_target, "{case}");
+        assert_eq!(one.target_release, None, "{case}");
+        let page = w.vehicles.fleet("camera.detection").await.unwrap();
+        assert_eq!(page.vehicles[0].status, AiStatus::Normal, "{case}");
+        assert_eq!(page.counts.needs_attention, 0, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_rollback_leaves_the_deploy_as_the_target() {
+    let slots = json!({"active": {"release_digest": B}, "previous": {"release_digest": A}});
+    let w = world(vec![vehicle(
+        1,
+        seen(report_on(&["ai_deploy"], &slots, &running()), 1),
+    )])
+    .await;
+    w.insert_job("j1", "ai_model", "succeeded", None, model_payload(B), 1_000)
+        .await;
+    w.insert_job(
+        "j2",
+        "ai_rollback",
+        "failed",
+        None,
+        json!({"workload": "camera.detection", "from_release": B, "to_release": A}),
+        2_000,
+    )
+    .await;
+
+    let one = w
+        .vehicles
+        .vehicle(sysid(1), "camera.detection", false)
+        .await
+        .unwrap();
+    assert_eq!(one.status, AiStatus::Normal);
+    assert!(one.matches_target);
+    assert_eq!(one.target_release, None);
+}
+
+#[tokio::test]
+async fn the_resource_carries_each_slot_and_the_engine_as_reported() {
+    let slots = json!({
+        "active": {
+            "release_digest": A, "model_id": "people", "version": "1.2",
+            "backend": "onnxruntime", "provider": "tensorrt", "precision": "fp16",
+            "installed_at": "2026-12-01T10:00:00Z", "test": {"passed": true, "detail": "12 ms"}
+        },
+        "previous": {
+            "release_digest": B, "installed_at": "2026-11-01T10:00:00Z",
+            "test": {"passed": false, "detail": "no boxes"}
+        }
+    });
+    let mut engine_running = running();
+    engine_running["engine"] = json!({
+        "backend": "onnxruntime", "provider": "tensorrt", "precision": "fp16",
+        "version": "1.18", "cached": true
+    });
+    let mut on_board = report_on(&["ai_deploy"], &slots, &engine_running);
+    on_board["compute"] = json!({"board": "orin-nx", "tensorrt": "8.6.2"});
+    let w = world(vec![
+        vehicle(1, seen(on_board, 1)),
+        vehicle(2, seen(report_on(&["ai_deploy"], &slots, &running()), 1)),
+    ])
+    .await;
+
+    let one = serde_json::to_value(
+        w.vehicles
+            .vehicle(sysid(1), "camera.detection", false)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        one["slots"]["active"],
+        json!({
+            "release_digest": A, "model_id": "people", "version": "1.2",
+            "backend": "onnxruntime", "provider": "tensorrt", "precision": "fp16",
+            "installed_at": "2026-12-01T10:00:00Z", "test": {"passed": true, "detail": "12 ms"}
+        })
+    );
+    assert_eq!(
+        one["slots"]["previous"]["installed_at"],
+        json!("2026-11-01T10:00:00Z")
+    );
+    assert_eq!(
+        one["slots"]["previous"]["test"],
+        json!({"passed": false, "detail": "no boxes"})
+    );
+    assert_eq!(
+        one["environment"]["engine"],
+        json!({
+            "backend": "onnxruntime", "provider": "tensorrt", "precision": "fp16",
+            "version": "8.6.2", "cached": true
+        }),
+        "the board's TensorRT version names a TensorRT engine"
+    );
+
+    let two = serde_json::to_value(
+        w.vehicles
+            .vehicle(sysid(2), "camera.detection", false)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        two["environment"]["engine"],
+        json!({
+            "backend": "onnxruntime", "provider": "tensorrt", "precision": "fp16",
+            "version": null, "cached": null
+        }),
+        "a runtime that reports no engine runs what the active model was built for"
+    );
+}

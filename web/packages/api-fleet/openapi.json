@@ -136,12 +136,60 @@
         ],
         "type": "object"
       },
+      "AiEngineView": {
+        "description": "The inference engine: what the runtime reports it runs, else what the active model was built\nfor. Names are the runtime's (`provider` is `cpu`, `cuda` or `tensorrt`).",
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cached": {
+            "description": "A TensorRT engine came from the vehicle's engine cache. Only the runtime reports it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "precision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "For TensorRT, the board's TensorRT version when the board reports one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "AiEnvironment": {
         "properties": {
           "board": {
             "type": [
               "string",
               "null"
+            ]
+          },
+          "engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiEngineView"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "gpu_temp_c": {
@@ -998,10 +1046,53 @@
         },
         "type": "object"
       },
-      "AiSlotView": {
-        "description": "The model in a slot.",
+      "AiSelfTestView": {
         "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "passed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiSlotView": {
+        "description": "The model in a slot, as the vehicle reported it.",
+        "properties": {
+          "backend": {
+            "description": "What the model was built for, in the runtime's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed_at": {
+            "description": "The vehicle's own install time text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "precision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
             "type": [
               "string",
               "null"
@@ -1009,6 +1100,17 @@
           },
           "release_digest": {
             "type": "string"
+          },
+          "test": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSelfTestView",
+                "description": "The self-test the vehicle ran on the model after installing it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "version": {
             "type": [

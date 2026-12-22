@@ -1807,8 +1807,22 @@ export interface components {
             /** @description The agent offers the switch. `false` also when it is not known. */
             supported: boolean;
         };
+        /**
+         * @description The inference engine: what the runtime reports it runs, else what the active model was built
+         *     for. Names are the runtime's (`provider` is `cpu`, `cuda` or `tensorrt`).
+         */
+        AiEngineView: {
+            backend?: string | null;
+            /** @description A TensorRT engine came from the vehicle's engine cache. Only the runtime reports it. */
+            cached?: boolean | null;
+            precision?: string | null;
+            provider?: string | null;
+            /** @description For TensorRT, the board's TensorRT version when the board reports one. */
+            version?: string | null;
+        };
         AiEnvironment: {
             board?: string | null;
+            engine?: components["schemas"]["AiEngineView"] | null;
             /** Format: double */
             gpu_temp_c?: number | null;
             /** Format: int64 */
@@ -2018,10 +2032,21 @@ export interface components {
             profile_revision?: number | null;
             state?: string | null;
         };
-        /** @description The model in a slot. */
+        AiSelfTestView: {
+            detail?: string | null;
+            passed?: boolean | null;
+        };
+        /** @description The model in a slot, as the vehicle reported it. */
         AiSlotView: {
+            /** @description What the model was built for, in the runtime's words. */
+            backend?: string | null;
+            /** @description The vehicle's own install time text. */
+            installed_at?: string | null;
             model_id?: string | null;
+            precision?: string | null;
+            provider?: string | null;
             release_digest: string;
+            test?: components["schemas"]["AiSelfTestView"] | null;
             version?: string | null;
         };
         /** @description The workload's slots as the vehicle reported them. */
