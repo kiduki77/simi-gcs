@@ -28,7 +28,24 @@ pub enum CameraMount {
 pub struct CaptureCamera {
     pub hfov_deg: f64,
     pub vfov_deg: f64,
+    /// Unknown when the registry holds only the field of view: no GSD then.
+    pub image_width_px: Option<u32>,
+    /// The photo scale (f/H) needs it. Unknown without a sensor spec.
+    pub focal_length_mm: Option<f64>,
     pub mount: CameraMount,
+}
+
+impl CaptureCamera {
+    /// The angle one pixel spans across the image, as a tangent. `None` without the pixel count.
+    pub fn ifov(&self) -> Option<f64> {
+        self.image_width_px
+            .map(|width| 2.0 * tan_half(self.hfov_deg) / f64::from(width))
+    }
+}
+
+/// `tan(fov / 2)` of a field of view in degrees.
+pub fn tan_half(fov_deg: f64) -> f64 {
+    (fov_deg.to_radians() / 2.0).tan()
 }
 
 /// `Mixed`: roll and pitch are earth-referenced and yaw is vehicle-referenced. `Unknown` is turned
@@ -45,6 +62,9 @@ pub enum GimbalFrame {
 pub struct GimbalAttitude {
     pub q: Quaternion,
     pub frame: GimbalFrame,
+    /// The turn rate between the samples around it, on the gimbal's own axes. `None` when the
+    /// gimbal channel was not dense enough to tell.
+    pub rate_rad_s: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

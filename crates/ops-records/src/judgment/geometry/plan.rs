@@ -111,6 +111,12 @@ impl PlanLine {
         dist(self.start, self.end)
     }
 
+    /// The planned altitude at `t` metres from the start, held at the ends.
+    pub fn altitude_at(&self, t: f64) -> f64 {
+        let k = (t / self.length_m().max(1e-9)).clamp(0.0, 1.0);
+        self.start_alt_m + k * (self.end_alt_m - self.start_alt_m)
+    }
+
     pub fn along(&self, p: Xy) -> f64 {
         let ([x0, y0], [x1, y1]) = (self.start, self.end);
         ((p[0] - x0) * (x1 - x0) + (p[1] - y0) * (y1 - y0)) / self.length_m().max(1e-9)
@@ -665,6 +671,7 @@ pub(super) fn median(mut values: Vec<f64>) -> Option<f64> {
     })
 }
 
+/// Python's `math.dist`.
 pub(super) fn dist(a: Xy, b: Xy) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    super::py_hypot(&[a[0] - b[0], a[1] - b[1]])
 }

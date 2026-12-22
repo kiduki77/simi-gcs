@@ -62,6 +62,21 @@ impl PrincipalAxisGrid {
         self.nx * self.ny
     }
 
+    pub fn cell_m2(&self) -> f64 {
+        self.resolution_m * self.resolution_m
+    }
+
+    /// The frame metres of the window's cell centres, row-major in the window.
+    pub fn centres(&self, window: &Window) -> Vec<Xy> {
+        let mut out = Vec::with_capacity(window.len());
+        for row in window.rows.clone() {
+            for col in window.cols.clone() {
+                out.push(self.centre(row as f64, col as f64));
+            }
+        }
+        out
+    }
+
     pub fn to_uv(&self, x: f64, y: f64) -> (f64, f64) {
         let (c, s) = (self.angle_rad.cos(), self.angle_rad.sin());
         (c * x + s * y, -s * x + c * y)
@@ -370,6 +385,23 @@ fn outline(points: &[Xy]) -> Vec<Xy> {
             .flat_map(|&p| circle(p, MIN_RESOLUTION_M).exterior)
             .collect(),
     }
+}
+
+/// The area (m²) of the box around the points on axes turned by `angle_rad`. It sizes the cell
+/// visits before the grid is laid.
+pub fn window_m2(angle_rad: f64, points: &[Xy]) -> f64 {
+    let (c, s) = (angle_rad.cos(), angle_rad.sin());
+    let (mut umin, mut umax, mut vmin, mut vmax) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for &[x, y] in points {
+        let (u, v) = (c * x + s * y, -s * x + c * y);
+        (umin, umax, vmin, vmax) = (umin.min(u), umax.max(u), vmin.min(v), vmax.max(v));
+    }
+    (umax - umin) * (vmax - vmin)
 }
 
 /// The long-side direction of the area's minimum-area rectangle (radians from +x,
