@@ -1,7 +1,6 @@
 //! Each vehicle's AI as the GCS sees it (DEP-16 to DEP-19): the fleet list, one vehicle, the log
 //! tail, and the operator's switch, over a fake registry and agents.
 
-#[allow(dead_code)]
 mod ai_support;
 
 use std::sync::{Arc, Mutex};
@@ -32,7 +31,7 @@ fn seen(report: Value, age_s: u64) -> AiObserved {
     }
 }
 
-fn report(words: &[&str], runtime: Value) -> Value {
+fn report(words: &[&str], runtime: &Value) -> Value {
     json!({
         "capabilities": words,
         "ai": {
@@ -308,7 +307,7 @@ fn model_payload(release: &str) -> Value {
 async fn a_switch_is_recorded_with_its_audit_row_before_the_vehicle_is_asked() {
     let w = world(vec![vehicle(
         1,
-        seen(report(&["ai_control"], running()), 1),
+        seen(report(&["ai_control"], &running()), 1),
     )])
     .await;
     *w.port.store.lock().unwrap() = Some(w.store.clone());
@@ -356,7 +355,7 @@ async fn a_switch_is_recorded_with_its_audit_row_before_the_vehicle_is_asked() {
 async fn a_switch_the_vehicle_never_gets_stays_recorded_as_failed() {
     let w = world(vec![vehicle(
         1,
-        seen(report(&["ai_control"], running()), 1),
+        seen(report(&["ai_control"], &running()), 1),
     )])
     .await;
     *w.port.switch_answer.lock().unwrap() = Err(AgentCallError::Unreachable);
@@ -387,7 +386,7 @@ async fn a_switch_the_vehicle_never_gets_stays_recorded_as_failed() {
 async fn each_switch_replaces_the_record_with_its_own_outcome() {
     let w = world(vec![vehicle(
         1,
-        seen(report(&["ai_control"], running()), 1),
+        seen(report(&["ai_control"], &running()), 1),
     )])
     .await;
     let first = w
@@ -419,9 +418,9 @@ async fn each_switch_replaces_the_record_with_its_own_outcome() {
 async fn switches_the_vehicle_cannot_take_are_refused_and_leave_nothing() {
     let w = world(vec![
         vehicle(1, AiObserved::NoCompanion),
-        vehicle(2, seen(report(&["ai_deploy"], running()), 1)),
+        vehicle(2, seen(report(&["ai_deploy"], &running()), 1)),
         vehicle(3, AiObserved::Never),
-        vehicle(4, seen(report(&["ai_control"], running()), 1)),
+        vehicle(4, seen(report(&["ai_control"], &running()), 1)),
     ])
     .await;
     *w.port.asked.lock().unwrap() = Some(Asked::Unreachable);
@@ -464,11 +463,11 @@ async fn switches_the_vehicle_cannot_take_are_refused_and_leave_nothing() {
 async fn the_fleet_list_judges_every_vehicle_most_urgent_first() {
     let failed = json!({"state": "failed", "last_error": "cuda oom"});
     let w = world(vec![
-        vehicle(1, seen(report(&[], running()), 1)),
-        vehicle(2, seen(report(&[], running()), 31)),
+        vehicle(1, seen(report(&[], &running()), 1)),
+        vehicle(2, seen(report(&[], &running()), 31)),
         vehicle(3, AiObserved::Never),
         vehicle(4, AiObserved::NoCompanion),
-        vehicle(5, seen(report(&[], failed), 2)),
+        vehicle(5, seen(report(&[], &failed), 2)),
     ])
     .await;
 
@@ -511,7 +510,7 @@ async fn the_fleet_list_judges_every_vehicle_most_urgent_first() {
 
 #[tokio::test]
 async fn deploy_jobs_set_the_status_and_the_target() {
-    let w = world(vec![vehicle(1, seen(report(&[], running()), 1))]).await;
+    let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     w.insert_job(
         "j1",
         "ai_model",
@@ -529,7 +528,7 @@ async fn deploy_jobs_set_the_status_and_the_target() {
     assert_eq!(one.status, AiStatus::Installing);
     assert_eq!(one.recent_jobs.len(), 1);
 
-    let w = world(vec![vehicle(1, seen(report(&[], running()), 1))]).await;
+    let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     w.insert_job(
         "j1",
         "ai_model",
@@ -548,7 +547,7 @@ async fn deploy_jobs_set_the_status_and_the_target() {
     assert_eq!(one.target_release.as_deref(), Some(B));
     assert!(!one.matches_target);
 
-    let w = world(vec![vehicle(1, seen(report(&[], running()), 1))]).await;
+    let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     w.insert_job("j1", "ai_model", "failed", None, model_payload(B), 1_000)
         .await;
     w.insert_job(
@@ -571,7 +570,7 @@ async fn deploy_jobs_set_the_status_and_the_target() {
         "a rollback to the running model settles it"
     );
 
-    let w = world(vec![vehicle(1, seen(report(&[], running()), 1))]).await;
+    let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     w.insert_job("j1", "ai_model", "canceled", None, model_payload(B), 1_000)
         .await;
     let one = w
@@ -588,7 +587,7 @@ async fn deploy_jobs_set_the_status_and_the_target() {
 
 #[tokio::test]
 async fn asking_again_reports_how_the_ask_went() {
-    let w = world(vec![vehicle(1, seen(report(&[], running()), 1))]).await;
+    let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     *w.port.asked.lock().unwrap() = Some(Asked::TimedOut);
     let one = w
         .vehicles
@@ -613,8 +612,8 @@ async fn asking_again_reports_how_the_ask_went() {
 #[tokio::test]
 async fn logs_come_from_an_agent_that_offers_them() {
     let w = world(vec![
-        vehicle(1, seen(report(&["ai_logs"], running()), 1)),
-        vehicle(2, seen(report(&[], running()), 1)),
+        vehicle(1, seen(report(&["ai_logs"], &running()), 1)),
+        vehicle(2, seen(report(&[], &running()), 1)),
         vehicle(3, AiObserved::NoCompanion),
     ])
     .await;
@@ -653,7 +652,7 @@ async fn logs_come_from_an_agent_that_offers_them() {
 async fn the_chip_follows_the_operator_switch() {
     let w = world(vec![vehicle(
         1,
-        seen(report(&["ai_control"], running()), 1),
+        seen(report(&["ai_control"], &running()), 1),
     )])
     .await;
     let chip = w.vehicles.chip(sysid(1)).await.unwrap();
