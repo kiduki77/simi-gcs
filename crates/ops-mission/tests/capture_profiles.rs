@@ -8,7 +8,7 @@ mod upload_support;
 
 use building_support::FakeBuildings;
 use ops_mission::PlanIssueCode;
-use ops_mission::plan::{AltitudeFrame, PhotoTrigger, PlanPoint};
+use ops_mission::plan::{AltitudeFrame, MissionPlan, PhotoTrigger, PlanPoint};
 use ops_mission::survey::capture_quality::{CaptureQuality, SurfaceKind, SurfaceStat};
 use ops_mission::survey::profiles::{ProfileTag, compose};
 use ops_mission::survey::world_capture::{
@@ -18,7 +18,8 @@ use ops_mission::{PlanIssue, validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use simi_geo::{LonLat, to_utmk};
-use upload_support::{HOME, ground};
+use simi_mavlink::Firmware;
+use upload_support::{HOME, ground, step, takeoff};
 
 const METRES: f64 = 0.001;
 const ANGLE: f64 = 20.0;
@@ -668,4 +669,43 @@ async fn no_profile_is_refused() {
     .await
     .expect_err("refused");
     assert_eq!(refused.code, PlanIssueCode::CaptureProfilesUnsupported);
+}
+
+/// A building's rings fly in one sortie that never splits, so its item count decides whether a
+/// tall building can be captured at all. The count is the one the vehicle receives: a ring's
+/// lines join end to end and keep one gimbal heading, so each adds about one waypoint.
+#[tokio::test]
+async fn sortie_items_are_the_items_the_sortie_expands_to() {
+    let mut case = cases("buildings")[0].clone();
+    case.targets.gsd_m_per_px = 0.005;
+    let mut building = case.buildings[0].clone();
+    building.height_m = 60.0;
+    let planned = plan(
+        &case,
+        intent(&case, vec![orbit(&building)], json!({ "kind": "fixed" })),
+    )
+    .await;
+    let path = planned.step.path.as_ref().expect("planned");
+    assert_eq!(path.sorties.len(), 1, "no battery, one sortie");
+
+    let plan: MissionPlan = serde_json::from_value(json!({
+        "version": 1, "name": "rings", "fences": [],
+        "safety": { "rtl_alt_m": 80.0 },
+        "head": [
+            takeoff(80.0),
+            step("capture", json!({
+                "kind": "intent",
+                "intent": { "kind": "world_capture", "intent": planned.step.intent, "path": path },
+            })),
+        ],
+        "lanes": [],
+        "tail": [step("end", json!({ "kind": "rtl" }))],
+    }))
+    .expect("a plan");
+    let mission = ops_mission::expand(&plan, Firmware::Px4, None, HOME).expect("the rings expand");
+    assert_eq!(
+        path.sorties[0].items as usize,
+        mission.items.len(),
+        "takeoff, the rings and the return"
+    );
 }

@@ -41,6 +41,7 @@ use super::world_capture::{
     WorldCaptureStep, check_intent, grid_passes, grounds, lonlat, pass_photos,
 };
 use super::{MAX_PHOTOS, issue, out_of_range, plan_point};
+use crate::expand::pass_item_count;
 use crate::http::blocking;
 use crate::plan::{AltitudeFrame, BatteryReserve, PhotoTrigger, PlanAltitude};
 use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
@@ -109,7 +110,7 @@ pub struct CaptureSegment {
 pub struct SortieSplit {
     pub first_pass: u32,
     pub passes: u32,
-    /// The mission items it needs at most, takeoff and return included.
+    /// The mission items it expands to, takeoff and return included.
     pub items: u32,
     /// Takeoff to landing at home, by the flight model. `null` without a battery.
     pub estimated_s: Option<f64>,
@@ -583,7 +584,7 @@ fn split(
     let usable_s =
         battery.map(|b| b.flight_time_s * (100.0 - f64::from(b.reserve.min_percent)) / 100.0);
     let judge = |chunks: &[Chunk]| -> Result<Option<f64>, PlanIssue> {
-        let items = items(chunks);
+        let items = items(kept, chunks);
         if items > MAX_MISSION_ITEMS {
             return Err(issue(
                 PlanIssueCode::SortieOverBattery,
@@ -633,12 +634,37 @@ fn split(
     Ok(sorties)
 }
 
-/// The mission items `chunks` need at most: per pass its speed, gimbal and trigger on and off,
-/// per line a gimbal turn and its two ends, and the sortie's takeoff and return.
-fn items(chunks: &[Chunk]) -> usize {
-    let mut passes: Vec<usize> = chunks.iter().map(|(n, _)| *n).collect();
-    passes.dedup();
-    SORTIE_ITEMS + 4 * passes.len() + 3 * chunks.iter().map(|(_, lines)| lines.len()).sum::<usize>()
+/// The mission items `chunks` expand to, the sortie's takeoff and return included.
+fn items(kept: &[Flown], chunks: &[Chunk]) -> usize {
+    SORTIE_ITEMS
+        + sortie_passes(kept, chunks)
+            .iter()
+            .map(|(_, pass)| pass_item_count(pass))
+            .sum::<usize>()
+}
+
+/// The passes `chunks` fly, consecutive chunks of one pass flying as one pass.
+fn sortie_passes(kept: &[Flown], chunks: &[Chunk]) -> Vec<(ProfileTag, CapturePass)> {
+    let mut passes: Vec<(ProfileTag, CapturePass)> = Vec::new();
+    let mut last: Option<usize> = None;
+    for (n, lines) in chunks {
+        let f = &kept[*n];
+        match last {
+            Some(m) if m == *n => {
+                let (_, pass) = passes.last_mut().expect("a pass to extend");
+                pass.lines.extend_from_slice(&f.pass.lines[lines.clone()]);
+            }
+            _ => passes.push((
+                f.profile,
+                CapturePass {
+                    lines: f.pass.lines[lines.clone()].to_vec(),
+                    ..f.pass.clone()
+                },
+            )),
+        }
+        last = Some(*n);
+    }
+    passes
 }
 
 /// Takeoff at home, the chunks' lines in order, and back home to land: at the cruise speed, and
@@ -702,28 +728,14 @@ fn rebuild(
     } in sorties
     {
         let first = passes.len();
-        let mut last: Option<usize> = None;
-        for (n, lines) in chunks {
-            let f = &kept[*n];
-            match last {
-                Some(m) if m == *n => {
-                    let pass = passes.last_mut().expect("a pass to extend");
-                    pass.lines.extend_from_slice(&f.pass.lines[lines.clone()]);
-                }
-                _ => {
-                    passes.push(CapturePass {
-                        lines: f.pass.lines[lines.clone()].to_vec(),
-                        ..f.pass.clone()
-                    });
-                    profiles.push(f.profile);
-                }
-            }
-            last = Some(*n);
+        for (profile, pass) in sortie_passes(kept, chunks) {
+            profiles.push(profile);
+            passes.push(pass);
         }
         splits.push(SortieSplit {
             first_pass: count(first),
             passes: count(passes.len() - first),
-            items: count(items(chunks)),
+            items: count(items(kept, chunks)),
             estimated_s: *estimated_s,
         });
     }

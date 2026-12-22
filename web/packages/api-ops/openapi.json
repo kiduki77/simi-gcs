@@ -14868,7 +14868,7 @@
             "type": "integer"
           },
           "items": {
-            "description": "The mission items it needs at most, takeoff and return included.",
+            "description": "The mission items it expands to, takeoff and return included.",
             "format": "int32",
             "minimum": 0,
             "type": "integer"

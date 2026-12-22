@@ -6587,7 +6587,7 @@ export interface components {
             first_pass: number;
             /**
              * Format: int32
-             * @description The mission items it needs at most, takeoff and return included.
+             * @description The mission items it expands to, takeoff and return included.
              */
             items: number;
             /** Format: int32 */
