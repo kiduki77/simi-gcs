@@ -462,6 +462,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/endurance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimates one lane's flight time and landing battery for the vehicle's linked design. A plan
+         *     that does not expand, and an estimate that cannot be made, are 200s that say so.
+         */
+        post: operations["estimate_endurance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/firmware-support": {
         parameters: {
             query?: never;
@@ -3097,6 +3117,124 @@ export interface components {
          * @enum {string}
          */
         EndReason: "disarm" | "disarm_unseen" | "unknown";
+        Endurance: {
+            /** @description The weaker grade of the battery capacity and the hover current. */
+            basis: components["schemas"]["EnduranceBasis"];
+            /**
+             * Format: double
+             * @description Takeoff to touchdown.
+             */
+            flight_s: number;
+            /**
+             * Format: double
+             * @description Battery left at touchdown, percent of its capacity. Below 0 when it runs out first.
+             */
+            reserve_pct: number;
+            vehicle_speed: components["schemas"]["EnduranceVehicleSpeed"];
+        };
+        /**
+         * @description An evidence grade of a design value, weakest first.
+         * @enum {string}
+         */
+        EnduranceBasis: "estimated" | "datasheet" | "log_calibrated" | "test_verified";
+        /** @description Why there is no estimate. */
+        EnduranceNotJudged: {
+            /** @enum {string} */
+            reason: "no_design";
+        } | {
+            /** @enum {string} */
+            reason: "battery_unknown";
+        } | {
+            /** @enum {string} */
+            reason: "battery_arrangement_unknown";
+        } | {
+            /** @enum {string} */
+            reason: "capacity_unknown";
+        } | {
+            /** @enum {string} */
+            reason: "hover_current_unknown";
+        } | {
+            /** @enum {string} */
+            reason: "no_takeoff";
+        } | {
+            item: number;
+            /** @enum {string} */
+            reason: "altitude_not_relative";
+        } | {
+            /** Format: int32 */
+            command: number;
+            item: number;
+            /** @enum {string} */
+            reason: "command_unknown";
+        } | {
+            item: number;
+            /** @enum {string} */
+            reason: "endless";
+        } | {
+            /** @enum {string} */
+            reason: "never_lands";
+        } | {
+            item: number;
+            /** @enum {string} */
+            reason: "wind_exceeds_speed";
+        } | {
+            /** @enum {string} */
+            reason: "too_long";
+        };
+        EnduranceRequest: {
+            firmware: components["schemas"]["MissionFirmware"];
+            /** @description `null` for a plan without lanes. */
+            lane?: string | null;
+            launch: components["schemas"]["PlanPoint"];
+            plan: components["schemas"]["MissionPlan"];
+            /**
+             * Format: int32
+             * @description The vehicle whose design is used, 1 to 250.
+             */
+            sysid: number;
+            wind?: components["schemas"]["EnduranceWind"] | null;
+        };
+        EnduranceResult: {
+            endurance: components["schemas"]["Endurance"];
+            /** @enum {string} */
+            outcome: "estimated";
+            /**
+             * Format: double
+             * @description The plan's battery reserve, or 20 when it sets none.
+             */
+            reserve_floor_pct: number;
+            warning?: components["schemas"]["EnduranceWarning"] | null;
+        } | (components["schemas"]["EnduranceNotJudged"] & {
+            /** @enum {string} */
+            outcome: "not_judged";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            /** @enum {string} */
+            outcome: "rejected";
+        };
+        /** @enum {string} */
+        EnduranceSpeedSource: "design" | "firmware_default";
+        /** @description The speed legs fly at until the mission changes it. */
+        EnduranceVehicleSpeed: {
+            /** Format: double */
+            mps: number;
+            source: components["schemas"]["EnduranceSpeedSource"];
+        };
+        /** @enum {string} */
+        EnduranceWarning: "exhausted" | "below_reserve";
+        /** @description A steady wind over the whole flight. */
+        EnduranceWind: {
+            /**
+             * Format: double
+             * @description 0 to under 360, clockwise from true north, where the wind comes from.
+             */
+            from_deg: number;
+            /**
+             * Format: double
+             * @description 0 to 30.
+             */
+            speed_mps: number;
+        };
         /** @description The body of every error response. */
         ErrorEnvelope: {
             code: string;
@@ -8714,6 +8852,61 @@ export interface operations {
             };
             /** @description `invalid_mission` with the plan's `issues`, `invalid_mission_name` or `invalid_folder` */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    estimate_endurance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnduranceRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnduranceResult"];
+                };
+            };
+            /** @description `unprocessable_entity`: a sysid outside 1 to 250 or a wind out of range */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `service_unavailable`: the linked design could not be read */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
