@@ -1,0 +1,8 @@
+[package]
+name = "pilot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ops-api = { path = "../ops-api" }
