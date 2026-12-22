@@ -120,8 +120,15 @@ pub enum PlanIssueCode {
     SurveyTooManyPhotos,
     /// The target GSD needs altitude `params.alt_m`, outside `params.min`..=`params.max`.
     SurveyAltitudeOutOfRange,
-    /// A world capture plans `params.count` capture profiles; this build plans exactly one.
+    /// A world capture names no capture profile (`params.count` 0).
     CaptureProfilesUnsupported,
+    /// A world capture's quality guided revisit names `params.request`, a reshoot request the
+    /// operator has not approved (G4-34). Only approved reshoots fly.
+    ReshootNotApproved,
+    /// A part of a world capture that cannot be split, one grid line or one building's rings or
+    /// facade, needs `params.needed_s` of flight, over the `params.usable_s` its battery gives
+    /// above the reserve, or `params.items` mission items, over `params.max`.
+    SortieOverBattery,
     /// The pass `params.pass` needs a photo every `params.photo_distance_m`, closer than the
     /// camera's `params.min_distance_m`.
     CaptureTriggerTooFast,
@@ -168,6 +175,9 @@ pub enum PlanIssueCode {
     /// is `params.agl_m` above the ground, over the limit `params.limit_m` (spec C-9). Upload
     /// needs an approval number.
     AboveAltitudeLimit,
+    /// The altitude limit setting could not be read, so the plan's heights were not judged
+    /// against it (spec C-9). Upload refuses until it can be read.
+    AltitudeLimitUnknown,
     /// Warning. The flight has a world capture and the vehicle's GPS fix is `params.fix`
     /// (`unknown` when never observed or stale), not RTK fixed. The photos get metre-level
     /// positions, so the world built from them is less accurate (MIS-34).

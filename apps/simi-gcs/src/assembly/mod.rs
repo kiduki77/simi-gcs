@@ -416,7 +416,11 @@ pub fn assemble(
         .nest(OPS_API, terrain::follow_routes(terrain))
         .nest(
             OPS_API,
-            terrain::world_capture_routes(terrain, Arc::clone(&buildings)),
+            terrain::world_capture_routes(
+                terrain,
+                Arc::clone(&buildings),
+                Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
+            ),
         )
         .nest(OPS_API, ops_mission::buildings::routes(buildings))
         .nest(OPS_API, spatial::routes(&spatial))

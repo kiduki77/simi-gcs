@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 use super::capture_quality::CaptureQuality;
+use super::profiles::ProfileTag;
 use super::world_capture::{CaptureTrigger, ExposureHint, WorldCaptureIntent};
 use crate::plan::{PlanPoint, SurveyCamera};
 
@@ -25,6 +26,20 @@ pub struct CaptureManifest {
     /// less accurate, not refused.
     pub rtk_expected: bool,
     pub quality: CaptureQuality,
+    /// The profiles the capture flies, in flight order (MIS-47).
+    pub profiles: Vec<ProfileTag>,
+    /// `null` in a plan. An upload record names the sortie its flight is.
+    #[serde(default)]
+    pub sortie: Option<SortieOf>,
+}
+
+/// One sortie of a capture split for the battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SortieOf {
+    /// From 0.
+    pub index: u32,
+    pub count: u32,
 }
 
 /// Names the intent a manifest was planned for. The same intent always gives the same digest.

@@ -1340,6 +1340,31 @@
         ],
         "type": "object"
       },
+      "CaptureBattery": {
+        "additionalProperties": false,
+        "description": "The battery a capture is split for. The flight time is the vehicle's on a full battery at\ncruise, the reserve the mission safety profile's (G4-22).",
+        "properties": {
+          "cruise_speed_mps": {
+            "description": "1 to 20 m/s, the speed every leg without a time trigger flies.",
+            "format": "double",
+            "type": "number"
+          },
+          "flight_time_s": {
+            "description": "60 to 7200 s.",
+            "format": "double",
+            "type": "number"
+          },
+          "reserve": {
+            "$ref": "#/components/schemas/BatteryReserve"
+          }
+        },
+        "required": [
+          "flight_time_s",
+          "cruise_speed_mps",
+          "reserve"
+        ],
+        "type": "object"
+      },
       "CaptureLine": {
         "additionalProperties": false,
         "description": "One line, flown from `from` to `to` with the gimbal `gimbal_yaw_deg` from the nose.",
@@ -1420,12 +1445,30 @@
             "description": "SHA-256 of the intent's JSON, hex.",
             "type": "string"
           },
+          "profiles": {
+            "description": "The profiles the capture flies, in flight order (MIS-47).",
+            "items": {
+              "$ref": "#/components/schemas/ProfileTag"
+            },
+            "type": "array"
+          },
           "quality": {
             "$ref": "#/components/schemas/CaptureQuality"
           },
           "rtk_expected": {
             "description": "Always true: a world is rebuilt from RTK positions. Without an RTK fix the world is\nless accurate, not refused.",
             "type": "boolean"
+          },
+          "sortie": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortieOf",
+                "description": "`null` in a plan. An upload record names the sortie its flight is."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "trigger": {
             "$ref": "#/components/schemas/CaptureTrigger"
@@ -1439,7 +1482,8 @@
           "expected_photos",
           "ground_checks",
           "rtk_expected",
-          "quality"
+          "quality",
+          "profiles"
         ],
         "type": "object"
       },
@@ -1497,7 +1541,7 @@
             "$ref": "#/components/schemas/CaptureManifest"
           },
           "passes": {
-            "description": "In flight order.",
+            "description": "In flight order, every sortie's.",
             "items": {
               "$ref": "#/components/schemas/CapturePass"
             },
@@ -1506,12 +1550,28 @@
           "planned_for": {
             "$ref": "#/components/schemas/WorldCaptureIntent",
             "description": "The intent the planner was given."
+          },
+          "segments": {
+            "description": "The passes of each profile, in flight order.",
+            "items": {
+              "$ref": "#/components/schemas/CaptureSegment"
+            },
+            "type": "array"
+          },
+          "sorties": {
+            "description": "The passes each flight takes, in flight order. One when the intent names no battery.",
+            "items": {
+              "$ref": "#/components/schemas/SortieSplit"
+            },
+            "type": "array"
           }
         },
         "required": [
           "planned_for",
           "passes",
-          "manifest"
+          "manifest",
+          "segments",
+          "sorties"
         ],
         "type": "object"
       },
@@ -1539,6 +1599,29 @@
               }
             ],
             "description": "One nadir grid."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GridSpec",
+                "description": "Two nadir grids, the second's lines across the first's."
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "cross_grid"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "Two nadir grids, the second's lines across the first's."
           },
           {
             "description": "The nadir grid and four oblique grids, the camera `pitch_deg` below the horizon and facing\neach of `headings` (degrees clockwise from true north).",
@@ -1594,6 +1677,25 @@
               }
             ],
             "description": "Rings around one building at several heights, and facade passes on chosen walls (MIS-39)."
+          },
+          {
+            "description": "The views of a reshoot request the operator approved (G4-34).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "quality_guided_revisit"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/ReshootRequestId"
+              }
+            },
+            "required": [
+              "request",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -1639,6 +1741,39 @@
           "gaps",
           "expected_photos",
           "meets_targets"
+        ],
+        "type": "object"
+      },
+      "CaptureSegment": {
+        "additionalProperties": false,
+        "description": "The passes of one profile, consecutive in the path.",
+        "properties": {
+          "first_pass": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "merged_photos": {
+            "description": "The profile's photos an earlier pass already takes.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "passes": {
+            "description": "0 when every pass of the profile was already flown by an earlier one.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ProfileTag"
+          }
+        },
+        "required": [
+          "profile",
+          "first_pass",
+          "passes",
+          "merged_photos"
         ],
         "type": "object"
       },
@@ -11100,6 +11235,8 @@
           "survey_too_many_photos",
           "survey_altitude_out_of_range",
           "capture_profiles_unsupported",
+          "reshoot_not_approved",
+          "sortie_over_battery",
           "capture_trigger_too_fast",
           "structure_clearance_violation",
           "share_grid_invalid",
@@ -11113,6 +11250,7 @@
           "too_many_rally_points",
           "rally_alt_not_whole",
           "above_altitude_limit",
+          "altitude_limit_unknown",
           "world_accuracy_low",
           "capture_capability_unchecked",
           "patrol_loop_needs_battery_action",
@@ -11430,12 +11568,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PlanPoint",
-                "description": "The home a `fixed` altitude is above. `null` when following the terrain, and for\nbuilding rings, which fly above sea level."
+                "description": "The home a `fixed` altitude is above. `null` when following the terrain, and when only\nbuilding rings fly, above sea level."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "issues": {
+            "description": "What upload will ask about: `above_altitude_limit` per profile, with an approval number,\nor `altitude_limit_unknown`.",
+            "items": {
+              "$ref": "#/components/schemas/PlanIssue"
+            },
+            "type": "array"
           },
           "photos": {
             "description": "Where each photo is taken, every pass in flight order.",
@@ -11446,12 +11591,13 @@
           },
           "step": {
             "$ref": "#/components/schemas/WorldCaptureStep",
-            "description": "Ready to put in a plan as `MissionIntent::WorldCapture`. Its manifest carries the quality\nreport."
+            "description": "Ready to put in a plan as `MissionIntent::WorldCapture`, flying the first sortie. Each\nother sortie is the same step with its `sortie`. Its manifest carries the quality report."
           }
         },
         "required": [
           "step",
-          "photos"
+          "photos",
+          "issues"
         ],
         "type": "object"
       },
@@ -11752,6 +11898,44 @@
         "required": [
           "warning",
           "ack_required"
+        ],
+        "type": "object"
+      },
+      "ProfileTag": {
+        "description": "A capture profile, by kind, in flight order.",
+        "enum": [
+          "nadir",
+          "cross_grid",
+          "five_dir_oblique",
+          "building_orbit",
+          "quality_guided_revisit"
+        ],
+        "type": "string"
+      },
+      "ProfileViews": {
+        "additionalProperties": false,
+        "description": "What one profile's photos saw of one surface.",
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/ProfileTag"
+          },
+          "samples_seen": {
+            "description": "The surface's samples at least one of its photos sees.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "views": {
+            "description": "Its photos' sightings of the surface's samples, summed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profile",
+          "samples_seen",
+          "views"
         ],
         "type": "object"
       },
@@ -12938,6 +13122,11 @@
           "rtl",
           "land"
         ],
+        "type": "string"
+      },
+      "ReshootRequestId": {
+        "description": "Chosen by whoever makes the request. Written as a lowercase hyphenated UUID.",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "type": "string"
       },
       "ResumePlan": {
@@ -14818,6 +15007,28 @@
         ],
         "type": "object"
       },
+      "SortieOf": {
+        "additionalProperties": false,
+        "description": "One sortie of a capture split for the battery.",
+        "properties": {
+          "count": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "index": {
+            "description": "From 0.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "count"
+        ],
+        "type": "object"
+      },
       "SortiePage": {
         "description": "A page of held sorties, or `unavailable` when the index could not be read.",
         "oneOf": [
@@ -15077,6 +15288,42 @@
           "unknown"
         ],
         "type": "string"
+      },
+      "SortieSplit": {
+        "additionalProperties": false,
+        "description": "One flight of a capture: consecutive passes of the path.",
+        "properties": {
+          "estimated_s": {
+            "description": "Takeoff to landing at home, by the flight model. `null` without a battery.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "first_pass": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "description": "The mission items it expands to, takeoff and return included.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "passes": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_pass",
+          "passes",
+          "items"
+        ],
+        "type": "object"
       },
       "SortieSummary": {
         "description": "A held sortie in a list.",
@@ -15624,6 +15871,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "profiles": {
+            "description": "Every profile the capture flies, in flight order, and what its photos saw of this surface.",
+            "items": {
+              "$ref": "#/components/schemas/ProfileViews"
+            },
+            "type": "array"
+          },
           "side_overlap": {
             "description": "The lowest of the passes' side overlaps. For walls, between rings and rows one above the\nother, 1 when one band covers the wall. For roofs 0: one ring per building sees a roof.",
             "format": "double",
@@ -15634,7 +15888,8 @@
           "kind",
           "front_overlap",
           "side_overlap",
-          "min_views"
+          "min_views",
+          "profiles"
         ],
         "type": "object"
       },
@@ -18312,6 +18567,17 @@
           "altitude": {
             "$ref": "#/components/schemas/AltitudeMode"
           },
+          "battery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureBattery",
+                "description": "The battery that splits the capture into sorties. Left out, one sortie flies it all."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "camera": {
             "$ref": "#/components/schemas/SurveyCamera"
           },
@@ -18326,7 +18592,7 @@
             "type": "array"
           },
           "profiles": {
-            "description": "One grid profile, or one building ring profile per building. Combinations come with G4-33.",
+            "description": "Flown in the order nadir, cross grid, five-direction oblique, building rings, revisit,\nwhatever order they are listed in.",
             "items": {
               "$ref": "#/components/schemas/CaptureProfile"
             },
@@ -18445,6 +18711,12 @@
                 "type": "null"
               }
             ]
+          },
+          "sortie": {
+            "description": "The sortie of the path this step flies, from 0. A sortie the path does not have is not\nplanned.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -20934,7 +21206,7 @@
             "session": []
           }
         ],
-        "summary": "Plans a world capture of one site: its passes, its photo points, the quality report, and the\nplan step that flies them with its capture manifest. Building rings are judged against the\nbuildings kept on this PC. Reshoots do not come in here (G4-34)."
+        "summary": "Plans a world capture of one site from its profiles together: its passes, its photo points,\nthe quality report, the sorties, and the plan step that flies them with its capture manifest.\nBuilding rings are judged against the buildings kept on this PC. A revisit flies only an\napproved reshoot (G4-34)."
       }
     },
     "/api/ops/v1/missions/world-capture/buildings": {

@@ -11,8 +11,9 @@ use ops_mission::buildings::{
 };
 use ops_mission::plan::MissionPlan;
 use ops_mission::survey::capture_quality::SurfaceKind;
+use ops_mission::survey::profiles::compose;
 use ops_mission::survey::world_capture::{
-    CapturePass, PassView, PlannedWorldCapture, WorldCaptureRequest, plan_world_capture,
+    CapturePass, PassView, PlannedWorldCapture, WorldCaptureRequest,
 };
 use ops_mission::{Checks, PlanIssue, PlanIssueCode, validate};
 use safety_support::Vehicle;
@@ -80,7 +81,7 @@ async fn plan(buildings: &FakeBuildings, intent: Value) -> Result<PlannedWorldCa
         intent: serde_json::from_value(intent).expect("an intent"),
         home: Some(upload_support::HOME),
     };
-    plan_world_capture(&buildings.world(&world.terrain), request).await
+    compose(&buildings.world(&world.terrain), request).await
 }
 
 fn passes(planned: &PlannedWorldCapture) -> &[CapturePass] {
@@ -607,17 +608,37 @@ async fn quality_reports_facade_gsd() {
 }
 
 #[tokio::test]
-async fn rings_with_a_grid_profile_wait_for_g4_33() {
-    let refused = plan(
+async fn rings_fly_after_a_grid_profile() {
+    let planned = plan(
         &FakeBuildings::none_around(),
         intent(json!([
-            { "kind": "nadir", "angle_deg": 0.0 },
             orbit(building_a(), STANDOFF, json!([])),
+            { "kind": "nadir", "angle_deg": 0.0 },
         ])),
     )
     .await
-    .expect_err("refused");
-    assert_eq!(refused.code, PlanIssueCode::CaptureProfilesUnsupported);
+    .expect("planned");
+    let views: Vec<PassView> = passes(&planned).iter().map(|p| p.view).collect();
+    assert_eq!(views[0], PassView::Nadir, "{views:?}");
+    assert!(
+        views[1..].iter().all(|v| *v != PassView::Nadir),
+        "{views:?}"
+    );
+    let kinds: Vec<SurfaceKind> = planned
+        .step
+        .path
+        .as_ref()
+        .expect("planned")
+        .manifest
+        .quality
+        .surfaces
+        .iter()
+        .map(|s| s.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [SurfaceKind::Ground, SurfaceKind::Roof, SurfaceKind::Facade]
+    );
 }
 
 fn capture_plan(planned: &PlannedWorldCapture) -> MissionPlan {
