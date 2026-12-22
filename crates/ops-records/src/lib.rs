@@ -19,6 +19,7 @@ pub mod inefficiency;
 mod lineage;
 pub mod listing;
 mod message_log;
+pub mod patrol_runs;
 pub mod query;
 pub mod release;
 pub mod retrieval;
@@ -129,6 +130,34 @@ pub fn review_routes(
             cache,
             context,
             terrain,
+        })
+}
+
+/// `GET /patrols/{route_key}/runs`, `/runs/{device_id}/{sortie_id}` and `/compare`, to nest under
+/// `/api/ops/v1`. They read the index, the derived cache and the archive, and ask `context` for
+/// each candidate's plan card and `uploads` for the route's upload records. Nothing is written.
+pub fn patrol_routes(
+    index: Store,
+    cache: cache::SortieCache,
+    archive: index::Archive,
+    context: std::sync::Arc<dyn archive_io::ContextPort>,
+    uploads: std::sync::Arc<dyn patrol_runs::PatrolUploads>,
+) -> Routes {
+    let read = RouteSpec {
+        auth: Auth::Session(Role::Operator),
+        audit: Audit::NotAudited("read only"),
+        assistant: AssistantClass::Read,
+    };
+    Routes::new()
+        .route(simi_http::handler!(patrol_runs::patrol_runs), read)
+        .route(simi_http::handler!(patrol_runs::patrol_run), read)
+        .route(simi_http::handler!(patrol_runs::patrol_compare), read)
+        .with_state(patrol_runs::PatrolRuns {
+            index,
+            cache,
+            archive,
+            context,
+            uploads,
         })
 }
 
@@ -514,6 +543,15 @@ pub enum RecordsError {
     },
     /// No live ticket: never issued, expired, or its file no longer indexed at the same hash.
     UnknownFileTicket,
+    /// A patrol route key that is not 32 lowercase hex digits.
+    InvalidRouteKey {
+        value: String,
+    },
+    /// The held sortie is not a run of the patrol route.
+    PatrolRunNotFound {
+        device_id: String,
+        sortie_id: String,
+    },
 }
 
 impl RecordsError {
@@ -592,6 +630,8 @@ impl DomainError for RecordsError {
             RecordsError::SortieFileNotHeld { .. } => "sortie_file_not_held",
             RecordsError::SortieFileDamaged { .. } => "sortie_file_damaged",
             RecordsError::UnknownFileTicket => "unknown_file_ticket",
+            RecordsError::InvalidRouteKey { .. } => "invalid_route_key",
+            RecordsError::PatrolRunNotFound { .. } => "patrol_run_not_found",
         }
     }
 
@@ -612,7 +652,8 @@ impl DomainError for RecordsError {
             | RecordsError::UnknownRetrieval
             | RecordsError::SortieNotHeld
             | RecordsError::SortieFileNotHeld { .. }
-            | RecordsError::UnknownFileTicket => StatusCode::NOT_FOUND,
+            | RecordsError::UnknownFileTicket
+            | RecordsError::PatrolRunNotFound { .. } => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -653,7 +694,8 @@ impl DomainError for RecordsError {
             RecordsError::SortieKeysEmpty
             | RecordsError::SortieKeysTooMany { .. }
             | RecordsError::InvalidSortieKey { .. }
-            | RecordsError::InvalidLineageNode { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | RecordsError::InvalidLineageNode { .. }
+            | RecordsError::InvalidRouteKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -697,7 +739,13 @@ impl DomainError for RecordsError {
             RecordsError::SortieKeysTooMany { limit, count } => {
                 serde_json::json!({ "limit": limit, "count": count })
             }
-            RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
+            RecordsError::InvalidSortieKey { value } | RecordsError::InvalidRouteKey { value } => {
+                serde_json::json!({ "value": value })
+            }
+            RecordsError::PatrolRunNotFound {
+                device_id,
+                sortie_id,
+            } => serde_json::json!({ "device_id": device_id, "sortie_id": sortie_id }),
             RecordsError::InvalidLineageNode { kind, id } => {
                 serde_json::json!({ "kind": kind, "id": id })
             }

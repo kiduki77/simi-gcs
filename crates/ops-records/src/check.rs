@@ -1044,14 +1044,19 @@ fn remove_link(path: &Path, _: std::fs::FileType) -> io::Result<()> {
 }
 
 /// How hashing one file ended.
-enum Hashed {
+pub(crate) enum Hashed {
     /// Every byte read, or a problem found first. `None` when the file verifies.
     Done(Option<FileProblemKind>),
     /// The guard blocked or the check was cancelled between two intervals.
     Interrupted,
 }
 
-fn hash_file(path: &Path, file: &SortieFile, every: u64, interrupted: &dyn Fn() -> bool) -> Hashed {
+pub(crate) fn hash_file(
+    path: &Path,
+    file: &SortieFile,
+    every: u64,
+    interrupted: &dyn Fn() -> bool,
+) -> Hashed {
     let mut handle = match std::fs::File::open(path) {
         Ok(handle) => handle,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

@@ -462,7 +462,8 @@ fn channel_state(sortie: &IndexedSortie) -> ChannelState {
     }
 }
 
-fn boot_epoch(file: File) -> std::io::Result<Option<i64>> {
+/// The FC boot epoch `channels/index.json` names, `None` when it names none or does not parse.
+pub(crate) fn boot_epoch(file: File) -> std::io::Result<Option<i64>> {
     let mut text = Vec::new();
     file.take(MAX_INDEX_BYTES).read_to_end(&mut text)?;
     let Ok(Value::Object(index)) = serde_json::from_slice::<Value>(&text) else {
@@ -471,6 +472,21 @@ fn boot_epoch(file: File) -> std::io::Result<Option<i64>> {
     Ok(int(index
         .get("window")
         .and_then(|w| w.get("fc_boot_epoch_ns"))))
+}
+
+/// Whether a reach or mode change in the event file `reader` holds carries a stamp only the FC
+/// boot epoch could place.
+pub(crate) fn mission_events_undated(reader: impl BufRead) -> std::io::Result<bool> {
+    let mut undated = false;
+    each_line(reader, |raw| {
+        let name = raw.get("name").and_then(Value::as_str);
+        if matches!(name, Some(REACHED | "fc.mode_changed"))
+            && utc_ns(raw.get("at"), None, None).is_none()
+        {
+            undated = true;
+        }
+    })?;
+    Ok(undated)
 }
 
 /// Calls `line` with each JSON object line of `reader`, skipping blank, malformed and overlong
