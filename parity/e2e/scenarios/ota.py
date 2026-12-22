@@ -7,9 +7,9 @@ refuses the armed start is the GCS's own `ArmedGuard(Ota)`.
 
 The admin trusts a release key and uploads a bundle signed with it, as the drone's release builder
 signs one, with a manifest naming every contract the container speaks. Started while armed, the
-whole start is refused with `targets_refused` naming the vehicle as `armed`, and the agent holds no
-software job. Disarmed, the start goes out: the agent takes the job, downloads the bundle through
-its ticket from the GCS's transfer listener, and asks its root to install it. Under
+whole start is refused with `targets_refused` naming the vehicle as `armed`, and the agent's
+software jobs stay as they were. Disarmed, the start goes out: the agent takes the job, downloads
+the bundle through its ticket from the GCS's transfer listener, and asks its root to install it. Under
 `dxsky_container` the root refuses every install with `software_unsupported`, and the GCS job ends
 `failed` with that reason.
 """
@@ -143,7 +143,9 @@ def test_ota_refused_armed_then_reaches_the_root(name, sitl, gcs_exe, tmp_path):
         assert release["version"] == VERSION, release
         assert release["verdict"]["state"] == "compatible", release
 
-        # Armed: the whole start is refused, and nothing reaches the agent.
+        # Armed: the whole start is refused, and nothing reaches the agent. An earlier scenario on this
+        # container may have left finished software jobs, so the check compares rather than wants none.
+        jobs_before = _software_jobs(stack)
         status, refused = _start(gcs)
         assert status == 409, refused
         assert refused["code"] == "targets_refused", refused
@@ -154,7 +156,7 @@ def test_ota_refused_armed_then_reaches_the_root(name, sitl, gcs_exe, tmp_path):
         assert status == 200, compat
         row = next(row for row in compat["vehicles"] if row["sysid"] == SYSID)
         assert row["software_deploy"] is True, f"the container advertises software_deploy: {row}"
-        assert _software_jobs(stack) == [], "an armed start sends nothing"
+        assert _software_jobs(stack) == jobs_before, "an armed start sends nothing"
 
         vehicle.gcs_armed.clear()
         started: dict = {}
