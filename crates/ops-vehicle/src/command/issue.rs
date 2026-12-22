@@ -137,6 +137,28 @@ pub enum IssueError {
         ack: AckGap,
         mode: Mode,
     },
+    /// A two-frame mission start that ended after its item frame went out to the vehicle, which
+    /// may have moved the vehicle's current item (spec A-11, #125).
+    PartlySent {
+        stage: StartStage,
+        cause: AfterItem,
+    },
+}
+
+/// Which frame of a two-frame start an error is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StartStage {
+    SetCurrent,
+    Start,
+}
+
+/// What ended a two-frame start after its item frame went out to the vehicle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterItem {
+    Send(SendError),
+    Rejected(RejectReason),
+    Overtaken,
+    UnknownVehicle,
 }
 
 impl From<RejectReason> for IssueError {
@@ -157,6 +179,21 @@ pub struct Commander {
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
+}
+
+/// The frames one operator request puts on the wire, first to last.
+#[allow(
+    dead_code,
+    reason = "#125 acceptance scaffolding; the implementation uses it"
+)]
+enum Frames {
+    One(Outgoing),
+    /// Spec A-11. Moves the vehicle's current mission item, then enters the mission with a frame
+    /// that does not move it.
+    ItemThenStart {
+        item: Outgoing,
+        start: Outgoing,
+    },
 }
 
 /// One command ready for the wire.
@@ -696,6 +733,19 @@ fn verify_reuse(
     } else {
         VerifyReuse::Fresh
     }
+}
+
+/// The frames of an operator request (spec A-11, #125).
+#[allow(
+    dead_code,
+    reason = "#125 acceptance scaffolding; the implementation uses it"
+)]
+fn frames(
+    _vehicle: &VehicleSnapshot,
+    _command: &Command,
+    _adjusted: Option<&Clamp>,
+) -> Result<Frames, IssueError> {
+    todo!("#125")
 }
 
 /// The wire form of a command, with the clamp validation applied to a fenced move. Validation

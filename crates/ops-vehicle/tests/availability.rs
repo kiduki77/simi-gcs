@@ -259,6 +259,9 @@ fn from_parameters(verb: Verb, reason: &RejectReason) -> bool {
             Verb::MotorStop,
             RejectReason::InvalidParam(ParamFault::MotorRequired)
         ) | (
+            Verb::MissionStart,
+            RejectReason::InvalidParam(ParamFault::FirstItemUnsupported)
+        ) | (
             Verb::Goto | Verb::LandHere,
             RejectReason::GeofenceBlocked { .. }
         ) | (

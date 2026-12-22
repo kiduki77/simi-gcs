@@ -48,30 +48,73 @@ async fn flying() -> Arc<VehicleSnapshot> {
     rig.vehicle(1)
 }
 
-fn wire(vehicle: &VehicleSnapshot, command: &Command) -> Outgoing {
-    encode(vehicle, command, None).unwrap_or_else(|error| panic!("{command:?}: {error:?}"))
+/// Every frame an operator request puts on the wire, first to last (#125).
+fn wire(vehicle: &VehicleSnapshot, command: &Command) -> Vec<Outgoing> {
+    match frames(vehicle, command, None).unwrap_or_else(|error| panic!("{command:?}: {error:?}")) {
+        Frames::One(outgoing) => vec![outgoing],
+        Frames::ItemThenStart { item, start } => vec![item, start],
+    }
 }
 
 /// The contradiction mark rests on this: only a flight command can change the mode or armed state
-/// an autopilot ACK reports, and every flight command goes to the autopilot.
+/// an autopilot ACK reports, and every flight command goes to the autopilot, every frame of it.
 #[tokio::test(start_paused = true)]
 async fn every_flight_command_goes_to_the_autopilot() {
     let vehicle = flying().await;
     for command in every_command() {
         let flight = command.reach() == Reach::Flight;
-        let autopilot = wire(&vehicle, &command).component == TargetComponent::Autopilot;
-        assert_eq!(flight, autopilot, "{command:?}");
+        for outgoing in wire(&vehicle, &command) {
+            let autopilot = outgoing.component == TargetComponent::Autopilot;
+            assert_eq!(flight, autopilot, "{command:?}");
+        }
     }
 }
 
 /// Spec A-26. The lane's emergency verbs are exactly the commands the link manager lets through
-/// another command in flight.
+/// another command in flight, frame by frame.
 #[tokio::test(start_paused = true)]
 async fn every_emergency_verb_is_an_emergency_on_the_wire() {
     let vehicle = flying().await;
     for command in every_command() {
-        let on_the_wire =
-            EMERGENCY_ON_THE_WIRE.contains(&wire(&vehicle, &command).command.command());
-        assert_eq!(command.emergency(), on_the_wire, "{command:?}");
+        for outgoing in wire(&vehicle, &command) {
+            let on_the_wire = EMERGENCY_ON_THE_WIRE.contains(&outgoing.command.command());
+            assert_eq!(command.emergency(), on_the_wire, "{command:?}");
+        }
     }
+}
+
+/// #125, S5. ArduCopter 4.5.7 ignores MISSION_START's items and 4.6.3, 4.7.3 deny any but 0, so
+/// the item frame sets the first item and the start frame never carries one.
+#[tokio::test(start_paused = true)]
+async fn a11_ardupilot_start_frame_never_carries_an_item() {
+    let vehicle = flying().await;
+    for first_item in [0, 1] {
+        let command = Command::MissionStart {
+            first_item: ItemNo(first_item),
+        };
+        let Ok(Frames::ItemThenStart { item, start }) = frames(&vehicle, &command, None) else {
+            panic!("first_item {first_item}: an ArduCopter start is two frames");
+        };
+        assert_eq!(item.component, TargetComponent::Autopilot);
+        assert_eq!(
+            item.command.wire(),
+            MavCommand::from(CommandLong::set_mission_current(0)).wire(),
+            "first_item {first_item}"
+        );
+        assert_eq!(start.component, TargetComponent::Autopilot);
+        assert_eq!(
+            start.command.wire(),
+            MavCommand::from(CommandLong::mission_start(0)).wire(),
+            "first_item {first_item}"
+        );
+    }
+    let later = Command::MissionStart {
+        first_item: ItemNo(2),
+    };
+    assert_eq!(
+        frames(&vehicle, &later, None).err(),
+        Some(IssueError::Rejected(RejectReason::InvalidParam(
+            ops_api::ParamFault::FirstItemUnsupported
+        )))
+    );
 }

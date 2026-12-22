@@ -350,7 +350,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 | A-8 | `a08_ardupilot_takeoff_guided_only`, `a08_takeoff_rejected_when_disarmed` | G2-14 |
 | A-9 | `a09_yaw_verbs_ardupilot_guided_only` | G2-14 |
 | A-10 | `a10_motor_test_limits_and_disarmed`, `a10_motor_stop_unconditional` | G2-14 |
-| A-11 | `a11_mission_start_rejected_when_disarmed` | G2-14 |
+| A-11 | `a11_mission_start_rejected_when_disarmed`, `a11_ardupilot_start_sets_the_first_item_then_starts`, `a11_mission_start_refused_in_the_mission_mode` | G2-14 |
 | A-12 | `a12_coordinate_commands_use_command_int_1e7` | G2-15 |
 | A-13 | `a13_tracking_only_reported_component`, `a13_operator_gimbal_overrides_tracking` | G2-15 |
 | A-14 | `a14_gimbal_angles_only_rates_nan` | G2-15 |

@@ -15,8 +15,8 @@ use ops_api::{
     SendError, Sysid, TargetComponent, TargetIntel, VehicleResult,
 };
 use ops_vehicle::{
-    AckGap, AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch, GimbalYaw,
-    IssueError, LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps,
+    AckGap, AfterItem, AltM, CONFIRM_WINDOW, Command, CommandSource, Confirmation, GimbalPitch,
+    GimbalYaw, IssueError, LOG_YIELD_WAIT, Lat, LogYield, Lon, Mps, StartStage,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
     GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
@@ -1679,7 +1679,22 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
     let mission_start = Command::MissionStart {
         first_item: ops_vehicle::ItemNo(0),
     };
-    let cases: [(&str, Firmware, u32, bool, f64, Command, Script); 4] = [
+    // 125-A1: ArduCopter's mission_start is two frames, and the first one lost its ACK.
+    let item_lost = Err(IssueError::PartlySent {
+        stage: StartStage::SetCurrent,
+        cause: AfterItem::Send(SendError::NoAck),
+    });
+    type Case<'a> = (
+        &'a str,
+        Firmware,
+        u32,
+        bool,
+        f64,
+        Command,
+        Script<'a>,
+        Result<Confirmation, IssueError>,
+    );
+    let cases: [Case; 4] = [
         (
             "mission_start, ArduCopter AUTO",
             Firmware::ArduPilot,
@@ -1688,6 +1703,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             20.0,
             mission_start.clone(),
             &[(600, Shows::Mode(AUTO))],
+            item_lost,
         ),
         (
             "mission_start, PX4 MISSION",
@@ -1697,6 +1713,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             20.0,
             mission_start,
             &[(600, Shows::Mode(PX4_MISSION))],
+            NO_ACK,
         ),
         (
             "goto",
@@ -1706,6 +1723,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             20.0,
             goto,
             &[(600, Shows::Mode(RTL)), (800, Shows::Alt(25.0))],
+            NO_ACK,
         ),
         (
             "motor_test",
@@ -1715,9 +1733,10 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             0.0,
             motor_test,
             &[(600, Shows::Armed(true))],
+            NO_ACK,
         ),
     ];
-    for (label, firmware, before, armed, alt_m, command, script) in cases {
+    for (label, firmware, before, armed, alt_m, command, script, expected) in cases {
         let rig = Rig::new();
         let mut vehicle = Vehicle::start(&rig, firmware, before, armed, alt_m).await;
         let (result, took) = scripted(
@@ -1729,7 +1748,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             script,
         )
         .await;
-        assert_eq!(result, NO_ACK, "{label}");
+        assert_eq!(result, expected, "{label}");
         assert!(
             took < Duration::from_millis(3_100),
             "{label}: answered at the link's deadline, not {took:?}"

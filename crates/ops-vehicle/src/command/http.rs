@@ -317,6 +317,7 @@ fn field_name(field: FieldGroup) -> &'static str {
         FieldGroup::Armed => "armed",
         FieldGroup::Position => "position",
         FieldGroup::Heading => "heading",
+        FieldGroup::Mode => todo!("#125"),
     }
 }
 
@@ -397,6 +398,8 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::SafetyUnverified(_) => "safety_unverified",
         RejectReason::AltitudeAboveLimit { .. } => "altitude_above_limit",
         RejectReason::AltitudeLimitUnknown => "altitude_limit_unknown",
+        RejectReason::InvalidParam(ParamFault::FirstItemUnsupported)
+        | RejectReason::InMissionMode { .. } => todo!("#125"),
     }
 }
 
@@ -457,6 +460,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::OtherMode { .. }) => "vehicle_in_other_mode",
             Self::Issue(IssueError::Repeat) => "request_in_flight",
             Self::Issue(IssueError::Busy) => "vehicle_busy",
+            Self::Issue(IssueError::PartlySent { .. }) => todo!("#125"),
         }
     }
 
@@ -486,6 +490,7 @@ impl DomainError for CommandError {
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
             Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            Self::Issue(IssueError::PartlySent { .. }) => todo!("#125"),
         }
     }
 

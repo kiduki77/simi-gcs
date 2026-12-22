@@ -106,6 +106,8 @@ class _Vehicle:
     gps_fix: int = 0
     position: Position | None = None
     reached: list[int] = field(default_factory=list)
+    reached_at: list[tuple[float, int]] = field(default_factory=list)
+    current: list[tuple[float, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -175,6 +177,18 @@ class Observer:
         vehicle = self._vehicle(sysid)
         with self._cond:
             return list(vehicle.reached)
+
+    def items_reached_at(self, sysid: int) -> list[tuple[float, int]]:
+        """Each MISSION_ITEM_REACHED since the observer attached as `(time.monotonic(), seq)`, in order."""
+        vehicle = self._vehicle(sysid)
+        with self._cond:
+            return list(vehicle.reached_at)
+
+    def mission_current(self, sysid: int) -> list[tuple[float, int]]:
+        """Each MISSION_CURRENT since the observer attached as `(time.monotonic(), seq)`, in order."""
+        vehicle = self._vehicle(sysid)
+        with self._cond:
+            return list(vehicle.current)
 
     def mission_items(self, sysid: int) -> list[MissionItem]:
         return self._download(sysid, mavlink.MAV_MISSION_TYPE_MISSION)
@@ -330,6 +344,9 @@ def _ingest(state: _State, msg: Any, now: float) -> None:
         vehicle.gps_fix = msg.fix_type
     elif kind == "MISSION_ITEM_REACHED":
         vehicle.reached.append(msg.seq)
+        vehicle.reached_at.append((now, msg.seq))
+    elif kind == "MISSION_CURRENT":
+        vehicle.current.append((now, msg.seq))
     elif kind == "GLOBAL_POSITION_INT" and (msg.lat or msg.lon):
         vehicle.position = Position(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0,
                                     msg.relative_alt / 1000.0, vehicle.gps_fix)
