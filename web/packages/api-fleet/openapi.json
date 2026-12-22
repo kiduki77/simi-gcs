@@ -68,6 +68,369 @@
         ],
         "type": "string"
       },
+      "AiControlView": {
+        "description": "The AI switch of one vehicle and workload: the GCS's record when there is one, else what the\nvehicle reports.",
+        "properties": {
+          "actor": {
+            "description": "Who switched: the user name recorded here, or the vehicle's actor name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_error": {
+            "description": "Why the last switch did not reach the vehicle.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed_at": {
+            "description": "Unix milliseconds of a switch recorded here.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "delivery_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryState",
+                "description": "`None` when the GCS never switched this vehicle."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "forced_by_env": {
+            "description": "`DXSKY_AI_ENABLED=0` on the vehicle keeps AI off whatever is asked.",
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reported_changed_at": {
+            "description": "The vehicle's own `changed_at` text, when the switch was not recorded here.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supported": {
+            "description": "The agent offers the switch. `false` also when it is not known.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "forced_by_env",
+          "supported"
+        ],
+        "type": "object"
+      },
+      "AiEngineView": {
+        "description": "The inference engine: what the runtime reports it runs, else what the active model was built\nfor. Names are the runtime's (`provider` is `cpu`, `cuda` or `tensorrt`).",
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cached": {
+            "description": "A TensorRT engine came from the vehicle's engine cache. Only the runtime reports it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "precision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "For TensorRT, the board's TensorRT version when the board reports one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiEnvironment": {
+        "properties": {
+          "board": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiEngineView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gpu_temp_c": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "memory_total_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memory_used_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "storage_total_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "storage_used_mb": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiJobDetail": {
+        "description": "The unfinished job a deploying status shows.",
+        "properties": {
+          "download": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadProgress",
+                "description": "`None` when the size is not known."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AiJobKind"
+          },
+          "queue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QueuePlace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollout_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "test": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "job_id",
+          "kind",
+          "state"
+        ],
+        "type": "object"
+      },
+      "AiJobKind": {
+        "enum": [
+          "model_deploy",
+          "model_rollback",
+          "profile_apply"
+        ],
+        "type": "string"
+      },
+      "AiLogs": {
+        "description": "The runtime log tail.",
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "The agent kept more lines than it sent.",
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "lines",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "AiMetrics": {
+        "properties": {
+          "drop_estimated": {
+            "description": "Counted by the GCS from the runtime's totals: the agent reports no ratio.",
+            "type": "boolean"
+          },
+          "drop_pct_10m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fps": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fps_target": {
+            "description": "The fps the running profile asks for, when known.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "latency_p95_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "latency_threshold_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "restarts_24h": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "restarts_estimated": {
+            "description": "The runtime's restart count since it started, not a 24-hour count: the agent is old.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "latency_threshold_ms",
+          "drop_estimated",
+          "restarts_estimated"
+        ],
+        "type": "object"
+      },
+      "AiOffCause": {
+        "enum": [
+          "env",
+          "operator",
+          "no_model_installed"
+        ],
+        "type": "string"
+      },
+      "AiOffDetail": {
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OffBy",
+                "description": "Who turned it off, when the vehicle says."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "cause": {
+                "$ref": "#/components/schemas/AiOffCause"
+              }
+            },
+            "required": [
+              "cause"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "AiRollbackRequest": {
         "properties": {
           "workload": {
@@ -639,6 +1002,185 @@
         ],
         "type": "object"
       },
+      "AiRuntimeView": {
+        "description": "The workload's runtime as the vehicle reported it.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loading_phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiSelfTestView": {
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "passed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiSlotView": {
+        "description": "The model in a slot, as the vehicle reported it.",
+        "properties": {
+          "backend": {
+            "description": "What the model was built for, in the runtime's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed_at": {
+            "description": "The vehicle's own install time text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "precision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_digest": {
+            "type": "string"
+          },
+          "test": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSelfTestView",
+                "description": "The self-test the vehicle ran on the model after installing it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "release_digest"
+        ],
+        "type": "object"
+      },
+      "AiSlotsView": {
+        "description": "The workload's slots as the vehicle reported them.",
+        "properties": {
+          "active": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "staging": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AiSwitchRequest": {
+        "additionalProperties": false,
+        "description": "Why the operator switches AI. Allowed in flight: it stops or starts inference only.",
+        "properties": {
+          "reason": {
+            "description": "At most 200 characters once trimmed, without line breaks.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload": {
+            "description": "`camera.detection` when absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Airframe": {
         "oneOf": [
           {
@@ -731,6 +1273,16 @@
           "token"
         ],
         "type": "object"
+      },
+      "Asked": {
+        "description": "How one ask for a report went.",
+        "enum": [
+          "reached",
+          "unreachable",
+          "timed_out",
+          "not_asked"
+        ],
+        "type": "string"
       },
       "AssignRequest": {
         "additionalProperties": false,
@@ -2105,11 +2657,81 @@
         ],
         "type": "string"
       },
+      "DegradedCause": {
+        "enum": [
+          "runtime_degraded",
+          "fps_low",
+          "latency_high",
+          "drop_high"
+        ],
+        "type": "string"
+      },
+      "DegradedDetail": {
+        "properties": {
+          "causes": {
+            "items": {
+              "$ref": "#/components/schemas/DegradedCause"
+            },
+            "type": "array"
+          },
+          "drop_pct_10m": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "drop_threshold_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "fps": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fps_floor": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "latency_p95_ms": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "latency_threshold_ms": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "causes",
+          "latency_threshold_ms",
+          "drop_threshold_pct"
+        ],
+        "type": "object"
+      },
       "Delivery": {
         "description": "How a vehicle gets its key.",
         "enum": [
           "companion",
           "link"
+        ],
+        "type": "string"
+      },
+      "DeliveryState": {
+        "description": "Whether the operator's switch reached the vehicle.",
+        "enum": [
+          "pending",
+          "applied",
+          "failed"
         ],
         "type": "string"
       },
@@ -2319,6 +2941,42 @@
         "required": [
           "digest",
           "document"
+        ],
+        "type": "object"
+      },
+      "DownloadProgress": {
+        "properties": {
+          "bytes_done": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "bytes_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "percent": {
+            "description": "0 to 100, one decimal.",
+            "format": "double",
+            "type": "number"
+          },
+          "rate_kbps": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "percent"
         ],
         "type": "object"
       },
@@ -2626,6 +3284,282 @@
         ],
         "type": "string"
       },
+      "FleetAiCounts": {
+        "description": "The fleet's vehicles per group, as the sidebar counts them.",
+        "properties": {
+          "deploying": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_attention": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "normal": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offline_or_off": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "needs_attention",
+          "deploying",
+          "offline_or_off",
+          "normal",
+          "total"
+        ],
+        "type": "object"
+      },
+      "FleetAiGroup": {
+        "description": "The tabs and sidebar counts group statuses this way.",
+        "enum": [
+          "needs_attention",
+          "deploying",
+          "offline_or_off",
+          "normal"
+        ],
+        "type": "string"
+      },
+      "FleetAiRow": {
+        "description": "One row of the fleet list.",
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/FleetAiStatusDetail"
+          },
+          "group": {
+            "$ref": "#/components/schemas/FleetAiGroup"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_at": {
+            "description": "When the last report arrived, Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/FleetAiStatus"
+          },
+          "status_since": {
+            "description": "Since when this GCS has judged this status. It starts again when the GCS restarts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_release": {
+            "description": "The release the vehicle should run, only while it runs another.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sysid",
+          "status",
+          "group",
+          "detail",
+          "status_since"
+        ],
+        "type": "object"
+      },
+      "FleetAiStatus": {
+        "description": "In priority order: the first is judged first, and lists sort this way.",
+        "enum": [
+          "no_response",
+          "queued",
+          "installing",
+          "testing",
+          "awaiting_landing",
+          "runtime_error",
+          "deploy_failed",
+          "cannot_install",
+          "ai_off",
+          "config_mismatch",
+          "degraded",
+          "normal"
+        ],
+        "type": "string"
+      },
+      "FleetAiStatusDetail": {
+        "description": "Why a status was judged, shaped per status.",
+        "oneOf": [
+          {
+            "properties": {
+              "cause": {
+                "$ref": "#/components/schemas/NoResponseCause"
+              },
+              "last_report_at": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "cause"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/AiJobDetail"
+          },
+          {
+            "properties": {
+              "cause": {
+                "$ref": "#/components/schemas/RuntimeErrorCause"
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "loading_phase": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since": {
+                "description": "Since when the runtime reports this state, as far as the GCS has watched.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "cause"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "finished_at": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/AiJobKind"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rollout_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stage": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id",
+              "kind",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "blockers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "blockers"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/AiOffDetail"
+          },
+          {
+            "$ref": "#/components/schemas/DegradedDetail"
+          },
+          {
+            "type": "object"
+          }
+        ]
+      },
+      "FleetAiStatusPage": {
+        "description": "Every registered vehicle's AI status, most urgent first, and the counts per group.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/FleetAiCounts"
+          },
+          "generated_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/FleetAiRow"
+            },
+            "type": "array"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "generated_at",
+          "counts",
+          "vehicles"
+        ],
+        "type": "object"
+      },
       "FleetReadiness": {
         "description": "Every registered vehicle once: in its team, or in `unassigned`.",
         "properties": {
@@ -2649,6 +3583,15 @@
           "unassigned"
         ],
         "type": "object"
+      },
+      "FlightState": {
+        "description": "The armed state as the AI activation guard reads it.",
+        "enum": [
+          "armed",
+          "disarmed",
+          "unknown"
+        ],
+        "type": "string"
       },
       "GuardReason": {
         "enum": [
@@ -4849,6 +5792,14 @@
         ],
         "type": "string"
       },
+      "NoResponseCause": {
+        "enum": [
+          "not_paired",
+          "never_observed",
+          "stale"
+        ],
+        "type": "string"
+      },
       "NotApplied": {
         "oneOf": [
           {
@@ -5136,6 +6087,62 @@
           "unit",
           "integer"
         ],
+        "type": "object"
+      },
+      "ObservedState": {
+        "description": "What the GCS holds of a vehicle's agent.",
+        "enum": [
+          "no_companion",
+          "never",
+          "agent_too_old",
+          "unreadable",
+          "seen"
+        ],
+        "type": "string"
+      },
+      "OffActor": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "OffBy": {
+        "properties": {
+          "actor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OffActor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed_at": {
+            "description": "As the vehicle wrote it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "OfferedStation": {
@@ -7086,6 +8093,25 @@
         ],
         "type": "object"
       },
+      "QueuePlace": {
+        "properties": {
+          "position": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position",
+          "size"
+        ],
+        "type": "object"
+      },
       "RcApplied": {
         "description": "What an RC apply wrote. Every row carries the value it replaced.",
         "properties": {
@@ -8349,6 +9375,14 @@
             "type": "object"
           }
         ]
+      },
+      "RuntimeErrorCause": {
+        "enum": [
+          "failed",
+          "stopped",
+          "loading_timeout"
+        ],
+        "type": "string"
       },
       "SecretInfo": {
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
@@ -9854,6 +10888,129 @@
         ],
         "type": "object"
       },
+      "VehicleAiView": {
+        "description": "One vehicle's AI: the judged status with its reasons and the report it was judged from, read at\none moment.",
+        "properties": {
+          "control": {
+            "$ref": "#/components/schemas/AiControlView"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/FleetAiStatusDetail"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/AiEnvironment"
+          },
+          "flight_state": {
+            "$ref": "#/components/schemas/FlightState"
+          },
+          "group": {
+            "$ref": "#/components/schemas/FleetAiGroup"
+          },
+          "matches_target": {
+            "type": "boolean"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/AiMetrics"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed": {
+            "$ref": "#/components/schemas/ObservedState"
+          },
+          "observed_at": {
+            "description": "When the last report arrived, Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "recent_jobs": {
+            "description": "This workload's newest jobs, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/JobView"
+            },
+            "type": "array"
+          },
+          "refreshed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Asked",
+                "description": "How asking the agent again went, when the request asked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runtime": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiRuntimeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slots": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiSlotsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stale": {
+            "description": "The report is older than the no-response limit, or there is none.",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FleetAiStatus"
+          },
+          "status_since": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_release": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sysid",
+          "workload",
+          "status",
+          "group",
+          "detail",
+          "status_since",
+          "observed",
+          "stale",
+          "flight_state",
+          "matches_target",
+          "metrics",
+          "environment",
+          "control",
+          "recent_jobs"
+        ],
+        "type": "object"
+      },
       "VehicleColor": {
         "description": "A vehicle's identity color on every screen. The server picks the first one no other vehicle\nhas, in this order.",
         "enum": [
@@ -11160,6 +12317,59 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/fleet/v1/ai/status": {
+      "get": {
+        "operationId": "ai_status",
+        "parameters": [
+          {
+            "description": "`camera.detection` when absent.",
+            "in": "query",
+            "name": "workload",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetAiStatusPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Every registered vehicle's AI status for one workload, most urgent first, with the counts per\ngroup the sidebar shows. Reads the reports the GCS polls every 10 s; it asks no vehicle."
       }
     },
     "/api/fleet/v1/candidates/{device_id}/hidden": {
@@ -15095,6 +16305,285 @@
           }
         ],
         "summary": "Changes a vehicle's name, color, visibility, notes or hardware. A sysid that is not registered yet is\nregistered by this call."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/ai": {
+      "get": {
+        "operationId": "vehicle_ai",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`camera.detection` when absent.",
+            "in": "query",
+            "name": "workload",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Ask the vehicle's agent now, at most 3 s, and say how that went in `refreshed`.",
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VehicleAiView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One vehicle's AI: its status and why, the report it was judged from, the operator's switch,\nand its newest jobs, all read at one moment."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/ai/disable": {
+      "post": {
+        "operationId": "disable_ai",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiSwitchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiControlView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Turns the vehicle's onboard inference off, in flight too. As enable otherwise."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/ai/enable": {
+      "post": {
+        "operationId": "enable_ai",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiSwitchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiControlView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Turns the vehicle's onboard inference on. The answer says whether the vehicle took it\n(`delivery_state`) and whether its environment still forces AI off (`forced_by_env`). A\nvehicle not reached keeps the record with `delivery_state: failed`."
+      }
+    },
+    "/api/fleet/v1/vehicles/{sysid}/ai/logs": {
+      "get": {
+        "operationId": "vehicle_ai_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`camera.detection` when absent.",
+            "in": "query",
+            "name": "workload",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1 to 500, 200 when absent.",
+            "in": "query",
+            "name": "lines",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiLogs"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The last lines of the vehicle's AI runtime log, from its agent. 409 `agent_too_old` when the\nagent does not offer logs; 502 `agent_unreachable` or 504 `agent_timeout` when it does not\nanswer within 5 s."
       }
     },
     "/api/fleet/v1/vehicles/{sysid}/ai/rollback": {

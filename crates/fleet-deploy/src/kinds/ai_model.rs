@@ -113,7 +113,7 @@ pub mod agent_http {
     const JOBS: &str = "/api/v1/ai/deploy/jobs";
 
     /// Everything outside RFC 3986's unreserved set is percent-encoded.
-    fn segment(text: &str) -> String {
+    pub(crate) fn segment(text: &str) -> String {
         text.bytes()
             .map(|byte| {
                 if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

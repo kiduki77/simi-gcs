@@ -35,6 +35,8 @@ use collect_hub::{AgentUpstream, CollectHub, HubTimings};
 use identity_alert::{Acknowledgement, ResponseAuthentication};
 use pairing::{PairError, Paired};
 pub use routes::{FleetAgentError, ProbeReport, ProbeRequest, ProbeResult};
+/// The onboard detection messages an agent streams, for the assembly's detection stream.
+pub use simi_wire::detection;
 
 /// Where a paired agent forgets its GCS. Signed, like every request but the claim.
 pub const UNPAIR_PATH: &str = "/api/v1/pairing";

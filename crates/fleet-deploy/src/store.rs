@@ -269,6 +269,26 @@ pub fn job(conn: &Connection, id: &JobId) -> Result<Option<Job>, StoreError> {
         .optional()?)
 }
 
+/// Each vehicle's newest jobs of `kinds`, at most `per_vehicle` of each vehicle, by sysid and
+/// newest first.
+pub fn newest_jobs(
+    conn: &Connection,
+    kinds: &[&str],
+    per_vehicle: u32,
+) -> Result<Vec<Job>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {JOB_COLUMNS} FROM (
+             SELECT *, ROW_NUMBER() OVER (PARTITION BY sysid ORDER BY created_at DESC, id DESC) AS n
+             FROM jobs WHERE kind IN (SELECT value FROM json_each(?1))
+         ) AS jobs
+         WHERE n <= ?2 ORDER BY sysid, created_at DESC, id DESC"
+    ))?;
+    let jobs = statement
+        .query_map((to_json(&kinds), per_vehicle), job_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(jobs)
+}
+
 /// Jobs a vehicle had taken, or was being sent, when the GCS stopped.
 pub fn sent_jobs(conn: &Connection) -> Result<Vec<Job>, StoreError> {
     let mut statement = conn.prepare(&format!(

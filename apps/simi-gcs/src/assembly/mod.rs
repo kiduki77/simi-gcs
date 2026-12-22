@@ -3,9 +3,11 @@
 
 pub mod agents;
 pub mod ai_deploy;
+pub mod ai_status;
 pub mod assistant;
 pub mod basemap;
 mod deploy_feed;
+pub mod detections;
 mod fleet;
 mod links;
 mod missions;
@@ -375,6 +377,7 @@ pub fn assemble(
         .nest(FLEET_API, software.routes())
         .nest(FLEET_API, deploy.routes())
         .nest(FLEET_API, ai_control.rollbacks.routes())
+        .nest(FLEET_API, ai_control.vehicles.routes())
         .nest(
             FLEET_API,
             work_profile::routes(work_profiles.clone(), deploy.clone()),
@@ -397,6 +400,7 @@ pub fn assemble(
         .nest(FLEET_API, calibrations.routes())
         .nest(FLEET_API, setup.routes())
         .nest(OPS_API, links::routes(ops))
+        .nest(OPS_API, ai_control.detections.routes())
         .nest(
             OPS_API,
             ops_vehicle::fence::http::routes(
