@@ -14,6 +14,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 mod rehearsal;
+mod reshoot;
 pub mod roi_preview;
 mod safety;
 pub mod sim_host;
@@ -287,6 +288,15 @@ pub fn assemble(
         },
     );
     let uploads = ops_mission::upload::http::routes(upload_api.clone());
+    let reshoots = reshoot::routes(reshoot::ReshootParts {
+        store: store.clone(),
+        library: library.clone(),
+        terrain: terrain.clone(),
+        buildings: Arc::clone(&buildings),
+        spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
+        fences: missions::fence_source(ops.fences.clone()),
+        limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
+    });
     let rehearsals = rehearsal::rehearsals(
         upload_api,
         accounts.clone(),
@@ -433,6 +443,7 @@ pub fn assemble(
         )
         .nest(OPS_API, safety)
         .nest(OPS_API, uploads)
+        .nest(OPS_API, reshoots)
         .nest(OPS_API, rehearsals.routes())
         .nest(
             OPS_API,

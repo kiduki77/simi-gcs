@@ -951,6 +951,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/reshoot-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Takes a reshoot request file in and plans it. 201 when new, 200 when the same request was
+         *     already stored. `plan` is `null` while the fences or the altitude limit are unknown, or once
+         *     the request is decided.
+         */
+        post: operations["post_reshoot_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/reshoot-requests/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plans the accepted targets again and stores their mission in the library with the approval,
+         *     for one vehicle. Only that revision uploads, only to that vehicle.
+         */
+        post: operations["approve_reshoot_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/reshoot-requests/{id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A fresh plan of an undecided request, judged against what is known now. A `received`
+         *     request becomes `planned`.
+         */
+        get: operations["plan_reshoot_request"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/reshoot-requests/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rejects a planned request. Nothing is stored in the library. */
+        post: operations["reject_reshoot_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/retrievals": {
         parameters: {
             query?: never;
@@ -2031,6 +2109,12 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description A kept target above the altitude limit. */
+        AltitudeFlag: {
+            /** Format: double */
+            max_agl_m: number;
+            target: components["schemas"]["TargetId"];
+        };
         /** @enum {string} */
         AltitudeFrame: "relative" | "amsl" | "terrain";
         /**
@@ -2045,6 +2129,8 @@ export interface components {
             /** @enum {string} */
             kind: "terrain_follow";
         });
+        /** @enum {string} */
+        AnalysisStage: "geometry" | "preview_sfm" | "predictor";
         Ancestor: {
             /** Format: int32 */
             depth: number;
@@ -2079,6 +2165,28 @@ export interface components {
             previous: components["schemas"]["RallyPoint"][];
             value: components["schemas"]["RallyPoint"][];
             wrote: boolean;
+        };
+        /**
+         * @description What the operator approves. There is no airspace field: a target dropped for airspace never
+         *     comes back through an approval.
+         */
+        ApproveBody: {
+            /** @description Kept targets, each once, flown in request order. */
+            accepted: string[];
+            altitude_permit?: components["schemas"]["UploadPermit"] | null;
+            /** @description At most 500 characters. */
+            note?: string | null;
+            /**
+             * Format: int64
+             * @description The one vehicle the mission may upload to, 1 to 250.
+             */
+            sysid: number;
+        };
+        /** @description The library mission an approval stored, and the only revision of it that may upload. */
+        ApprovedMission: {
+            key: components["schemas"]["MissionKey"];
+            /** Format: int32 */
+            revision: number;
         };
         ArchiveCheck: {
             /** Format: int64 */
@@ -2562,6 +2670,8 @@ export interface components {
             passes: number;
             profile: components["schemas"]["ProfileTag"];
         };
+        /** @description The photo set a request was made from: 1 to 64 of `[A-Za-z0-9_.-]`, case-sensitive. */
+        CaptureSetId: string;
         CaptureTargets: {
             /**
              * Format: double
@@ -3182,6 +3292,14 @@ export interface components {
          * @enum {string}
          */
         DownloadState: "vehicle_only" | "downloaded" | "partial" | "newer_generation_available" | "released";
+        /** @enum {string} */
+        DropReason: "terrain_unknown" | "airspace" | "fence" | "clearance" | "over_budget" | "altitude_out_of_range";
+        Dropped: {
+            /** @description `transit_from` names the kept target a dropped transit leg starts from. */
+            params: Record<string, unknown>;
+            reason: components["schemas"]["DropReason"];
+            target: components["schemas"]["TargetId"];
+        };
         /**
          * @description `recorded`: the producer stored the edge. `upload_record`: the plan uploaded to this GCS's
          *     own vehicle. `archive`: the plan an archive this GCS signed carried.
@@ -3867,6 +3985,15 @@ export interface components {
             /** Format: double */
             lon: number;
         };
+        /** @description A position whose height is above the WGS84 ellipsoid. */
+        GeoPoint3: {
+            /** Format: double */
+            h_ellipsoid_m: number;
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+        };
         /** @enum {string} */
         Georeferencing: "gcp" | "rtk_no_gcp";
         GimbalPointing: {
@@ -4117,6 +4244,12 @@ export interface components {
              * @description UTC milliseconds.
              */
             started_at_ms: number;
+        };
+        /** @description A request as intake left it: `plan` when it could be planned. */
+        Intake: {
+            id: components["schemas"]["ReshootRequestId"];
+            plan?: components["schemas"]["ReshootPlan"] | null;
+            status: components["schemas"]["ReshootStatus"];
         };
         /**
          * @description Whether an issue stops the plan. Each code has one severity.
@@ -4445,6 +4578,18 @@ export interface components {
             /** @enum {string} */
             code: "listing_invalid";
         };
+        Look: {
+            /**
+             * Format: double
+             * @description Degrees clockwise from true north.
+             */
+            heading_deg: number;
+            /**
+             * Format: double
+             * @description −90 looks down, 0 ahead.
+             */
+            pitch_deg: number;
+        };
         /** @description A sortie's map track at its held generation. */
         MapTrack: {
             /** @description `[lat, lon]` of the first located sample. */
@@ -4667,6 +4812,18 @@ export interface components {
         MissionRevision: components["schemas"]["RevisionInfo"] & {
             plan: components["schemas"]["MissionPlan"];
         };
+        /**
+         * @description Where a mission came from. Only an operator's approval of a reshoot request (G4-34) stores a
+         *     `reshoot` mission; a save, an import or a copy is always a `plan`.
+         */
+        MissionSource: {
+            /** @enum {string} */
+            kind: "plan";
+        } | {
+            /** @enum {string} */
+            kind: "reshoot";
+            request: components["schemas"]["ReshootRequestId"];
+        };
         MissionSummary: {
             /** @description `null` is the top level. */
             folder?: string | null;
@@ -4674,6 +4831,8 @@ export interface components {
             name: string;
             /** Format: int32 */
             revision: number;
+            /** @description Set by the server only. */
+            source: components["schemas"]["MissionSource"];
             /**
              * Format: int64
              * @description Unix milliseconds.
@@ -5399,6 +5558,10 @@ export interface components {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
         };
+        PermitJson: {
+            note?: string | null;
+            number: string;
+        };
         /**
          * @description The clock a photo's time came from.
          * @enum {string}
@@ -6050,6 +6213,10 @@ export interface components {
         };
         /** @enum {string} */
         RehearsedState: "none" | "passed" | "failed";
+        RejectBody: {
+            /** @description At most 500 characters. */
+            note?: string | null;
+        };
         /** @description A sortie the listing named but the wire contract refused. The GCS shows it and never fetches it. */
         RejectedOffer: {
             detail: string;
@@ -6069,10 +6236,186 @@ export interface components {
             /** @enum {string} */
             kind: "until_stopped";
         };
+        RequestSource: {
+            gcs: string;
+            /** @enum {string} */
+            kind: "gcs_field";
+            sorties: string[];
+        } | {
+            /** @enum {string} */
+            kind: "studio";
+            studio: string;
+        } | {
+            /** @enum {string} */
+            kind: "in_flight";
+            /** Format: int32 */
+            sysid: number;
+        };
         /** @enum {string} */
         ReserveAction: "rtl" | "land";
+        /** @description The operator's approval of a reshoot request. */
+        ReshootApproval: {
+            accepted: components["schemas"]["TargetId"][];
+            altitude_permit?: components["schemas"]["PermitJson"] | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at: number;
+            mission: components["schemas"]["ApprovedMission"];
+            note?: string | null;
+            operator: string;
+            request: components["schemas"]["ReshootRequestId"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @description What every view is planned with. */
+        ReshootBasis: {
+            camera: components["schemas"]["ReshootCamera"];
+            exposure: components["schemas"]["ReshootExposure"];
+            targets: components["schemas"]["CaptureTargets"];
+        };
+        ReshootBudget: {
+            /** @description Lowest and highest flight height above the ground, metres. */
+            alt_agl_m: [
+                number,
+                number
+            ];
+            /** Format: int32 */
+            max_images: number;
+            /** Format: double */
+            max_path_m: number;
+            /** Format: double */
+            max_time_s: number;
+        };
+        ReshootCamera: {
+            /** Format: double */
+            focal_length_mm: number;
+            /** Format: int32 */
+            image_height_px: number;
+            /** Format: int32 */
+            image_width_px: number;
+            label: string;
+            /** Format: double */
+            sensor_height_mm: number;
+            /** Format: double */
+            sensor_width_mm: number;
+        };
+        ReshootExposure: {
+            /** Format: int32 */
+            iso_max: number;
+            /** Format: double */
+            shutter_max_s: number;
+        };
+        ReshootGeoPoint: {
+            /** Format: double */
+            lat: number;
+            /** Format: double */
+            lon: number;
+        };
+        ReshootPlan: {
+            dropped: components["schemas"]["Dropped"][];
+            /**
+             * @description `airspace_unverified` with `params.reasons` when the kept airspace leaves the kept
+             *     targets unchecked; the upload asks the operator to acknowledge it.
+             */
+            issues: components["schemas"]["PlanIssue"][];
+            kept: components["schemas"]["TargetId"][];
+            /** Format: int32 */
+            limit_m: number;
+            /**
+             * @description The kept targets in request order: a takeoff to the request's lowest height, one world
+             *     capture step, a return to launch.
+             */
+            mission: components["schemas"]["MissionPlan"];
+            /** @description Kept targets above the altitude limit. Approving them needs an approval number. */
+            needs_altitude_approval: components["schemas"]["AltitudeFlag"][];
+            request: components["schemas"]["ReshootRequestId"];
+        };
+        ReshootReason: {
+            /** @enum {string} */
+            kind: "gap";
+        } | {
+            /** Format: int32 */
+            have: number;
+            /** @enum {string} */
+            kind: "few_views";
+        } | {
+            /** @enum {string} */
+            kind: "narrow_baseline";
+        } | {
+            /** @enum {string} */
+            kind: "high_reprojection";
+        } | {
+            /** @enum {string} */
+            kind: "low_gsd";
+        } | {
+            /** @enum {string} */
+            kind: "blur";
+        } | {
+            /** @enum {string} */
+            kind: "occlusion";
+        } | {
+            /** @enum {string} */
+            kind: "facade";
+        } | {
+            /** @enum {string} */
+            kind: "thin_structure";
+        } | {
+            /** @enum {string} */
+            kind: "pose_uncertain";
+        } | {
+            /** @enum {string} */
+            kind: "low_texture";
+        } | {
+            /** @enum {string} */
+            kind: "predicted_low_quality";
+        } | {
+            /** @enum {string} */
+            kind: "manual";
+        };
+        ReshootRequest: {
+            /** @description The analysis stages that actually ran. */
+            analysis: components["schemas"]["AnalysisStage"][];
+            basis: components["schemas"]["ReshootBasis"];
+            budget: components["schemas"]["ReshootBudget"];
+            capture: components["schemas"]["CaptureSetId"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            id: components["schemas"]["ReshootRequestId"];
+            /** Format: int32 */
+            round: number;
+            source: components["schemas"]["RequestSource"];
+            targets: components["schemas"]["ReshootTarget"][];
+            world?: components["schemas"]["WorldRef"] | null;
+        };
         /** @description Chosen by whoever makes the request. Written as a lowercase hyphenated UUID. */
         ReshootRequestId: string;
+        /** @enum {string} */
+        ReshootStatus: "received" | "planned" | "approved" | "rejected";
+        ReshootTarget: {
+            centroid: components["schemas"]["GeoPoint3"];
+            /**
+             * Format: double
+             * @description 0 to 1.
+             */
+            confidence: number;
+            id: components["schemas"]["TargetId"];
+            /** Format: int32 */
+            min_new_views: number;
+            reason: components["schemas"]["ReshootReason"];
+            /** @description A simple polygon ring, not closed. */
+            region: components["schemas"]["ReshootGeoPoint"][];
+            stereo_angle_deg: [
+                number,
+                number
+            ];
+            strips: components["schemas"]["StripRequest"][];
+            views: components["schemas"]["ViewRequest"][];
+        };
         /** @description Where the mission resumes. Item numbers are PX4 wire seqs. */
         ResumePlan: {
             /**
@@ -6884,6 +7227,14 @@ export interface components {
              */
             radio_hz: number;
         };
+        StripRequest: {
+            end: components["schemas"]["GeoPoint3"];
+            /** Format: double */
+            gimbal_pitch_deg: number;
+            /** Format: double */
+            spacing_m: number;
+            start: components["schemas"]["GeoPoint3"];
+        };
         StructureCapture: {
             building: components["schemas"]["Building"];
             /** @description Facade passes; none unless listed. */
@@ -7139,6 +7490,8 @@ export interface components {
         };
         /** @enum {string} */
         SwitchReason: "companion_heard" | "companion_silent";
+        /** @description One target of a request: 1 to 64 of `[A-Za-z0-9_.-]`, case-sensitive. */
+        TargetId: string;
         TargetKind: {
             /** @enum {string} */
             kind: "home";
@@ -7747,6 +8100,12 @@ export interface components {
         };
         /** @enum {string} */
         VerticalDatum: "egm2008";
+        ViewRequest: {
+            /** Format: double */
+            gsd_m_per_px: number;
+            look: components["schemas"]["Look"];
+            position: components["schemas"]["GeoPoint3"];
+        };
         /**
          * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
          *     flight command releases this vehicle from the order.
@@ -10621,6 +10980,257 @@ export interface operations {
             };
             /** @description records_unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_reshoot_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReshootRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Intake"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Intake"];
+                };
+            };
+            /** @description `reshoot_request_conflict` with `id` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `reshoot_request_too_large` with `max_bytes` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_reshoot_request` with `field` and `reason` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    approve_reshoot_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReshootApproval"];
+                };
+            };
+            /** @description `reshoot_target_not_kept` with `targets`, `altitude_permit_required` with `targets` and `limit_m`, `reshoot_already_decided` or `reshoot_not_planned` with `status` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_approval` with `field` and `reason`, or `invalid_permit` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `fences_unknown` or `altitude_limit_unknown` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    plan_reshoot_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReshootPlan"];
+                };
+            };
+            /** @description `unknown_reshoot_request` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `reshoot_already_decided` with `status` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `fences_unknown` or `altitude_limit_unknown` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reject_reshoot_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Intake"];
+                };
+            };
+            /** @description `reshoot_already_decided` or `reshoot_not_planned` with `status` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_rejection` with `field` and `reason` */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

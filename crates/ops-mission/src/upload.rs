@@ -38,6 +38,7 @@ use crate::library::{LibraryError, MissionKey};
 use crate::patrol::{PatrolMap, patrol_map};
 use crate::plan::{MissionItem, MissionPlan, PlanPoint};
 use crate::rehearsal::{RehearsedResult, newest_result};
+use crate::reshoot;
 use crate::safety::fence_rtl::judge_return_fences;
 use crate::safety::push::push_for_upload;
 use crate::safety::rtl::judge_returns;
@@ -659,6 +660,17 @@ pub enum UploadError {
     ClearUnrecorded {
         error: Box<UploadError>,
     },
+    /// The mission is a reshoot of `request`, and not the revision an operator approved for this
+    /// vehicle (G4-34): `reason` is `not_from_approval`, `revision_changed` or `other_vehicle`.
+    ReshootNotApproved {
+        request: String,
+        reason: &'static str,
+    },
+    /// A reshoot mission takes no airspace permit: a target dropped for airspace never flies
+    /// through one.
+    ReshootAirspacePermitRefused {
+        request: String,
+    },
 }
 
 /// The issues that refuse with their own code, in the order the first one found names the
@@ -709,6 +721,8 @@ impl DomainError for UploadError {
             Self::Transfer(MissionError::IncompleteAck { .. }) => "mission_incomplete_ack",
             Self::RecordFailed { .. } | Self::ClearedUnrecorded => "record_failed",
             Self::Unrecorded { error, .. } | Self::ClearUnrecorded { error } => error.code(),
+            Self::ReshootNotApproved { .. } => "reshoot_not_approved",
+            Self::ReshootAirspacePermitRefused { .. } => "reshoot_airspace_permit_refused",
         }
     }
 
@@ -747,7 +761,9 @@ impl DomainError for UploadError {
             | Self::Gate(_)
             | Self::Judged(_)
             | Self::EpochChanged
-            | Self::Transfer(MissionError::Busy) => StatusCode::CONFLICT,
+            | Self::Transfer(MissionError::Busy)
+            | Self::ReshootNotApproved { .. }
+            | Self::ReshootAirspacePermitRefused { .. } => StatusCode::CONFLICT,
         }
     }
 
@@ -801,6 +817,11 @@ impl DomainError for UploadError {
                 params = error.params();
                 params.insert("record_failed".to_owned(), json!(true));
             }
+            Self::ReshootNotApproved { request, reason } => {
+                put("request", json!(request));
+                put("reason", json!(reason));
+            }
+            Self::ReshootAirspacePermitRefused { request } => put("request", json!(request)),
             _ => {}
         }
         params
@@ -1022,6 +1043,15 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .revision(order.key.clone(), order.revision)
         .await?
         .plan;
+    let reshoot_permit = reshoot::upload_gate(
+        &api.store,
+        &order.key,
+        order.revision,
+        &plan,
+        sysid,
+        order.airspace_permit.is_some(),
+    )
+    .await?;
     let lane = order.lane_id.as_deref();
     let newest = newest_result(&api.store, &order.key, order.revision, lane, sysid)
         .await
@@ -1094,7 +1124,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .await?;
     let altitude = policy.decide(
         &altitude_verdict,
-        order.altitude_permit.as_ref(),
+        order.altitude_permit.as_ref().or(reshoot_permit.as_ref()),
         &order.actor,
         sysid.get(),
     )?;

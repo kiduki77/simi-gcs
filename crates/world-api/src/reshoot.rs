@@ -1,10 +1,13 @@
 //! Reshoot requests. A field GCS (G6-20) or Studio (S2-31) writes one and only G4-34 turns it into
 //! a mission. A request is always a proposal: it carries no field that says it may fly.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use simi_geo::{LonLat, PolygonError, ValidPolygon, to_utmk};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -13,6 +16,25 @@ use crate::manifest::WorldRef;
 
 /// The largest request body [`parse`] reads.
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
+/// Targets in one request. A mission flies at most about 150 views (750 items), so 100 targets is
+/// already more than one approval can take.
+pub const MAX_TARGETS: usize = 100;
+pub const MAX_VIEWS: usize = 16;
+pub const MAX_STRIPS: usize = 8;
+pub const REGION_VERTICES: RangeInclusive<usize> = 3..=64;
+pub const MAX_STRIP_M: f64 = 300.0;
+pub const STRIP_SPACING_M: RangeInclusive<f64> = 0.5..=100.0;
+/// The plan check's gimbal range.
+pub const GIMBAL_PITCH_DEG: RangeInclusive<f64> = -90.0..=45.0;
+pub const H_ELLIPSOID_M: RangeInclusive<f64> = -1_000.0..=20_000.0;
+/// The lowest flight height a request may ask: 5 m is the closest a capture flies over the
+/// terrain, and the takeoff climbs to it, which the plan check allows up to 500 m.
+pub const ALT_LOW_M: RangeInclusive<f64> = 5.0..=500.0;
+pub const ALT_HIGH_MAX_M: f64 = 20_000.0;
+/// Length of an id, a label or a name, in characters.
+pub const MAX_ID_CHARS: usize = 64;
+const MAX_LABEL_CHARS: usize = 100;
+const MAX_SORTIES: usize = 1_000;
 
 /// Chosen by whoever makes the request. Written as a lowercase hyphenated UUID.
 #[derive(
@@ -174,6 +196,7 @@ pub enum ReshootReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = ReshootGeoPoint)]
 pub struct GeoPoint {
     pub lat: f64,
     pub lon: f64,
@@ -221,13 +244,285 @@ pub struct ParseError {
     pub reason: String,
 }
 
+impl ParseError {
+    fn new(field: impl Into<String>, reason: &str) -> ParseError {
+        ParseError {
+            field: field.into(),
+            reason: reason.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
 /// Reads a request body: at most [`MAX_REQUEST_BYTES`], no unknown field, and every value
 /// [`check`] accepts.
-pub fn parse(_bytes: &[u8]) -> Result<ReshootRequest, ParseError> {
-    todo!("G4-34: parse a reshoot request")
+pub fn parse(bytes: &[u8]) -> Result<ReshootRequest, ParseError> {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ParseError::new("body", "too_large"));
+    }
+    let request: ReshootRequest = serde_json::from_slice(bytes).map_err(|error| {
+        let text = error.to_string();
+        match text
+            .strip_prefix("unknown field `")
+            .and_then(|rest| rest.split_once('`'))
+        {
+            Some((field, _)) => ParseError::new(field, "unknown_field"),
+            None if error.is_data() => ParseError::new("body", "invalid_value"),
+            None => ParseError::new("body", "not_json"),
+        }
+    })?;
+    check(&request)?;
+    Ok(request)
 }
 
 /// The value checks [`parse`] runs, for a request that arrives already typed.
-pub fn check(_request: &ReshootRequest) -> Result<(), ParseError> {
-    todo!("G4-34: check a reshoot request")
+pub fn check(request: &ReshootRequest) -> Result<(), ParseError> {
+    id("capture", request.capture.as_str())?;
+    if let Some(world) = &request.world {
+        label("world.world_id", &world.world_id, MAX_ID_CHARS)?;
+    }
+    if request.created_at < 0 {
+        return Err(ParseError::new("created_at", "out_of_range"));
+    }
+    source(&request.source)?;
+    budget(&request.budget)?;
+    basis(&request.basis)?;
+    if !(1..=MAX_TARGETS).contains(&request.targets.len()) {
+        return Err(ParseError::new("targets", "count"));
+    }
+    let mut ids = HashSet::new();
+    for (n, target) in request.targets.iter().enumerate() {
+        let path = format!("targets[{n}]");
+        reshoot_target(&path, target)?;
+        if !ids.insert(target.id.as_str()) {
+            return Err(ParseError::new(format!("{path}.id"), "duplicate"));
+        }
+    }
+    Ok(())
+}
+
+fn id(field: &str, text: &str) -> Result<(), ParseError> {
+    let ok = (1..=MAX_ID_CHARS).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    ok.then_some(())
+        .ok_or_else(|| ParseError::new(field, "invalid_id"))
+}
+
+fn label(field: &str, text: &str, max_chars: usize) -> Result<(), ParseError> {
+    if text.trim().is_empty() {
+        return Err(ParseError::new(field, "empty"));
+    }
+    if text.chars().count() > max_chars {
+        return Err(ParseError::new(field, "too_long"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(ParseError::new(field, "control_characters"));
+    }
+    Ok(())
+}
+
+fn within(field: &str, value: f64, range: &RangeInclusive<f64>) -> Result<(), ParseError> {
+    range
+        .contains(&value)
+        .then_some(())
+        .ok_or_else(|| ParseError::new(field, "out_of_range"))
+}
+
+fn positive(field: &str, value: f64) -> Result<(), ParseError> {
+    (value.is_finite() && value > 0.0)
+        .then_some(())
+        .ok_or_else(|| ParseError::new(field, "out_of_range"))
+}
+
+fn source(source: &RequestSource) -> Result<(), ParseError> {
+    match source {
+        RequestSource::GcsField { gcs, sorties } => {
+            label("source.gcs", gcs, MAX_ID_CHARS)?;
+            if sorties.len() > MAX_SORTIES {
+                return Err(ParseError::new("source.sorties", "count"));
+            }
+            for (n, sortie) in sorties.iter().enumerate() {
+                label(&format!("source.sorties[{n}]"), sortie, MAX_ID_CHARS)?;
+            }
+            Ok(())
+        }
+        RequestSource::Studio { studio } => label("source.studio", studio, MAX_ID_CHARS),
+        RequestSource::InFlight { sysid } => (1..=250)
+            .contains(sysid)
+            .then_some(())
+            .ok_or_else(|| ParseError::new("source.sysid", "out_of_range")),
+    }
+}
+
+fn budget(budget: &ReshootBudget) -> Result<(), ParseError> {
+    if budget.max_images == 0 {
+        return Err(ParseError::new("budget.max_images", "out_of_range"));
+    }
+    positive("budget.max_path_m", budget.max_path_m)?;
+    positive("budget.max_time_s", budget.max_time_s)?;
+    let (low, high) = budget.alt_agl_m;
+    within("budget.alt_agl_m", low, &ALT_LOW_M)?;
+    within("budget.alt_agl_m", high, &(low..=ALT_HIGH_MAX_M))
+}
+
+fn basis(basis: &ReshootBasis) -> Result<(), ParseError> {
+    let camera = &basis.camera;
+    label("basis.camera.label", &camera.label, MAX_LABEL_CHARS)?;
+    positive("basis.camera.sensor_width_mm", camera.sensor_width_mm)?;
+    positive("basis.camera.sensor_height_mm", camera.sensor_height_mm)?;
+    positive("basis.camera.focal_length_mm", camera.focal_length_mm)?;
+    if camera.image_width_px == 0 {
+        return Err(ParseError::new(
+            "basis.camera.image_width_px",
+            "out_of_range",
+        ));
+    }
+    if camera.image_height_px == 0 {
+        return Err(ParseError::new(
+            "basis.camera.image_height_px",
+            "out_of_range",
+        ));
+    }
+    within(
+        "basis.exposure.shutter_max_s",
+        basis.exposure.shutter_max_s,
+        &(1e-6..=1.0),
+    )?;
+    if basis.exposure.iso_max == 0 {
+        return Err(ParseError::new("basis.exposure.iso_max", "out_of_range"));
+    }
+    let targets = &basis.targets;
+    positive("basis.targets.gsd_m_per_px", targets.gsd_m_per_px)?;
+    open_fraction("basis.targets.front_overlap", targets.front_overlap)?;
+    open_fraction("basis.targets.side_overlap", targets.side_overlap)?;
+    if targets.min_views == 0 {
+        return Err(ParseError::new("basis.targets.min_views", "out_of_range"));
+    }
+    stereo("basis.targets.stereo_angle_deg", targets.stereo_angle_deg)
+}
+
+fn open_fraction(field: &str, value: f64) -> Result<(), ParseError> {
+    (value > 0.0 && value < 1.0)
+        .then_some(())
+        .ok_or_else(|| ParseError::new(field, "out_of_range"))
+}
+
+fn stereo(field: &str, (low, high): (f64, f64)) -> Result<(), ParseError> {
+    within(field, low, &(0.0..=180.0))?;
+    within(field, high, &(low..=180.0))
+}
+
+fn reshoot_target(path: &str, target: &ReshootTarget) -> Result<(), ParseError> {
+    id(&format!("{path}.id"), target.id.as_str())?;
+    region(&format!("{path}.region"), &target.region)?;
+    point3(&format!("{path}.centroid"), &target.centroid)?;
+    within(
+        &format!("{path}.confidence"),
+        target.confidence,
+        &(0.0..=1.0),
+    )?;
+    if target.min_new_views == 0 {
+        return Err(ParseError::new(
+            format!("{path}.min_new_views"),
+            "out_of_range",
+        ));
+    }
+    stereo(&format!("{path}.stereo_angle_deg"), target.stereo_angle_deg)?;
+    if target.views.len() > MAX_VIEWS {
+        return Err(ParseError::new(format!("{path}.views"), "count"));
+    }
+    for (n, view) in target.views.iter().enumerate() {
+        let path = format!("{path}.views[{n}]");
+        point3(&format!("{path}.position"), &view.position)?;
+        within(
+            &format!("{path}.look.heading_deg"),
+            view.look.heading_deg,
+            &(0.0..=360.0),
+        )?;
+        within(
+            &format!("{path}.look.pitch_deg"),
+            view.look.pitch_deg,
+            &GIMBAL_PITCH_DEG,
+        )?;
+        positive(&format!("{path}.gsd_m_per_px"), view.gsd_m_per_px)?;
+    }
+    if target.strips.len() > MAX_STRIPS {
+        return Err(ParseError::new(format!("{path}.strips"), "count"));
+    }
+    for (n, strip) in target.strips.iter().enumerate() {
+        let path = format!("{path}.strips[{n}]");
+        point3(&format!("{path}.start"), &strip.start)?;
+        point3(&format!("{path}.end"), &strip.end)?;
+        within(
+            &format!("{path}.gimbal_pitch_deg"),
+            strip.gimbal_pitch_deg,
+            &GIMBAL_PITCH_DEG,
+        )?;
+        within(
+            &format!("{path}.spacing_m"),
+            strip.spacing_m,
+            &STRIP_SPACING_M,
+        )?;
+        let length = strip_length_m(strip)
+            .ok_or_else(|| ParseError::new(format!("{path}.end"), "out_of_area"))?;
+        if !(length > 0.0 && length <= MAX_STRIP_M) {
+            return Err(ParseError::new(format!("{path}.end"), "length"));
+        }
+    }
+    Ok(())
+}
+
+fn point3(field: &str, p: &GeoPoint3) -> Result<(), ParseError> {
+    within(&format!("{field}.lat"), p.lat, &(-90.0..=90.0))?;
+    within(&format!("{field}.lon"), p.lon, &(-180.0..=180.0))?;
+    within(
+        &format!("{field}.h_ellipsoid_m"),
+        p.h_ellipsoid_m,
+        &H_ELLIPSOID_M,
+    )
+}
+
+/// A simple polygon of 3 to 64 vertices on the plane fences and captures are planned on.
+fn region(field: &str, ring: &[GeoPoint]) -> Result<(), ParseError> {
+    if !REGION_VERTICES.contains(&ring.len()) {
+        return Err(ParseError::new(field, "vertices"));
+    }
+    let ring = ring
+        .iter()
+        .map(|p| LonLat {
+            lon: p.lon,
+            lat: p.lat,
+        })
+        .collect();
+    ValidPolygon::from_ring(ring).map_err(|error| {
+        let reason = match error {
+            PolygonError::SelfIntersecting => "self_intersecting",
+            PolygonError::RepeatedVertex(_) => "repeated_vertex",
+            PolygonError::NonFinite | PolygonError::OutOfRange(_) => "out_of_area",
+            _ => "not_a_simple_polygon",
+        };
+        ParseError::new(field, reason)
+    })?;
+    Ok(())
+}
+
+fn strip_length_m(strip: &StripRequest) -> Option<f64> {
+    let [a, b] = [strip.start, strip.end].map(|p| LonLat {
+        lon: p.lon,
+        lat: p.lat,
+    });
+    if !(simi_geo::in_area(a) && simi_geo::in_area(b)) {
+        return None;
+    }
+    let (a, b) = (to_utmk(a), to_utmk(b));
+    Some((b.x - a.x).hypot(b.y - a.y))
 }

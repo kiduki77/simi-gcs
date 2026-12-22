@@ -23,6 +23,7 @@ use simi_http::{Actor, EventKind, record_audit};
 use simi_store::rusqlite::{self, OptionalExtension, Transaction, params};
 use simi_store::{Durability, MigrationSet, Store, StoreError};
 use utoipa::ToSchema;
+use world_api::ReshootRequestId;
 
 use crate::file::{self, FileFormat, ImportError};
 use crate::plan::MissionPlan;
@@ -86,6 +87,17 @@ pub struct MissionSummary {
     pub updated_by: String,
     /// Unix milliseconds.
     pub updated_at: i64,
+    /// Set by the server only.
+    pub source: MissionSource,
+}
+
+/// Where a mission came from. Only an operator's approval of a reshoot request (G4-34) stores a
+/// `reshoot` mission; a save, an import or a copy is always a `plan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MissionSource {
+    Plan,
+    Reshoot { request: ReshootRequestId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -185,8 +197,8 @@ impl Library {
         self.store
             .read(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT key, name, folder, revision, updated_by, updated_at FROM missions \
-                     WHERE deleted_at IS NULL ORDER BY folder, name, key",
+                    "SELECT key, name, folder, revision, updated_by, updated_at, source_request \
+                     FROM missions WHERE deleted_at IS NULL ORDER BY folder, name, key",
                 )?;
                 let rows = statement.query_map([], summary_of)?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -199,10 +211,11 @@ impl Library {
             .read(move |conn| {
                 let row = conn
                     .query_row(
-                        "SELECT key, name, folder, revision, updated_by, updated_at, plan_json \
-                         FROM missions WHERE key = ?1 AND deleted_at IS NULL",
+                        "SELECT key, name, folder, revision, updated_by, updated_at, \
+                         source_request, plan_json FROM missions \
+                         WHERE key = ?1 AND deleted_at IS NULL",
                         params![key.as_str()],
-                        |row| Ok((summary_of(row)?, row.get::<_, String>(6)?)),
+                        |row| Ok((summary_of(row)?, row.get::<_, String>(7)?)),
                     )
                     .optional()?;
                 let (summary, plan_json) = row.ok_or(LibraryError::UnknownMission)?;
@@ -406,6 +419,68 @@ impl Library {
             not_imported,
         })
     }
+
+    /// Stores `plan` as a new mission that came from reshoot request `request`, in one
+    /// transaction with `decide`, which writes the decision that names it and can refuse it: the
+    /// mission exists exactly when its approval does (G4-34). The plan passes the same plan check
+    /// every stored plan passes.
+    pub(crate) async fn insert_reshoot<T, E, F>(
+        &self,
+        plan: MissionPlan,
+        actor: Actor,
+        request: ReshootRequestId,
+        decide: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&Transaction<'_>, &Mission) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<LibraryError> + From<StoreError> + Send + 'static,
+    {
+        check_name(&plan.name).ok_or(LibraryError::InvalidName)?;
+        check_plan(&plan)?;
+        self.store
+            .write(Durability::Normal, move |tx| {
+                let mission = insert_reshoot(tx, &plan, &actor, request)?;
+                decide(tx, &mission)
+            })
+            .await
+    }
+}
+
+fn insert_reshoot(
+    tx: &Transaction<'_>,
+    plan: &MissionPlan,
+    actor: &Actor,
+    request: ReshootRequestId,
+) -> Result<Mission, LibraryError> {
+    let key = MissionKey::fresh();
+    insert_mission(tx, &key, &plan.name, None, &revision_of(plan, actor))?;
+    tx.execute(
+        "UPDATE missions SET source_request = ?2 WHERE key = ?1",
+        params![key.as_str(), request.to_string()],
+    )?;
+    let audited = json!({
+        "key": key.as_str(), "name": plan.name, "folder": null, "revision": 1,
+        "request": request,
+    });
+    record_audit(tx, actor, CREATE, &target(&key), &audited)?;
+    read_mission(tx, &key)
+}
+
+/// The reshoot request a stored mission came from, `None` for any other mission. Deleted
+/// missions included, since uploads name their revisions.
+pub(crate) fn source_request(
+    conn: &rusqlite::Connection,
+    key: &MissionKey,
+) -> Result<Option<String>, LibraryError> {
+    Ok(conn
+        .query_row(
+            "SELECT source_request FROM missions WHERE key = ?1",
+            params![key.as_str()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 fn target(key: &MissionKey) -> String {
@@ -470,8 +545,22 @@ fn stored_plan(plan_json: &str) -> Result<MissionPlan, LibraryError> {
     })
 }
 
+/// A summary from the columns key, name, folder, revision, updated_by, updated_at and
+/// source_request, in that order.
 fn summary_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<MissionSummary> {
     let key: String = row.get(0)?;
+    let source = match row.get::<_, Option<String>>(6)? {
+        None => MissionSource::Plan,
+        Some(text) => MissionSource::Reshoot {
+            request: text.parse().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+        },
+    };
     Ok(MissionSummary {
         key: MissionKey(key),
         name: row.get(1)?,
@@ -479,6 +568,7 @@ fn summary_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<MissionSummary> {
         revision: row.get(3)?,
         updated_by: row.get(4)?,
         updated_at: row.get(5)?,
+        source,
     })
 }
 
@@ -496,8 +586,8 @@ fn live_mission(
     key: &MissionKey,
 ) -> Result<MissionSummary, LibraryError> {
     conn.query_row(
-        "SELECT key, name, folder, revision, updated_by, updated_at FROM missions \
-         WHERE key = ?1 AND deleted_at IS NULL",
+        "SELECT key, name, folder, revision, updated_by, updated_at, source_request \
+         FROM missions WHERE key = ?1 AND deleted_at IS NULL",
         params![key.as_str()],
         summary_of,
     )
