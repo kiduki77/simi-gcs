@@ -18,6 +18,8 @@ idna==3.18
 iniconfig==2.3.0
 lxml==6.1.1
 numpy==2.5.4
+# opencv-python-headless: the old capture judgment imports cv2 (judgment_geometry.py).
+opencv-python-headless==5.0.0.93
 packaging==26.2
 pillow==13.0.0
 pluggy==1.6.0

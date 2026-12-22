@@ -17,6 +17,7 @@ DUMPS = {
     "qgc_plan.py": ("qgc_plan.json",),
     "survey.py": ("area.json", "split.json", "separation.json"),
     "oblique.py": ("oblique_footprint.json",),
+    "world_capture.py": ("profiles_open.json", "profiles_slope.json", "profiles_buildings.json"),
     "fleet_survey.py": ("fleet_run.json",),
     "corridor.py": ("corridor.json",),
     "accounts.py": ("scrypt.json",),
@@ -29,6 +30,7 @@ DUMPS = {
     "assistant_speech.py": ("speech_mel.json",),
     "setup_wizard.py": ("preview.json",),
     "sortie_review.py": ("terrain_clearance.json", "inefficiency.json"),
+    "judgment_geometry.py": ("judgment_geometry.json",),
     "backup_bundle.py": ("sealed.json",),
 }
 

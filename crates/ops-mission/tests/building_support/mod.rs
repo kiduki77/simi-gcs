@@ -5,6 +5,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use ops_api::link::BoxFuture;
+use ops_api::{AglLimit, AltitudeLimit, LimitUnreadable};
 use ops_mission::buildings::{
     BuildingData, BuildingFeature, KeptVworld, PackageBuildings, Reading,
 };
@@ -136,11 +138,27 @@ impl FakeBuildings {
         self
     }
 
+    /// The world with the default altitude limit, 150 m.
     pub fn world(&self, terrain: &Terrain) -> CaptureWorld {
+        self.world_limited(terrain, Some(150))
+    }
+
+    /// The world with the altitude limit `limit_m`, or one that cannot be read.
+    pub fn world_limited(&self, terrain: &Terrain, limit_m: Option<u32>) -> CaptureWorld {
         CaptureWorld {
             terrain: terrain.clone(),
             buildings: Arc::new(self.clone()),
+            limit: Arc::new(Limit(limit_m.and_then(AglLimit::new))),
         }
+    }
+}
+
+struct Limit(Option<AglLimit>);
+
+impl AltitudeLimit for Limit {
+    fn max_agl(&self) -> BoxFuture<'_, Result<AglLimit, LimitUnreadable>> {
+        let limit = self.0.ok_or(LimitUnreadable);
+        Box::pin(async move { limit })
     }
 }
 

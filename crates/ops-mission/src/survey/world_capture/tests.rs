@@ -1,7 +1,9 @@
 use serde_json::json;
-use simi_geo::{LonLat, Utmk, from_utmk};
+use simi_geo::{LonLat, Utmk, from_utmk, to_utmk};
 
 use super::*;
+use crate::survey::capture_quality::{self, CaptureQuality, Photo, QualityGrid};
+use crate::survey::profiles::ProfileTag;
 
 fn nadir_intent() -> WorldCaptureIntent {
     serde_json::from_value(json!({
@@ -28,6 +30,13 @@ fn nadir_intent() -> WorldCaptureIntent {
     .expect("an intent")
 }
 
+/// The checked site and the passes of the intent's one grid profile.
+fn plan_passes(intent: &WorldCaptureIntent) -> Result<(ValidPolygon, Vec<PassPlan>), PlanIssue> {
+    let polygon = check_intent(intent)?;
+    let passes = grid_passes(intent, &polygon, &intent.profiles[0])?;
+    Ok((polygon, passes))
+}
+
 /// The report over level ground at 0 m, home on it, of every photo the passes take except those
 /// `keep` refuses.
 fn report(intent: &WorldCaptureIntent, keep: impl Fn(Utmk) -> bool) -> CaptureQuality {
@@ -46,13 +55,21 @@ fn report(intent: &WorldCaptureIntent, keep: impl Fn(Utmk) -> bool) -> CaptureQu
                     amsl_m: pass.alt_m,
                     heading_deg: photo.camera_heading_deg,
                     pitch_deg: photo.pitch_deg,
+                    profile: ProfileTag::Nadir,
                 }),
         );
     }
     let grid = QualityGrid::over(&polygon);
     let samples = grid.len();
     let grid = grid.with_ground(vec![0.0; samples]);
-    capture_quality::assess(&grid, &photos, &intent.camera, &intent.targets, &overlaps)
+    capture_quality::assess(
+        &grid,
+        &photos,
+        &intent.camera,
+        &intent.targets,
+        &overlaps,
+        &[ProfileTag::Nadir],
+    )
 }
 
 /// Whether `p` is inside the ring, by the crossings of a ray east.

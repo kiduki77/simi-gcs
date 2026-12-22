@@ -22,6 +22,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `survey/split.json` | `MissionService.plan_shares`, `survey_photo_coverage.photo_coverage` | 분담 측량 100건 | G4-03 |
 | `survey/separation.json` | 옛 화면 `plan_separation.ts`의 `buildLegPaths`, `MissionService.leg_separation` | 구간 이격 120건 | G4-03 |
 | `survey/oblique_footprint.json` | `survey_profiles.altitude_for_gsd`, `oblique_camera_footprint.oblique_footprint` | 목표 GSD의 연직 고도와 사선 발자국 300건(짐벌 −80°~−20°) | G4-08 |
+| `world_capture/profiles_*.json` | `survey_profiles.altitude_for_gsd`, `build_survey_plan_inputs` | 합성 현장 셋(평지, 북쪽으로 내려가는 경사지, 건물 하나), 현장마다 카메라 4종의 연직·사선(−45°) 고도, 측선 간격, 촬영 간격 | G4-33 |
 | `survey/fleet_run.json` | `fleet_survey_planner.plan_fleet_survey`(옛 `POST /fleet-survey/runs`의 요청 조립 그대로, `workers=1`) | 기체 여러 대 자동 측량 47건(거절 23건 포함) | G4-04 |
 | `corridor/corridor.json` | `MissionService.plan`(회랑 측량, `corridor_survey_planner.plan_corridor_survey`), `survey_photo_coverage.photo_coverage` | 회랑 측량 881건(적대적 퍼즈 561건 포함) | G4-25 |
 | `accounts/scrypt.json` | `backend.accounts.password_hashing.hash_password`, `verify_password` | 비밀번호 해시 10건 | G2-03 |
@@ -34,6 +35,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `fleet/setup_wizard/preview.json` | `VehicleSetupWizardService.preview`, `VehicleSetupWizardService.baselines` | 설정 마법사 미리보기와 기준 설정 차이 19건 | G5-18 |
 | `records/terrain_clearance.json` | `backend.missions.terrain.flown_track_terrain.profile_flown_track_sync`, `flown_track_bbox` | 난 항적의 지형 여유 단면과 상자 160건 | G6-05 |
 | `records/inefficiency.json` | `backend.flight_records.sortie_efficiency_analysis.analyze_sortie_efficiency` | 비효율 구간 120건 | G6-05 |
+| `records/judgment_geometry.json` | `local_metric_frame.LocalMetricFrame`, `camera_ground_projection.camera_axes`·`footprint_offsets`·`pixel_ray`, `principal_axis_grid.grid_along`·`PrincipalAxisGrid.mask`·`window_mask`, `judgment_extent.plan_lines`·`judgment_extent`, `merged_plan_lines.merge_plan_lines`, `sortie_capture_check_analysis._bound`·`_count`·`group_refusal` | 좌표 틀 40건, 카메라 투영 200건, 격자 120건, 계획 줄 160건, 판정 범위 160건, 묶음 거절 60건 | G6-09a |
 | `backup/sealed.json` | `backend.platform.storage.backup_bundle._derive`, `_EncryptingWriter`, `write_sealed_tar`(머리), `read_header`, `_DecryptingReader` | 봉인 파일 8건(평문 0바이트~8 MiB+1, scrypt n 2^10·2^17, 한글 암호) | G8-02 |
 
 ## 돌리기
@@ -287,3 +289,8 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - `inefficiency.json`은 합성 비행(제자리 비행, 갔다 되돌아오기, 오르내림, 귀환)과 옛 모양 계획 단계(`steps`)를 옛 `analyze_sortie_efficiency`에 넣는다. 계획 없음, 문서 없음, 빈 단계, `do_jump`가 든 계획도 있다.
 - 시각은 2026-12-08T00:00:00Z부터 센 밀리초다. 옛 코드가 항적 사이를 이어 시각을 만들므로 출력 시각은 소수가 있다.
 - 허용오차는 거리 1e-6 m 또는 상대 1e-6, 시각 2 µs, 종류와 판정과 개수는 그대로다.
+- `judgment_geometry.json`은 촬영 판정의 기하를 고정한다. 좌표 틀, 카메라 지면 투영, 주축 격자와 GDAL 화소 중심 래스터화, 계획 줄과 이웃 줄, 판정 범위(시도한 구간, 이음매, 안 난 줄), 사진 범위 경계의 셀 겹침 수, 여러 소티 묶음의 거절 이유다.
+- 격자 사례는 옛 코드가 본 다각형 좌표를 그대로 싣는다. Rust는 같은 좌표로 주축 각도와 격자를 다시 내고, 셀은 옛 격자 위에서 비교한다. 칸은 행마다 `[행, 시작 열, 끝 열]`이고 겹침 수는 값을 덧붙인다.
+- 판정 범위는 옛 `judgment_extent`를 그대로 돌리되 다각형 합집합과 차집합만 1e-9 m 정밀 격자에서 한다(`_snapped_overlay`). GEOS의 부동소수 겹침 연산은 거의 맞닿은 띠를 통째로 잃는다(160건 중 4건, 띠 넓이 합보다 수천 m² 작다). 그런 사례는 부동소수 결과 넓이를 `floating_overlay_area_m2`에 증거로 남긴다.
+- 허용오차는 길이 1e-6 m, 넓이와 값 상대 1e-6, 각도 1e-12 rad이고 셀과 개수와 거절 이유는 그대로다.
+- `--seed`로 다른 사례를 만들어 로컬에서 넓게 돌려 볼 수 있다. 커밋하는 fixture는 기본 seed다.

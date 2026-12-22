@@ -33,7 +33,7 @@
 //! **Quality.** Walls are sampled on every outline edge and up to the roof. A photo counts a wall
 //! sample in front of the wall, inside the image and no coarser than the ground rule allows
 //! ([`super::capture_quality`]); nothing hides anything. Roofs are sampled as ground at roof
-//! height.
+//! height. The photos of the other profiles flown with the rings count on walls and roofs too.
 
 use std::ops::RangeInclusive;
 
@@ -45,16 +45,16 @@ use simi_geo::{LonLat, Utmk, ValidPolygon, to_utmk};
 use utoipa::ToSchema;
 
 use super::capture_quality::{
-    CaptureQuality, Lens, OVERLAP_TOLERANCE, Photo, QualityGrid, RingStat, SurfaceKind,
-    SurfaceStat, spread,
+    CaptureQuality, Lens, OVERLAP_TOLERANCE, Photo, ProfileViews, QualityGrid, RingStat, Seen,
+    SurfaceKind, SurfaceStat, seen_by, spread,
 };
+use super::profiles::ProfileTag;
 use super::world_capture::{
     CaptureLine, CapturePass, CaptureTrigger, MAX_SPEED_MPS, OBLIQUE_PITCH_DEG, PassView,
     WorldCaptureIntent, altitude_for_gsd, grounds,
 };
-use super::{MAX_PHOTOS, issue, out_of_range, plan_point};
+use super::{issue, out_of_range, plan_point};
 use crate::buildings::{Building, BuildingData, BuildingSource, MAX_HEIGHT_M, buildings_near};
-use crate::http::blocking;
 use crate::plan::{AltitudeFrame, PhotoTrigger, PlanAltitude, PlanPoint, SurveyCamera};
 use crate::terrain::{Elevation, Terrain, TerrainRefusal};
 use crate::validate::{MAX_MISSION_ITEMS, PlanIssue, PlanIssueCode};
@@ -112,11 +112,20 @@ pub struct FacadePass {
     pub standoff_m: f64,
 }
 
-/// The passes, photos and report of a capture of buildings.
+/// The passes of a capture of buildings, each pass's photos, and what judges their walls and
+/// roofs.
 pub(crate) struct StructurePlan {
     pub passes: Vec<CapturePass>,
-    pub photos: Vec<PlanPoint>,
-    pub quality: CaptureQuality,
+    pub photos: Vec<Vec<Photo>>,
+    pub judge: WallJudge,
+}
+
+/// The walls and roofs of the targets, and what the report needs of each pass.
+pub(crate) struct WallJudge {
+    walls: Vec<Walls>,
+    report: Vec<Reported>,
+    lens: Lens,
+    targets: world_api::CaptureTargets,
 }
 
 /// One target, checked, on UTM-K.
@@ -210,8 +219,8 @@ pub(crate) fn structures<'a>(
         .collect()
 }
 
-/// Plans the rings and facade passes of every building, checks their clearance, and reports
-/// their quality. The intent's camera, targets and trigger are already checked.
+/// Plans the rings and facade passes of every building and checks their clearance. The intent's
+/// camera, targets and trigger are already checked.
 pub(crate) async fn plan_structures(
     terrain: &Terrain,
     data: &dyn BuildingData,
@@ -334,31 +343,14 @@ pub(crate) async fn plan_structures(
     let ceilings = leg_ceilings(terrain, &route).await?;
     check_clearance(&route, &obstacles, &ceilings)?;
 
-    let photos: Vec<(usize, Vec<Photo>)> = planned
-        .iter()
-        .enumerate()
-        .map(|(n, p)| (n, pass_photos(p)))
-        .collect();
-    let count: usize = photos.iter().map(|(_, photos)| photos.len()).sum();
-    if count > MAX_PHOTOS {
-        return Err(issue(
-            PlanIssueCode::SurveyTooManyPhotos,
-            json!({ "count": count, "max": MAX_PHOTOS }),
-        ));
-    }
-    let flat: Vec<PlanPoint> = photos
-        .iter()
-        .flat_map(|(_, photos)| photos.iter().map(|photo| plan_point(photo.at)))
-        .collect();
-    let quality = {
-        let lens = Lens::new(&intent.camera, &intent.targets);
-        let targets_spec = intent.targets;
-        let walls: Vec<Walls> = targets
+    let photos: Vec<Vec<Photo>> = planned.iter().map(pass_photos).collect();
+    let judge = WallJudge {
+        walls: targets
             .iter()
             .zip(&target_grounds)
             .map(|(t, g)| Walls::of(t, g))
-            .collect();
-        let report: Vec<Reported> = planned
+            .collect(),
+        report: planned
             .iter()
             .map(|p| Reported {
                 building: p.building,
@@ -366,13 +358,14 @@ pub(crate) async fn plan_structures(
                 role: p.role,
                 ring_vertical_target: targets[p.building].rings.vertical_overlap,
             })
-            .collect();
-        blocking(move || assess(&walls, &photos, &report, &lens, &targets_spec)).await
+            .collect(),
+        lens: Lens::new(&intent.camera, &intent.targets),
+        targets: intent.targets,
     };
     Ok(StructurePlan {
         passes: planned.into_iter().map(|p| p.pass).collect(),
-        photos: flat,
-        quality,
+        photos,
+        judge,
     })
 }
 
@@ -1072,6 +1065,7 @@ fn pass_photos(planned: &Planned) -> Vec<Photo> {
                 amsl_m: pass.alt.m,
                 heading_deg: heading.rem_euclid(360.0),
                 pitch_deg: pass.gimbal_pitch_deg,
+                profile: ProfileTag::BuildingOrbit,
             });
             next_at += step;
         }
@@ -1172,110 +1166,141 @@ struct Reported {
     ring_vertical_target: f64,
 }
 
-fn assess(
-    walls: &[Walls],
-    photos: &[(usize, Vec<Photo>)],
-    report: &[Reported],
-    lens: &Lens,
-    targets: &world_api::CaptureTargets,
-) -> CaptureQuality {
-    let every = || photos.iter().flat_map(|(_, photos)| photos.iter());
-    let mut wall_views = Vec::new();
-    let mut wall_finest = Vec::new();
-    let mut roof_views = Vec::new();
-    let mut roof_finest = Vec::new();
-    let mut rings = Vec::new();
-    let mut meets = true;
-    for (b, w) in walls.iter().enumerate() {
-        let (views, finest) = w.views(every(), lens);
-        let (roof_seen, roof_gsd) =
-            super::capture_quality::views(&w.roof, &every().copied().collect::<Vec<_>>(), lens);
-        roof_views.extend(roof_seen);
-        roof_finest.extend(roof_gsd);
-        for (pass, own) in photos {
-            let r = &report[*pass];
-            let Role::Ring {
-                ring,
-                band,
-                vertical_overlap,
-            } = r.role
-            else {
-                continue;
-            };
-            if r.building != b {
-                continue;
-            }
-            let in_band: Vec<usize> = (0..w.samples.len())
-                .filter(|&i| (band.0..=band.1).contains(&w.samples[i].1))
-                .collect();
-            let (_, own_finest) = w.views(own.iter(), lens);
-            let band_finest: Vec<f64> = in_band.iter().map(|&i| own_finest[i]).collect();
-            let gsd_m_per_px = spread(&band_finest);
-            let min_views = in_band.iter().map(|&i| views[i]).min().unwrap_or(0);
-            meets &= gsd_m_per_px.is_some_and(|(_, median, _)| median <= targets.gsd_m_per_px)
-                && vertical_overlap.is_none_or(|o| o >= r.ring_vertical_target - OVERLAP_TOLERANCE);
-            rings.push(RingStat {
-                building: u32::try_from(b).unwrap_or(u32::MAX),
-                ring,
-                gsd_m_per_px,
-                front_overlap: r.front_overlap,
-                vertical_overlap,
-                min_views,
+impl WallJudge {
+    /// The roof and wall report of `own`, each pass's photos as flown, and `others`, the photos of
+    /// the other profiles. `profiles` are every profile the capture flies.
+    pub(crate) fn assess(
+        &self,
+        own: &[Vec<Photo>],
+        others: &[Photo],
+        profiles: &[ProfileTag],
+    ) -> CaptureQuality {
+        let (report, lens, targets) = (&self.report, &self.lens, &self.targets);
+        let every: Vec<Photo> = own.iter().flatten().chain(others).copied().collect();
+        let mut wall_views = Vec::new();
+        let mut wall_finest = Vec::new();
+        let mut wall_profiles = Vec::new();
+        let mut roof_views = Vec::new();
+        let mut roof_finest = Vec::new();
+        let mut roof_profiles = Vec::new();
+        let mut rings = Vec::new();
+        let mut meets = true;
+        for (b, w) in self.walls.iter().enumerate() {
+            let Seen {
+                views,
+                finest,
+                profiles: by_profile,
+            } = seen_by(w.samples.len(), &every, profiles, |photos| {
+                w.views(photos.iter(), lens)
             });
-        }
-        wall_views.extend(views);
-        wall_finest.extend(finest);
-    }
-    let lowest = |pick: &dyn Fn(&Reported) -> Option<f64>, none: f64| {
-        report
-            .iter()
-            .filter_map(pick)
-            .min_by(f64::total_cmp)
-            .unwrap_or(none)
-    };
-    let wall_front = lowest(
-        &|r| {
-            matches!(r.role, Role::Ring { .. } | Role::FacadeRow { .. }).then_some(r.front_overlap)
-        },
-        0.0,
-    );
-    let wall_side = lowest(
-        &|r| match r.role {
-            Role::Ring {
-                vertical_overlap, ..
+            let roof = seen_by(w.roof.len(), &every, profiles, |photos| {
+                super::capture_quality::views(&w.roof, photos, lens)
+            });
+            roof_views.extend(roof.views);
+            roof_finest.extend(roof.finest);
+            add_up(&mut roof_profiles, roof.profiles);
+            add_up(&mut wall_profiles, by_profile);
+            for (pass, own) in own.iter().enumerate() {
+                let r = &report[pass];
+                let Role::Ring {
+                    ring,
+                    band,
+                    vertical_overlap,
+                } = r.role
+                else {
+                    continue;
+                };
+                if r.building != b {
+                    continue;
+                }
+                let in_band: Vec<usize> = (0..w.samples.len())
+                    .filter(|&i| (band.0..=band.1).contains(&w.samples[i].1))
+                    .collect();
+                let (_, own_finest) = w.views(own.iter(), lens);
+                let band_finest: Vec<f64> = in_band.iter().map(|&i| own_finest[i]).collect();
+                let gsd_m_per_px = spread(&band_finest);
+                let min_views = in_band.iter().map(|&i| views[i]).min().unwrap_or(0);
+                meets &= gsd_m_per_px.is_some_and(|(_, median, _)| median <= targets.gsd_m_per_px)
+                    && vertical_overlap
+                        .is_none_or(|o| o >= r.ring_vertical_target - OVERLAP_TOLERANCE);
+                rings.push(RingStat {
+                    building: u32::try_from(b).unwrap_or(u32::MAX),
+                    ring,
+                    gsd_m_per_px,
+                    front_overlap: r.front_overlap,
+                    vertical_overlap,
+                    min_views,
+                });
             }
-            | Role::FacadeRow { vertical_overlap } => vertical_overlap,
-            _ => None,
-        },
-        1.0,
-    );
-    let roof_front = lowest(
-        &|r| (r.role == Role::RoofRing).then_some(r.front_overlap),
-        0.0,
-    );
-    let facade = SurfaceStat {
-        kind: SurfaceKind::Facade,
-        gsd_m_per_px: spread(&wall_finest),
-        front_overlap: wall_front,
-        side_overlap: wall_side,
-        min_views: wall_views.iter().copied().min().unwrap_or(0),
-    };
-    meets &= facade.min_views >= u32::from(targets.min_views)
-        && wall_front >= targets.front_overlap - OVERLAP_TOLERANCE;
-    CaptureQuality {
-        surfaces: vec![
-            SurfaceStat {
-                kind: SurfaceKind::Roof,
-                gsd_m_per_px: spread(&roof_finest),
-                front_overlap: roof_front,
-                side_overlap: 0.0,
-                min_views: roof_views.iter().copied().min().unwrap_or(0),
+            wall_views.extend(views);
+            wall_finest.extend(finest);
+        }
+        let lowest = |pick: &dyn Fn(&Reported) -> Option<f64>, none: f64| {
+            report
+                .iter()
+                .filter_map(pick)
+                .min_by(f64::total_cmp)
+                .unwrap_or(none)
+        };
+        let wall_front = lowest(
+            &|r| {
+                matches!(r.role, Role::Ring { .. } | Role::FacadeRow { .. })
+                    .then_some(r.front_overlap)
             },
-            facade,
-        ],
-        gaps: Vec::new(),
-        expected_photos: u32::try_from(every().count()).unwrap_or(u32::MAX),
-        meets_targets: meets,
-        rings,
+            0.0,
+        );
+        let wall_side = lowest(
+            &|r| match r.role {
+                Role::Ring {
+                    vertical_overlap, ..
+                }
+                | Role::FacadeRow { vertical_overlap } => vertical_overlap,
+                _ => None,
+            },
+            1.0,
+        );
+        let roof_front = lowest(
+            &|r| (r.role == Role::RoofRing).then_some(r.front_overlap),
+            0.0,
+        );
+        let facade = SurfaceStat {
+            kind: SurfaceKind::Facade,
+            gsd_m_per_px: spread(&wall_finest),
+            front_overlap: wall_front,
+            side_overlap: wall_side,
+            min_views: wall_views.iter().copied().min().unwrap_or(0),
+            profiles: wall_profiles,
+        };
+        meets &= facade.min_views >= u32::from(targets.min_views)
+            && wall_front >= targets.front_overlap - OVERLAP_TOLERANCE;
+        CaptureQuality {
+            surfaces: vec![
+                SurfaceStat {
+                    kind: SurfaceKind::Roof,
+                    gsd_m_per_px: spread(&roof_finest),
+                    front_overlap: roof_front,
+                    side_overlap: 0.0,
+                    min_views: roof_views.iter().copied().min().unwrap_or(0),
+                    profiles: roof_profiles,
+                },
+                facade,
+            ],
+            gaps: Vec::new(),
+            expected_photos: u32::try_from(every.len()).unwrap_or(u32::MAX),
+            meets_targets: meets,
+            rings,
+        }
+    }
+}
+
+/// Adds one building's tallies to the capture's, profile by profile.
+fn add_up(total: &mut Vec<ProfileViews>, building: Vec<ProfileViews>) {
+    if total.is_empty() {
+        *total = building;
+        return;
+    }
+    for (sum, more) in total.iter_mut().zip(building) {
+        sum.samples_seen = sum.samples_seen.saturating_add(more.samples_seen);
+        sum.views = sum.views.saturating_add(more.views);
     }
 }

@@ -701,9 +701,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Plans a world capture of one site: its passes, its photo points, the quality report, and the
-         *     plan step that flies them with its capture manifest. Building rings are judged against the
-         *     buildings kept on this PC. Reshoots do not come in here (G4-34).
+         * Plans a world capture of one site from its profiles together: its passes, its photo points,
+         *     the quality report, the sorties, and the plan step that flies them with its capture manifest.
+         *     Building rings are judged against the buildings kept on this PC. A revisit flies only an
+         *     approved reshoot (G4-34).
          */
         post: operations["world_capture"];
         delete?: never;
@@ -2451,6 +2452,23 @@ export interface components {
             /** @description Where this GCS serves the file. */
             url: string;
         };
+        /**
+         * @description The battery a capture is split for. The flight time is the vehicle's on a full battery at
+         *     cruise, the reserve the mission safety profile's (G4-22).
+         */
+        CaptureBattery: {
+            /**
+             * Format: double
+             * @description 1 to 20 m/s, the speed every leg without a time trigger flies.
+             */
+            cruise_speed_mps: number;
+            /**
+             * Format: double
+             * @description 60 to 7200 s.
+             */
+            flight_time_s: number;
+            reserve: components["schemas"]["BatteryReserve"];
+        };
         /** @description One line, flown from `from` to `to` with the gimbal `gimbal_yaw_deg` from the nose. */
         CaptureLine: {
             from: components["schemas"]["PlanPoint"];
@@ -2483,12 +2501,15 @@ export interface components {
             ground_checks: components["schemas"]["PlanPoint"][];
             /** @description SHA-256 of the intent's JSON, hex. */
             intent_digest: string;
+            /** @description The profiles the capture flies, in flight order (MIS-47). */
+            profiles: components["schemas"]["ProfileTag"][];
             quality: components["schemas"]["CaptureQuality"];
             /**
              * @description Always true: a world is rebuilt from RTK positions. Without an RTK fix the world is
              *     less accurate, not refused.
              */
             rtk_expected: boolean;
+            sortie?: components["schemas"]["SortieOf"] | null;
             trigger: components["schemas"]["CaptureTrigger"];
         };
         /** @description One grid of one camera direction. */
@@ -2510,14 +2531,21 @@ export interface components {
         };
         CapturePath: {
             manifest: components["schemas"]["CaptureManifest"];
-            /** @description In flight order. */
+            /** @description In flight order, every sortie's. */
             passes: components["schemas"]["CapturePass"][];
             /** @description The intent the planner was given. */
             planned_for: components["schemas"]["WorldCaptureIntent"];
+            /** @description The passes of each profile, in flight order. */
+            segments: components["schemas"]["CaptureSegment"][];
+            /** @description The passes each flight takes, in flight order. One when the intent names no battery. */
+            sorties: components["schemas"]["SortieSplit"][];
         };
         CaptureProfile: (components["schemas"]["GridSpec"] & {
             /** @enum {string} */
             kind: "nadir";
+        }) | (components["schemas"]["GridSpec"] & {
+            /** @enum {string} */
+            kind: "cross_grid";
         }) | {
             grid: components["schemas"]["GridSpec"];
             headings: number[];
@@ -2528,7 +2556,11 @@ export interface components {
         } | (components["schemas"]["StructureCapture"] & {
             /** @enum {string} */
             kind: "building_orbit";
-        });
+        }) | {
+            /** @enum {string} */
+            kind: "quality_guided_revisit";
+            request: components["schemas"]["ReshootRequestId"];
+        };
         CaptureQuality: {
             /** Format: int32 */
             expected_photos: number;
@@ -2546,6 +2578,22 @@ export interface components {
             rings?: components["schemas"]["RingStat"][];
             /** @description `ground` when a grid profile flies, `roof` and `facade` when building rings fly. */
             surfaces: components["schemas"]["SurfaceStat"][];
+        };
+        /** @description The passes of one profile, consecutive in the path. */
+        CaptureSegment: {
+            /** Format: int32 */
+            first_pass: number;
+            /**
+             * Format: int32
+             * @description The profile's photos an earlier pass already takes.
+             */
+            merged_photos: number;
+            /**
+             * Format: int32
+             * @description 0 when every pass of the profile was already flown by an earlier one.
+             */
+            passes: number;
+            profile: components["schemas"]["ProfileTag"];
         };
         CaptureStamp: {
             domain: string;
@@ -5534,7 +5582,7 @@ export interface components {
          * @description Why a plan cannot fly as it is. Closed: a new check adds a code here.
          * @enum {string}
          */
-        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "capture_trigger_too_fast" | "structure_clearance_violation" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "world_accuracy_low" | "capture_capability_unchecked" | "patrol_loop_needs_battery_action" | "patrol_loop_firmware_unsupported" | "duplicate_patrol_point_id";
+        PlanIssueCode: "duplicate_step_id" | "duplicate_lane_id" | "unknown_lane" | "empty_mission" | "too_many_items" | "after_end" | "end_missing" | "takeoff_missing" | "takeoff_not_first" | "needs_position" | "invalid_position" | "value_out_of_range" | "land_needs_position" | "jump_target_missing" | "jump_self" | "jump_after_end" | "jump_target_unsupported" | "survey_not_planned" | "survey_photo_distance" | "survey_photo_interval" | "terrain_unknown" | "home_unknown" | "terrain_clearance" | "home_amsl_disagrees" | "firmware_unsupported" | "fence_unknown" | "fences_unknown" | "outside_fence_area" | "outside_keep_in" | "inside_keep_out" | "path_leaves_keep_in" | "path_crosses_keep_out" | "survey_area_invalid" | "survey_too_large" | "survey_zero_coverage" | "corridor_centerline_invalid" | "corridor_offset_collapsed" | "survey_too_many_photos" | "survey_altitude_out_of_range" | "capture_profiles_unsupported" | "reshoot_not_approved" | "sortie_over_battery" | "capture_trigger_too_fast" | "structure_clearance_violation" | "share_grid_invalid" | "share_too_thin" | "share_disjoint" | "airspace_prohibited" | "airspace_advisory" | "airspace_unverified" | "rtl_below_terrain" | "rtl_leaves_fence" | "too_many_rally_points" | "rally_alt_not_whole" | "above_altitude_limit" | "altitude_limit_unknown" | "world_accuracy_low" | "capture_capability_unchecked" | "patrol_loop_needs_battery_action" | "patrol_loop_firmware_unsupported" | "duplicate_patrol_point_id";
         /** @description One `MISSION_ITEM_INT` as uploaded. A float that is not a number ("leave as is") is `null`. */
         PlanItem: {
             /** Format: int32 */
@@ -5646,11 +5694,16 @@ export interface components {
         };
         PlannedWorldCapture: {
             home?: components["schemas"]["PlanPoint"] | null;
+            /**
+             * @description What upload will ask about: `above_altitude_limit` per profile, with an approval number,
+             *     or `altitude_limit_unknown`.
+             */
+            issues: components["schemas"]["PlanIssue"][];
             /** @description Where each photo is taken, every pass in flight order. */
             photos: components["schemas"]["PlanPoint"][];
             /**
-             * @description Ready to put in a plan as `MissionIntent::WorldCapture`. Its manifest carries the quality
-             *     report.
+             * @description Ready to put in a plan as `MissionIntent::WorldCapture`, flying the first sortie. Each
+             *     other sortie is the same step with its `sortie`. Its manifest carries the quality report.
              */
             step: components["schemas"]["WorldCaptureStep"];
         };
@@ -5744,6 +5797,25 @@ export interface components {
         PreviewWarning: {
             ack_required: boolean;
             warning: components["schemas"]["SafetyWarning"];
+        };
+        /**
+         * @description A capture profile, by kind, in flight order.
+         * @enum {string}
+         */
+        ProfileTag: "nadir" | "cross_grid" | "five_dir_oblique" | "building_orbit" | "quality_guided_revisit";
+        /** @description What one profile's photos saw of one surface. */
+        ProfileViews: {
+            profile: components["schemas"]["ProfileTag"];
+            /**
+             * Format: int32
+             * @description The surface's samples at least one of its photos sees.
+             */
+            samples_seen: number;
+            /**
+             * Format: int64
+             * @description Its photos' sightings of the surface's samples, summed.
+             */
+            views: number;
         };
         PutFence: {
             /** @description `null` or left out for every vehicle; otherwise a non-empty list of sysids. */
@@ -6119,6 +6191,8 @@ export interface components {
         };
         /** @enum {string} */
         ReserveAction: "rtl" | "land";
+        /** @description Chosen by whoever makes the request. Written as a lowercase hyphenated UUID. */
+        ReshootRequestId: string;
         /** @description Where the mission resumes. Item numbers are PX4 wire seqs. */
         ResumePlan: {
             /**
@@ -6727,6 +6801,16 @@ export interface components {
             device_id: string;
             sortie_id: string;
         };
+        /** @description One sortie of a capture split for the battery. */
+        SortieOf: {
+            /** Format: int32 */
+            count: number;
+            /**
+             * Format: int32
+             * @description From 0.
+             */
+            index: number;
+        };
         /** @description A page of held sorties, or `unavailable` when the index could not be read. */
         SortiePage: {
             items: components["schemas"]["SortieSummary"][];
@@ -6801,6 +6885,23 @@ export interface components {
         SortieReleaseState: "pending" | "released" | "unknown" | "refused";
         /** @enum {string} */
         SortieReleaseVehicleReason: "released_by_gcs" | "disk_floor" | "unknown";
+        /** @description One flight of a capture: consecutive passes of the path. */
+        SortieSplit: {
+            /**
+             * Format: double
+             * @description Takeoff to landing at home, by the flight model. `null` without a battery.
+             */
+            estimated_s?: number | null;
+            /** Format: int32 */
+            first_pass: number;
+            /**
+             * Format: int32
+             * @description The mission items it expands to, takeoff and return included.
+             */
+            items: number;
+            /** Format: int32 */
+            passes: number;
+        };
         /** @description A held sortie in a list. */
         SortieSummary: {
             archive_state: components["schemas"]["ArchiveState"];
@@ -6985,6 +7086,8 @@ export interface components {
              * @description The fewest photos that see one sample.
              */
             min_views: number;
+            /** @description Every profile the capture flies, in flight order, and what its photos saw of this surface. */
+            profiles: components["schemas"]["ProfileViews"][];
             /**
              * Format: double
              * @description The lowest of the passes' side overlaps. For walls, between rings and rows one above the
@@ -7791,6 +7894,7 @@ export interface components {
         /** @description What the operator asks of one site. */
         WorldCaptureIntent: {
             altitude: components["schemas"]["AltitudeMode"];
+            battery?: components["schemas"]["CaptureBattery"] | null;
             camera: components["schemas"]["SurveyCamera"];
             exposure: components["schemas"]["ExposureHint"];
             /**
@@ -7798,7 +7902,10 @@ export interface components {
              *     report.
              */
             ground_checks: components["schemas"]["PlanPoint"][];
-            /** @description One grid profile, or one building ring profile per building. Combinations come with G4-33. */
+            /**
+             * @description Flown in the order nadir, cross grid, five-direction oblique, building rings, revisit,
+             *     whatever order they are listed in.
+             */
             profiles: components["schemas"]["CaptureProfile"][];
             /** @description The site's polygon ring as drawn, not closed. */
             site: components["schemas"]["PlanPoint"][];
@@ -7822,6 +7929,12 @@ export interface components {
         WorldCaptureStep: {
             intent: components["schemas"]["WorldCaptureIntent"];
             path?: components["schemas"]["CapturePath"] | null;
+            /**
+             * Format: int32
+             * @description The sortie of the path this step flies, from 0. A sortie the path does not have is not
+             *     planned.
+             */
+            sortie?: number;
         };
         WorldPackageList: {
             /** @description Newest first, the order terrain reads them in. */

@@ -317,10 +317,12 @@ pub fn follow_routes(terrain: &Terrain) -> Routes {
 pub fn world_capture_routes(
     terrain: &Terrain,
     buildings: Arc<dyn ops_mission::buildings::BuildingData>,
+    limit: Arc<dyn ops_api::AltitudeLimit>,
 ) -> Routes {
     ops_mission::survey::world_capture::routes(ops_mission::survey::world_capture::CaptureWorld {
         terrain: terrain.clone(),
         buildings,
+        limit,
     })
 }
 

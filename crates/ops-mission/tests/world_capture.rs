@@ -8,9 +8,8 @@ mod upload_support;
 use ops_api::FixType;
 use ops_mission::plan::MissionPlan;
 use ops_mission::qgc;
-use ops_mission::survey::world_capture::{
-    PassView, PlannedWorldCapture, WorldCaptureRequest, plan_world_capture,
-};
+use ops_mission::survey::profiles::compose;
+use ops_mission::survey::world_capture::{PassView, PlannedWorldCapture, WorldCaptureRequest};
 use ops_mission::{Checks, PlanFences, PlanIssue, PlanIssueCode, validate};
 use safety_support::Vehicle;
 use serde_json::{Value, json};
@@ -82,7 +81,7 @@ async fn plan_site(
         home: Some(upload_support::HOME),
     };
     let buildings = building_support::FakeBuildings::none_around();
-    plan_world_capture(&buildings.world(&world.terrain), request).await
+    compose(&buildings.world(&world.terrain), request).await
 }
 
 fn within(what: &str, got: f64, want: f64) {
@@ -208,14 +207,6 @@ async fn fixed_altitude_over_falling_ground_leaves_a_gap() {
 }
 
 #[tokio::test]
-async fn world_capture_refuses_more_than_one_profile() {
-    let mut two = intent(&nadir(), &distance(), &fixed());
-    two["profiles"] = json!([nadir(), five_dir()]);
-    let refused = plan_site(flat, two).await.expect_err("refused");
-    assert_eq!(refused.code, PlanIssueCode::CaptureProfilesUnsupported);
-}
-
-#[tokio::test]
 async fn camera_slower_than_the_overlap_needs_is_refused() {
     let slow = json!({ "kind": "distance", "m": 40.0 });
     let refused = plan_site(flat, intent(&nadir(), &slow, &fixed()))
@@ -238,8 +229,10 @@ async fn manifest_travels_with_upload_record() {
     let planned = plan_site(flat, intent(&nadir(), &distance(), &fixed()))
         .await
         .expect("planned");
-    let manifest = serde_json::to_value(&planned.step.path.as_ref().expect("planned").manifest)
+    let mut manifest = serde_json::to_value(&planned.step.path.as_ref().expect("planned").manifest)
         .expect("a manifest");
+    assert_eq!(manifest["sortie"], Value::Null, "a plan names no sortie");
+    manifest["sortie"] = json!({ "index": 0, "count": 1 });
     let plan = capture_plan(&planned);
     let up = UploadRig::new(Vehicle::px4(), ground(flat)).await;
     let key = up.save(plan).await;
