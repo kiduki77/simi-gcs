@@ -59,6 +59,10 @@ pub struct ModeTable {
     hold: Option<&'static str>,
     resume: Option<&'static str>,
     takeoff: Option<&'static str>,
+    /// The modes in which the firmware flies the uploaded mission, so a current-item change
+    /// takes effect at once. Not the AutoMission category: ArduCopter CIRCLE is in it and does
+    /// not fly the mission, AUTO_RTL is a Return mode that does.
+    mission: &'static [&'static str],
 }
 
 /// A mode as decoded from a HEARTBEAT.
@@ -163,6 +167,11 @@ impl ModeTable {
     pub fn takeoff(&self) -> Option<&'static FlightMode> {
         self.takeoff.and_then(|name| self.by_name(name))
     }
+
+    /// Whether the firmware flies its uploaded mission in `mode` (spec A-11, #125).
+    pub fn flies_mission(&self, mode: &FlightMode) -> bool {
+        self.mission.contains(&mode.name)
+    }
 }
 
 /// Simi flies multirotors only, so a firmware has one table.
@@ -235,6 +244,7 @@ static ARDUCOPTER: ModeTable = ModeTable {
     hold: Some("BRAKE"),
     resume: Some("AUTO"),
     takeoff: None,
+    mission: &["AUTO", "AUTO_RTL"],
 };
 
 static PX4: ModeTable = ModeTable {
@@ -257,6 +267,7 @@ static PX4: ModeTable = ModeTable {
     hold: Some("LOITER"),
     resume: Some("AUTO"),
     takeoff: Some("TAKEOFF"),
+    mission: &["MISSION"],
 };
 
 #[cfg(test)]
@@ -314,6 +325,26 @@ mod tests {
     fn takeoff_mode_follows_firmware() {
         assert_eq!(ARDUCOPTER.takeoff().map(FlightMode::name), None);
         assert_eq!(PX4.takeoff().map(FlightMode::name), Some("TAKEOFF"));
+    }
+
+    #[test]
+    fn every_mission_mode_is_a_row() {
+        for table in [&ARDUCOPTER, &PX4] {
+            for name in table.mission {
+                let mode = table.by_name(name).unwrap_or_else(|| panic!("{name}"));
+                assert!(table.flies_mission(mode), "{name}");
+            }
+        }
+        let flies = |table: &ModeTable| -> Vec<&str> {
+            table
+                .modes
+                .iter()
+                .filter(|mode| table.flies_mission(mode))
+                .map(FlightMode::name)
+                .collect()
+        };
+        assert_eq!(flies(&ARDUCOPTER), ["AUTO", "AUTO_RTL"]);
+        assert_eq!(flies(&PX4), ["MISSION"]);
     }
 
     #[test]

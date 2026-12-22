@@ -88,8 +88,34 @@ pub fn validate(
     ceiling: Ceiling,
     now: Instant,
 ) -> Result<Validated, RejectReason> {
+    validate_for(vehicle, command, fences, ceiling, now, Starter::Operator)
+}
+
+/// Who a mission start comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Starter {
+    /// Goes only while a fresh mode says the vehicle flies no mission (A-11, #125).
+    Operator,
+    /// A mission resume's start (G4-12) goes only to a vehicle in its mission mode. The issuer
+    /// checks that, so the operator's mission mode refusal does not apply.
+    Resume,
+}
+
+/// [`validate`], for a start from `starter`.
+pub(crate) fn validate_for(
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    fences: &dyn FenceCheck,
+    ceiling: Ceiling,
+    now: Instant,
+    starter: Starter,
+) -> Result<Validated, RejectReason> {
     let reading = Reading::of(vehicle, now);
-    verdict(&reading, command.verb(), fences)?;
+    match verdict(&reading, command.verb(), fences) {
+        // The mission mode refusal is the start's last check, so every other one passed.
+        Err(RejectReason::InMissionMode { .. }) if starter == Starter::Resume => {}
+        verdict => verdict?,
+    }
     below_ceiling(command, ceiling)?;
     let adjusted = parameters(&reading, command, fences)?;
     Ok(Validated {
@@ -147,7 +173,10 @@ pub(crate) fn verdict(
             not_disarmed(reading)?;
             guided_if_ardupilot(reading)
         }
-        Verb::MissionStart => not_disarmed(reading),
+        Verb::MissionStart => {
+            not_disarmed(reading)?;
+            outside_mission(reading)
+        }
         Verb::Goto => {
             altitude_frame(reading)?;
             airborne_only(reading)?;
@@ -202,6 +231,11 @@ fn parameters(
             .ok_or(RejectReason::InvalidParam(ParamFault::UnknownMode)),
         Command::MotorStop { motor: None } if motor_firmware(reading)? == Firmware::Px4 => {
             Err(RejectReason::InvalidParam(ParamFault::MotorRequired))
+        }
+        Command::MissionStart { first_item }
+            if first_item.0 > 1 && reading.firmware()? == Firmware::ArduPilot =>
+        {
+            Err(RejectReason::InvalidParam(ParamFault::FirstItemUnsupported))
         }
         _ => match command.fenced_target() {
             Some(target) => fences
@@ -395,6 +429,20 @@ fn not_disarmed(reading: &Reading) -> Result<(), RejectReason> {
     match reading.armed() {
         Seen::Fresh(Armed::Disarmed) => Err(RejectReason::Disarmed),
         _ => Ok(()),
+    }
+}
+
+/// A-11, #125. A start's first frame restarts a mission the vehicle flies now, so a start goes
+/// only while a fresh mode in the table says the vehicle flies no mission.
+fn outside_mission(reading: &Reading) -> Result<(), RejectReason> {
+    let table = reading.mode_table()?;
+    match reading.mode() {
+        Seen::Fresh(Mode::Known(mode)) if table.flies_mission(mode) => {
+            Err(RejectReason::InMissionMode { mode })
+        }
+        Seen::Fresh(Mode::Known(_)) => Ok(()),
+        Seen::Fresh(Mode::Unknown { .. }) => Err(RejectReason::Unknown(FieldGroup::Mode)),
+        seen => Err(not_fresh(seen, FieldGroup::Mode)),
     }
 }
 

@@ -1555,7 +1555,10 @@ export interface paths {
          *     when a gimbal request cannot take the map pointing back in time, the answer is `vehicle_busy`
          *     and nothing is sent; return, land, mode change, pause, continue and speed change are never
          *     refused so (A-26). A request whose client goes away still runs to its end, and its audit row
-         *     records that end.
+         *     records that end. A mission_start goes only while a fresh mode shows the vehicle flying no
+         *     mission (`vehicle_in_mission_mode`, `observation_stale`, `observation_unknown`), and on
+         *     ArduPilot it is two frames. An error after the first frame may have gone out to the vehicle
+         *     carries `params.stage` (`set_current`, `start`); without `stage` no frame went out (A-11).
          */
         post: operations["issue_command"];
         delete?: never;
@@ -2898,7 +2901,11 @@ export interface components {
             /** @enum {string} */
             verb: "continue";
         } | {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The item to start at, as MISSION_CURRENT numbers it. ArduPilot counts from 1 and takes
+             *     0 as its first item too. PX4 counts from 0. ArduPilot takes only its first item (0, 1).
+             */
             first_item?: number;
             /** @enum {string} */
             verb: "mission_start";

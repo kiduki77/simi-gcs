@@ -7,12 +7,12 @@ use ops_api::{
     EarlierCopies, LinkAdminError, LinkControl, LinkId, LinkSpec, LinkStatus, ParamError,
     ParamName, ParamReading, QueuedBy, Sysid, TargetComponent,
 };
-use simi_mavlink::{MavCommand, ParamType};
+use simi_mavlink::{CommandLong, MavCommand, ParamType};
 
-use super::{Arrival, Holds, Lanes};
+use super::{Arrival, Holds, Lanes, Rest};
 use crate::command::issue::IssueError;
 use crate::command::samples::every_command;
-use crate::command::types::{AltM, Command, Lat, Lon};
+use crate::command::types::{AltM, Command, ItemNo, Lat, Lon};
 
 /// A link manager whose copy stop returns at once. The lane never queues.
 struct StopOnly;
@@ -124,12 +124,16 @@ async fn an_emergency_ticket_is_dropped_only_by_a_later_admitted_one() {
             .unwrap()
             .expect("a flight request takes a ticket");
         if later_admitted {
-            assert_eq!(turn.admit(&later), Ok(()), "the later goto is the newest");
+            assert_eq!(
+                turn.admit(&later, Rest::Last),
+                Ok(()),
+                "the later goto is the newest"
+            );
         }
         drop(turn);
 
         let mut turn = lane.enter(false).await.unwrap();
-        let admitted = turn.admit(&emergency);
+        let admitted = turn.admit(&emergency, Rest::Last);
         if later_admitted {
             assert_eq!(
                 admitted,
@@ -221,4 +225,101 @@ fn every_altitude_verb_reads_the_limit_between_two_holds() {
         ],
         "the C-9 set"
     );
+}
+
+fn start(first_item: u16) -> Command {
+    Command::MissionStart {
+        first_item: ItemNo(first_item),
+    }
+}
+
+/// What ArduPilot's mission start puts on the wire first (#125).
+fn item_frame() -> Option<MavCommand> {
+    Some(CommandLong::set_mission_current(0).into())
+}
+
+/// Spec A-17, #125. A two-frame mission start still decides after its item frame is admitted, so
+/// the same start is a repeat until the start frame is admitted.
+#[tokio::test]
+async fn a17_undecided_lasts_until_the_last_frame() {
+    let lanes = Lanes::default();
+    let link = StopOnly;
+    let lane = lanes.get(sysid());
+    let first = start(0);
+    let arrive = |command| Arrival::Flight {
+        command,
+        keep: item_frame(),
+    };
+
+    let mut turn = lane.enter(true).await.unwrap();
+    let ticket = turn
+        .arrive(sysid(), arrive(&first), Holds::Two, &link)
+        .await
+        .unwrap()
+        .expect("a flight request takes a ticket");
+    assert_eq!(turn.admit(&ticket, Rest::More), Ok(()), "the item frame");
+    drop(turn);
+
+    let mut turn = lane.enter(true).await.unwrap();
+    assert_eq!(
+        turn.arrive(sysid(), arrive(&first), Holds::Two, &link)
+            .await
+            .err(),
+        Some(IssueError::Repeat),
+        "between the frames"
+    );
+    drop(turn);
+
+    let mut turn = lane.rejoin().await;
+    assert_eq!(turn.admit(&ticket, Rest::Last), Ok(()), "the start frame");
+    let again = turn
+        .arrive(sysid(), arrive(&first), Holds::Two, &link)
+        .await
+        .unwrap();
+    assert!(
+        again.is_some(),
+        "after the last frame the same start is new"
+    );
+}
+
+/// Spec A-17, #125. Two mission starts with the same first frame repeat each other. A set_current
+/// 0 has the same bytes as the start's item frame and is still a newer request.
+#[tokio::test]
+async fn a17_a_repeat_is_the_same_first_frame() {
+    let lanes = Lanes::default();
+    let link = StopOnly;
+    let set_current = Command::SetCurrent { item: ItemNo(0) };
+    for (case, deciding, arriving, repeat) in [
+        ("first_item 1 after 0", start(0), start(1), true),
+        ("first_item 0 after 1", start(1), start(0), true),
+        ("set_current 0 after a start", start(0), set_current, false),
+    ] {
+        let lane = lanes.get(sysid());
+        let mut turn = lane.enter(true).await.unwrap();
+        let ticket = turn
+            .arrive(
+                sysid(),
+                Arrival::Flight {
+                    command: &deciding,
+                    keep: item_frame(),
+                },
+                Holds::Two,
+                &link,
+            )
+            .await
+            .unwrap();
+        let arrived = turn
+            .arrive(
+                sysid(),
+                Arrival::Flight {
+                    command: &arriving,
+                    keep: item_frame(),
+                },
+                Holds::One,
+                &link,
+            )
+            .await;
+        assert_eq!(matches!(arrived, Err(IssueError::Repeat)), repeat, "{case}");
+        drop((ticket, arrived, turn));
+    }
 }

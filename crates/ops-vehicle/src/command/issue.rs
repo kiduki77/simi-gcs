@@ -19,10 +19,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use ops_api::link::CommandAnswer;
 use ops_api::{
     AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
-    MissionTransfer, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid,
-    TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
+    LinkUnavailable, MissionTransfer, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError,
+    Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -35,9 +36,9 @@ use crate::command::arm_yield::{self, LogYield};
 pub use crate::command::confirm::CONFIRM_WINDOW;
 use crate::command::confirm::{VerdictWait, Witness};
 use crate::command::gimbal;
-use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Turn};
+use crate::command::lane::{Arrival, Holds, InternalKind, Lane, Lanes, Rest, Ticket, Turn};
 use crate::command::types::{Clamp, Command, ItemNo, Reach, YawTarget};
-use crate::command::validate::{self, Ceiling, Validated, validate};
+use crate::command::validate::{self, Ceiling, Starter, Validated, validate_for};
 use crate::fence::Fences;
 use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
@@ -182,14 +183,11 @@ pub struct Commander {
 }
 
 /// The frames one operator request puts on the wire, first to last.
-#[allow(
-    dead_code,
-    reason = "#125 acceptance scaffolding; the implementation uses it"
-)]
 enum Frames {
     One(Outgoing),
     /// Spec A-11. Moves the vehicle's current mission item, then enters the mission with a frame
-    /// that does not move it.
+    /// that does not move it. `start` goes out only after `item`'s clean answer, and only while
+    /// the request would still be admitted.
     ItemThenStart {
         item: Outgoing,
         start: Outgoing,
@@ -200,6 +198,13 @@ enum Frames {
 struct Outgoing {
     component: TargetComponent,
     command: MavCommand,
+}
+
+impl Outgoing {
+    /// The same target and the same bytes.
+    fn same(&self, other: &Self) -> bool {
+        self.component == other.component && self.command.wire() == other.command.wire()
+    }
 }
 
 /// A command that went out with no clean ACK.
@@ -402,8 +407,8 @@ impl Commander {
                 command: &command,
                 keep: snapshot
                     .as_deref()
-                    .and_then(|vehicle| encode(vehicle, &command, None).ok())
-                    .map(|outgoing| outgoing.command),
+                    .and_then(|vehicle| frames(vehicle, &command, None).ok())
+                    .map(|frames| frames.first().command),
             },
             Reach::Payload => Arrival::Payload,
         };
@@ -415,15 +420,23 @@ impl Commander {
         let mut validated;
         let mut log_download_paused = false;
         match holds {
-            Holds::One => validated = self.validate(&vehicle, &command, *ceiling).await?,
+            Holds::One => {
+                validated = self
+                    .validate(&vehicle, &command, *ceiling, Starter::Operator)
+                    .await?;
+            }
             Holds::Two => {
                 drop(turn);
                 *ceiling = self.ceiling(&command).await;
-                validated = self.validate(&vehicle, &command, *ceiling).await?;
+                validated = self
+                    .validate(&vehicle, &command, *ceiling, Starter::Operator)
+                    .await?;
                 if let Some(hook) = hook {
                     log_download_paused = arm_yield::pause(hook, sysid).await;
                     vehicle = self.snapshot(sysid)?;
-                    validated = self.validate(&vehicle, &command, *ceiling).await?;
+                    validated = self
+                        .validate(&vehicle, &command, *ceiling, Starter::Operator)
+                        .await?;
                 }
                 if verifies {
                     self.safety
@@ -432,12 +445,17 @@ impl Commander {
                         .map_err(RejectReason::SafetyUnverified)?;
                     vehicle = self.snapshot(sysid)?;
                     *ceiling = self.ceiling(&command).await;
-                    validated = self.validate(&vehicle, &command, *ceiling).await?;
+                    validated = self
+                        .validate(&vehicle, &command, *ceiling, Starter::Operator)
+                        .await?;
                 }
                 turn = lane.enter(false).await?;
             }
         }
-        let outgoing = encode(&vehicle, &command, validated.adjusted())?;
+        let (outgoing, then) = match frames(&vehicle, &command, validated.adjusted())? {
+            Frames::One(outgoing) => (outgoing, None),
+            Frames::ItemThenStart { item, start } => (item, Some(start)),
+        };
         if let Some(ticket) = &ticket {
             let moved = matches!(command, Command::LandHere { .. })
                 && self.land_here.generation(sysid) != inputs;
@@ -446,9 +464,22 @@ impl Commander {
             }
         }
         self.pad_orders.gate(&self.fleet, sysid, command.verb())?;
+        if let Some(start) = then {
+            let Some(ticket) = &ticket else {
+                unreachable!("a mission start is a flight request, which takes a ticket");
+            };
+            turn.admit(ticket, Rest::More)?;
+            self.item_then_start(lane, turn, sysid, &command, ticket, outgoing, start)
+                .await?;
+            return Ok(CommandOutcome {
+                confirmed_by: Confirmation::Ack,
+                adjusted: validated.adjusted().cloned(),
+                log_download_paused,
+            });
+        }
         let earlier = match &ticket {
             Some(ticket) => {
-                turn.admit(ticket)?;
+                turn.admit(ticket, Rest::Last)?;
                 EarlierCopies::Stop
             }
             None => {
@@ -501,7 +532,16 @@ impl Commander {
         }
         let turn = lane.enter(false).await?;
         let vehicle = self.snapshot(sysid)?;
-        let validated = self.validate(&vehicle, &command, Ceiling::NotRead).await?;
+        let starter = match kind {
+            InternalKind::Resume {
+                in_mission: true, ..
+            } => Starter::Resume,
+            _ => Starter::Operator,
+        };
+        let validated = self
+            .validate(&vehicle, &command, Ceiling::NotRead, starter)
+            .await?;
+        // Only a PX4 resume (G4-12) sends its own mission start, one frame, so no `frames` here.
         let outgoing = encode(&vehicle, &command, validated.adjusted())?;
         let by = match kind {
             InternalKind::PadOrder { order } => {
@@ -542,6 +582,117 @@ impl Commander {
         })
     }
 
+    /// Spec A-11, #125. Sends a two-frame mission start whose item frame was admitted in `turn`.
+    /// The start frame goes only after the item frame's clean answer, in the turn taken again and
+    /// judged again as the item frame was: still the newest request, validation, the same frames
+    /// and the pad order's gate. The safety check (C-8) ran once, before the item frame.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one request's lane, turn, ticket and frames"
+    )]
+    async fn item_then_start(
+        &self,
+        lane: &Arc<Lane>,
+        turn: Turn,
+        sysid: Sysid,
+        command: &Command,
+        ticket: &Ticket,
+        item: Outgoing,
+        start: Outgoing,
+    ) -> Result<(), IssueError> {
+        debug_assert!(
+            self.fleet
+                .snapshot(sysid)
+                .is_none_or(|before| Witness::before_send(
+                    self.fleet.subscribe(),
+                    &before,
+                    command,
+                    now().mono
+                )
+                .is_none()),
+            "telemetry never confirms a mission start, so its frames go without a witness"
+        );
+        let answer = self
+            .queue(turn, sysid, &item, QueuedBy::Operator, EarlierCopies::Stop)
+            .await;
+        if let Err(error) = answer.await {
+            return Err(if went_out(error) {
+                IssueError::PartlySent {
+                    stage: StartStage::SetCurrent,
+                    cause: AfterItem::Send(error),
+                }
+            } else {
+                IssueError::Send(error)
+            });
+        }
+        self.start_frame(lane, sysid, command, ticket, &item, start)
+            .await
+            .map_err(|cause| IssueError::PartlySent {
+                stage: StartStage::Start,
+                cause,
+            })
+    }
+
+    /// The start frame of a two-frame mission start whose item frame was accepted.
+    async fn start_frame(
+        &self,
+        lane: &Arc<Lane>,
+        sysid: Sysid,
+        command: &Command,
+        ticket: &Ticket,
+        item: &Outgoing,
+        start: Outgoing,
+    ) -> Result<(), AfterItem> {
+        let mut turn = lane.rejoin().await;
+        let vehicle = self
+            .fleet
+            .snapshot(sysid)
+            .ok_or(AfterItem::UnknownVehicle)?;
+        self.validate(&vehicle, command, Ceiling::NotRead, Starter::Operator)
+            .await
+            .map_err(AfterItem::Rejected)?;
+        // Spec A-15. A trusted identity whose firmware or profile changed encodes other frames.
+        let same = match frames(&vehicle, command, None) {
+            Ok(Frames::ItemThenStart {
+                item: item_now,
+                start: start_now,
+            }) => item_now.same(item) && start_now.same(&start),
+            Ok(Frames::One(_)) | Err(_) => false,
+        };
+        if !same {
+            return Err(AfterItem::Rejected(RejectReason::IdentityUnverified));
+        }
+        if turn.overtaken(ticket) {
+            return Err(AfterItem::Overtaken);
+        }
+        self.pad_orders
+            .gate(&self.fleet, sysid, command.verb())
+            .map_err(AfterItem::Rejected)?;
+        turn.admit(ticket, Rest::Last)
+            .map_err(|_| AfterItem::Overtaken)?;
+        let answer = self
+            .queue(turn, sysid, &start, QueuedBy::Operator, EarlierCopies::Stop)
+            .await;
+        answer.await.map_err(AfterItem::Send)
+    }
+
+    /// Queues `outgoing` in the vehicle's turn and gives the turn back. The answer comes apart.
+    async fn queue(
+        &self,
+        turn: Turn,
+        sysid: Sysid,
+        outgoing: &Outgoing,
+        by: QueuedBy,
+        earlier: EarlierCopies,
+    ) -> CommandAnswer {
+        let answer = self
+            .link
+            .queue_command(sysid, outgoing.component, outgoing.command, by, earlier)
+            .await;
+        drop(turn);
+        answer
+    }
+
     /// Queues `outgoing` in the vehicle's turn and waits for its answer outside it. The telemetry
     /// witness starts as the command is queued, from the vehicle's state then.
     async fn send(
@@ -557,11 +708,7 @@ impl Commander {
         let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
             Witness::before_send(self.fleet.subscribe(), &before, command, sent_at)
         });
-        let answer = self
-            .link
-            .queue_command(sysid, outgoing.component, outgoing.command, by, earlier)
-            .await;
-        drop(turn);
+        let answer = self.queue(turn, sysid, &outgoing, by, earlier).await;
         let sent = match witness.as_mut() {
             Some(witness) => witness.during(answer).await,
             None => answer.await,
@@ -592,16 +739,19 @@ impl Commander {
         vehicle: &Arc<VehicleSnapshot>,
         command: &Command,
         ceiling: Ceiling,
+        starter: Starter,
     ) -> Result<Validated, RejectReason> {
         let fences = self.current_fences();
         let at = now().mono;
         if command.fenced_target().is_none() {
-            return validate(vehicle, command, &fences, ceiling, at);
+            return validate_for(vehicle, command, &fences, ceiling, at, starter);
         }
         let (vehicle, command) = (Arc::clone(vehicle), command.clone());
-        tokio::task::spawn_blocking(move || validate(&vehicle, &command, &fences, ceiling, at))
-            .await
-            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+        tokio::task::spawn_blocking(move || {
+            validate_for(&vehicle, &command, &fences, ceiling, at, starter)
+        })
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
     /// Spec C-9, A-26. The limit an altitude command is judged by, read anew before it is judged
@@ -735,17 +885,58 @@ fn verify_reuse(
     }
 }
 
-/// The frames of an operator request (spec A-11, #125).
-#[allow(
-    dead_code,
-    reason = "#125 acceptance scaffolding; the implementation uses it"
-)]
+/// Whether a frame the link answered with `error` may have gone out to the vehicle. Only the
+/// refusals the link gives before it queues a frame say that it did not (spec A-11, #125).
+fn went_out(error: SendError) -> bool {
+    match error {
+        SendError::RequestInFlight { .. }
+        | SendError::LinkUnavailable(
+            LinkUnavailable::Congested
+            | LinkUnavailable::IdentityRestricted
+            | LinkUnavailable::SigningPending,
+        ) => false,
+        // A second device or a stopped manager ends a command on the wire with these too.
+        SendError::LinkUnavailable(
+            LinkUnavailable::NoRoute | LinkUnavailable::IdentityConflict,
+        )
+        | SendError::NoAck
+        | SendError::AckAmbiguous
+        | SendError::VehicleRejected(_)
+        | SendError::Superseded => true,
+    }
+}
+
+impl Frames {
+    fn first(self) -> Outgoing {
+        match self {
+            Self::One(outgoing) | Self::ItemThenStart { item: outgoing, .. } => outgoing,
+        }
+    }
+}
+
+/// The frames of an operator request (spec A-11, #125). ArduPilot ignores or refuses
+/// MISSION_START's items, so its start moves the current item to the first one with a frame of its
+/// own first. A server's own command uses [`encode`]: one frame, so an internal ArduPilot mission
+/// start would need this instead.
 fn frames(
-    _vehicle: &VehicleSnapshot,
-    _command: &Command,
-    _adjusted: Option<&Clamp>,
+    vehicle: &VehicleSnapshot,
+    command: &Command,
+    adjusted: Option<&Clamp>,
 ) -> Result<Frames, IssueError> {
-    todo!("#125")
+    let last = encode(vehicle, command, adjusted)?;
+    match command {
+        Command::MissionStart { .. } => match firmware(vehicle)? {
+            Firmware::ArduPilot => Ok(Frames::ItemThenStart {
+                item: Outgoing {
+                    component: TargetComponent::Autopilot,
+                    command: CommandLong::set_mission_current(0).into(),
+                },
+                start: last,
+            }),
+            Firmware::Px4 => Ok(Frames::One(last)),
+        },
+        _ => Ok(Frames::One(last)),
+    }
 }
 
 /// The wire form of a command, with the clamp validation applied to a fenced move. Validation
@@ -796,9 +987,19 @@ fn encode(
                 .ok_or(RejectReason::FirmwareUnsupported)?;
             autopilot(CommandLong::set_mode(resume).into())
         }
-        Command::MissionStart { first_item } => {
-            autopilot(CommandLong::mission_start(first_item.0).into())
-        }
+        Command::MissionStart { first_item } => match firmware(vehicle)? {
+            // Spec A-11, #125. ArduCopter ignores or refuses an item here; `frames` sets it first.
+            Firmware::ArduPilot if first_item.0 <= 1 => {
+                autopilot(CommandLong::mission_start(0).into())
+            }
+            Firmware::ArduPilot => {
+                return Err(
+                    RejectReason::InvalidParam(ops_api::ParamFault::FirstItemUnsupported).into(),
+                );
+            }
+            // #126 replaces this with the mission mode and moves PX4 into `frames`.
+            Firmware::Px4 => autopilot(CommandLong::mission_start(first_item.0).into()),
+        },
         Command::SetCurrent { item } => autopilot(CommandLong::set_mission_current(item.0).into()),
         Command::Goto { alt_m, .. } => {
             let target = fenced_point(command, adjusted);

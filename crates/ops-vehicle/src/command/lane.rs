@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ops_api::{LinkControl, PadOrderId, Sysid};
-use simi_mavlink::MavCommand;
+use simi_mavlink::{MavCommand, Wire};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::command::issue::IssueError;
@@ -44,8 +44,10 @@ pub(crate) enum Arrival<'a> {
 }
 
 /// How many times a request takes the turn. `Two` only when it waits between arrival and
-/// admission: a fenced move, a command that reads the altitude limit (C-9) or an ArduPilot arm
-/// with a log-yield hook.
+/// admission: a fenced move, a command that reads the altitude limit (C-9), an ArduPilot arm with
+/// a log-yield hook or a command the safety check (C-8) holds. A two-frame mission start (A-11)
+/// also waits for its item frame's answer outside the turn and takes the turn again for its
+/// start frame ([`Lane::rejoin`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Holds {
     One,
@@ -78,11 +80,20 @@ impl Drop for Ticket {
         if book
             .undecided
             .as_ref()
-            .is_some_and(|(number, _)| *number == self.number)
+            .is_some_and(|deciding| deciding.number == self.number)
         {
             book.undecided = None;
         }
     }
+}
+
+/// Whether an admitted request has frames still to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rest {
+    /// A two-frame mission start's item frame: the start frame is still to go, so the request
+    /// still decides (A-17).
+    More,
+    Last,
 }
 
 /// Every vehicle's lane. At most one per sysid, never pruned.
@@ -111,9 +122,30 @@ struct Book {
     /// The highest ticket number queued to the link.
     admitted: u64,
     /// A two-hold flight request between its holds.
-    undecided: Option<(u64, Command)>,
+    undecided: Option<Deciding>,
     /// Non-emergency operator requests waiting for the turn.
     waiting: usize,
+}
+
+/// A flight request that has not reached its last admission.
+struct Deciding {
+    number: u64,
+    command: Command,
+    /// Its first frame, when it could be encoded on arrival.
+    first: Option<Wire>,
+}
+
+impl Deciding {
+    /// Spec A-17. The same command repeats it. Two mission starts whose first frames are the same
+    /// bytes are the same request too: ArduPilot's first items 0 and 1 (#125). Other verbs never
+    /// compare bytes, so a set_current 0 is newer than a deciding start's item frame.
+    fn repeated_by(&self, command: &Command, first: Option<Wire>) -> bool {
+        let starts = matches!(
+            (&self.command, command),
+            (Command::MissionStart { .. }, Command::MissionStart { .. })
+        );
+        self.command == *command || (starts && first.is_some() && self.first == first)
+    }
 }
 
 /// The vehicle's turn, held until dropped.
@@ -150,11 +182,21 @@ impl Lane {
         } else {
             None
         };
+        Ok(self.take().await)
+    }
+
+    /// Takes the turn again for a two-frame mission start's start frame (A-11, A-19). The request
+    /// already holds its place, so it takes no place among the waiting and is never refused.
+    pub(crate) async fn rejoin(self: &Arc<Self>) -> Turn {
+        self.take().await
+    }
+
+    async fn take(self: &Arc<Self>) -> Turn {
         let held = Arc::clone(&self.turn).lock_owned().await;
-        Ok(Turn {
+        Turn {
             lane: Arc::clone(self),
             _held: held,
-        })
+        }
     }
 }
 
@@ -178,19 +220,24 @@ impl Turn {
             }
             Arrival::Flight { command, keep } => (command, keep),
         };
+        let first = keep.as_ref().map(MavCommand::wire);
         if self
             .lane
             .book()
             .undecided
             .as_ref()
-            .is_some_and(|(_, deciding)| deciding == command)
+            .is_some_and(|deciding| deciding.repeated_by(command, first))
         {
             return Err(IssueError::Repeat);
         }
         let number = self.next_number();
         link.stop_resends(sysid, keep).await;
         if holds == Holds::Two {
-            self.lane.book().undecided = Some((number, command.clone()));
+            self.lane.book().undecided = Some(Deciding {
+                number,
+                command: command.clone(),
+                first,
+            });
         }
         Ok(Some(Ticket {
             lane: Arc::clone(&self.lane),
@@ -219,17 +266,19 @@ impl Turn {
         }
     }
 
-    /// The admission check of an operator flight request. Ok marks it the newest queued.
-    pub(crate) fn admit(&mut self, ticket: &Ticket) -> Result<(), IssueError> {
+    /// The admission check of an operator flight request. Ok marks it the newest queued. A
+    /// request with `Rest::More` frames still decides.
+    pub(crate) fn admit(&mut self, ticket: &Ticket, rest: Rest) -> Result<(), IssueError> {
         if self.overtaken(ticket) {
             return Err(IssueError::Overtaken);
         }
         let mut book = self.lane.book();
         book.admitted = ticket.number;
-        if book
-            .undecided
-            .as_ref()
-            .is_some_and(|(number, _)| *number == ticket.number)
+        if rest == Rest::Last
+            && book
+                .undecided
+                .as_ref()
+                .is_some_and(|deciding| deciding.number == ticket.number)
         {
             book.undecided = None;
         }
