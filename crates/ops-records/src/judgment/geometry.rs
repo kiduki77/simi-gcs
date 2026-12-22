@@ -13,9 +13,9 @@ mod plan;
 mod region;
 
 pub use camera::{
-    CameraAxes, CameraMount, CameraPointing, CameraPose, CaptureCamera, GimbalAttitude,
-    GimbalFrame, GroundOffset, HORIZON_MARGIN_DEG, Quaternion, camera_axes, camera_pointing,
-    euler_zyx, footprint_offsets, ground_offset, nadir_footprint_size_m, pixel_ray,
+    CameraAxes, CameraMount, CameraPose, CaptureCamera, GimbalAttitude, GimbalFrame, GroundOffset,
+    HORIZON_MARGIN_DEG, Quaternion, camera_axes, camera_pointing, euler_zyx, footprint_offsets,
+    ground_offset, nadir_footprint_size_m, pixel_ray,
 };
 pub use extent::{
     AttemptedSpan, JudgmentExtent, NotFlown, SortieAttempt, judgment_extent, photo_reach_m,
@@ -26,12 +26,14 @@ pub use grid::{
     principal_angle,
 };
 pub use plan::{
-    CONNECTOR_MAX_FOOTPRINTS, CapturePlan, Georeferencing, GroupRefusal, GroupUnit, LineSides,
-    OBLIQUE_PLAN_DEG, PARALLEL_DEG, PlanIntent, PlanLine, PlanLines, PlanStep, PlanUnavailable,
-    PlanUnitValues, ReinspectionLayout, SAME_SWEEP_M, SWEEP_WRAP_DEG, along_range, group_refusal,
+    CONNECTOR_MAX_FOOTPRINTS, CapturePlan, GroupRefusal, GroupUnit, LineSides, OBLIQUE_PLAN_DEG,
+    PARALLEL_DEG, PlanIntent, PlanLine, PlanLines, PlanStep, PlanUnavailable, PlanUnitValues,
+    ReinspectionLayout, SAME_SWEEP_M, SWEEP_WRAP_DEG, along_range, group_refusal,
     intended_off_nadir_deg, line_sides, merge_plan_lines, plan_lines,
 };
 pub use region::{Polygon, Region};
+
+use super::thresholds::UNKNOWN_RELIEF_RATIO;
 
 /// Frame metres: `[x east, y north]`.
 pub type Xy = [f64; 2];
@@ -76,7 +78,6 @@ pub fn footprint_bound(
     yaw_unknown: bool,
     upper: bool,
 ) -> Region {
-    const UNKNOWN_RELIEF_RATIO: f64 = 0.3;
     let shift = h_acc_m.hypot(height_m * sigma_deg.to_radians().tan());
     let factor = if upper {
         1.0 + UNKNOWN_RELIEF_RATIO

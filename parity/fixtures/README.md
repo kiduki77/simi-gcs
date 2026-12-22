@@ -36,6 +36,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `records/terrain_clearance.json` | `backend.missions.terrain.flown_track_terrain.profile_flown_track_sync`, `flown_track_bbox` | 난 항적의 지형 여유 단면과 상자 160건 | G6-05 |
 | `records/inefficiency.json` | `backend.flight_records.sortie_efficiency_analysis.analyze_sortie_efficiency` | 비효율 구간 120건 | G6-05 |
 | `records/judgment_geometry.json` | `local_metric_frame.LocalMetricFrame`, `camera_ground_projection.camera_axes`·`footprint_offsets`·`pixel_ray`, `principal_axis_grid.grid_along`·`PrincipalAxisGrid.mask`·`window_mask`, `judgment_extent.plan_lines`·`judgment_extent`, `merged_plan_lines.merge_plan_lines`, `sortie_capture_check_analysis._bound`·`_count`·`group_refusal` | 좌표 틀 40건, 카메라 투영 200건, 격자 120건, 계획 줄 160건, 판정 범위 160건, 묶음 거절 60건 | G6-09a |
+| `records/judgment_ledger.json` | `sortie_capture_vocabulary`의 닫힌 낱말과 표, `capture_thresholds.RULES`·`scale_grade`, `capture_metric_judges`의 `observation_layer`·`overlap_layer`·`line_layer`·`photo_layer`·`flagged_layer`·`painted_layer`·`site_rule`, `ground_cell_judges.gsd_layer`, `capture_verdict_ledger.VerdictLedger`(`raise_layer`·`mark_ran`·`close`·`keep_worse`·`areas`) | 낱말과 임계값 표 각 1건, 셀 층 240건, 장부 146건(다른 격자에서 나쁜 쪽 남기기 포함) | G6-09b |
 | `backup/sealed.json` | `backend.platform.storage.backup_bundle._derive`, `_EncryptingWriter`, `write_sealed_tar`(머리), `read_header`, `_DecryptingReader` | 봉인 파일 8건(평문 0바이트~8 MiB+1, scrypt n 2^10·2^17, 한글 암호) | G8-02 |
 
 ## 돌리기

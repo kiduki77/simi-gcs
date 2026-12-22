@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::camera::{CaptureCamera, nadir_footprint_size_m};
 use super::{LocalMetricFrame, Xy};
+use crate::judgment::vocabulary::Georeferencing;
 
 /// Legs between survey lines are shorter than a photo is wide. They are not lines.
 pub const CONNECTOR_MAX_FOOTPRINTS: f64 = 1.0;
@@ -41,13 +42,6 @@ pub enum PlanStep {
     },
     DoJump,
     Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Georeferencing {
-    Gcp,
-    RtkNoGcp,
 }
 
 /// The `survey` intent the planner stored with the plan.
