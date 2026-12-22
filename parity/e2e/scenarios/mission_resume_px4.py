@@ -1,17 +1,18 @@
 """A PX4 mission cut short mid-line resumes from that line's start after landing (G4-12, MIS-26).
 
 simi-gcs runs as a real process over one TCP link to the stack's mavp2p, with the stack's virtual
-RC streaming. An operator pushes the safety profile, uploads a distance-triggered survey and flies
-it. While the vehicle flies the first line, the operator sends RTL; the vehicle lands and disarms
-with its mission unfinished.
+RC streaming. An operator pushes the safety profile, uploads a survey and flies it. While the
+vehicle flies the first line, the operator sends RTL; the vehicle lands and disarms with its
+mission unfinished.
 
-The first resume names the item MISSION_CURRENT shows and is refused `resume_plan_changed`: the
-server rewound it to the line's start. The resume with that item goes through, and a listener on
-its own mavp2p connection sees MISSION_ITEM_REACHED for every waypoint from the line's start to
-the end, or MISSION_CURRENT move past it should a reconnect lose one. When the vehicle triggered
-photos on the first leg, it triggers more on the resumed one. Once the mission ended and the
-vehicle disarmed again, a resume is refused `resume_nothing_left`: PX4 v1.18 reports the finished
-mission as complete (premises P1, P2 and P4 of the design).
+The survey takes no photos: the px4 stack has no companion, so the capture gate (spec C-2, G5-30)
+refuses a distance-triggered one. With no capture section there is no line to rewind to, so the
+resume names the item MISSION_CURRENT shows and goes through from it. A listener on its own mavp2p
+connection sees MISSION_ITEM_REACHED for every waypoint from that item to the end, or
+MISSION_CURRENT move past it should a reconnect lose one. Once the mission ended and the vehicle
+disarmed again, a resume is refused `resume_nothing_left`: PX4 v1.18 reports the finished mission
+as complete (premises P1, P2 and P4 of the design). The rewind to a line start is covered by the
+ops-mission resume tests until a capture-capable PX4 bench flies this scenario.
 """
 
 from __future__ import annotations
@@ -43,15 +44,14 @@ FLIGHT_S = 600.0
 RESUME_S = 120.0
 RETRY_S = 2.0
 WAYPOINT = 16
-TRIGGER_DISTANCE = 206
 # A resume the vehicle could not take yet: it still settles after the landing.
 NOT_YET = {"vehicle_rejected", "arm_unconfirmed", "set_current_unconfirmed", "mission_busy"}
 
 
 class Listener:
-    """MISSION_CURRENT, MISSION_ITEM_REACHED and CAMERA_TRIGGER of one vehicle, read on a
-    connection of its own so the observer's state stays as it is. mavp2p may drop its TCP clients
-    once in a while; the connection comes back like the observer's does."""
+    """MISSION_CURRENT and MISSION_ITEM_REACHED of one vehicle, read on a connection of its own so
+    the observer's state stays as it is. mavp2p may drop its TCP clients once in a while; the
+    connection comes back like the observer's does."""
 
     def __init__(self, url: str, sysid: int) -> None:
         self.sysid = sysid
@@ -59,7 +59,6 @@ class Listener:
         self.reached: list[int] = []
         # Every item MISSION_CURRENT moved to, in order.
         self.currents: list[int] = []
-        self.photos = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._conn = mavutil.mavlink_connection(url, source_system=LISTENER_SYSID,
@@ -71,7 +70,7 @@ class Listener:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                msg = self._conn.recv_match(type=["MISSION_CURRENT", "MISSION_ITEM_REACHED", "CAMERA_TRIGGER"],
+                msg = self._conn.recv_match(type=["MISSION_CURRENT", "MISSION_ITEM_REACHED"],
                                             blocking=True, timeout=0.5)
             except OSError:
                 time.sleep(0.5)
@@ -84,14 +83,12 @@ class Listener:
                     if self.current != msg.seq:
                         self.currents.append(msg.seq)
                     self.current = msg.seq
-                elif kind == "MISSION_ITEM_REACHED":
-                    self.reached.append(msg.seq)
                 else:
-                    self.photos += 1
+                    self.reached.append(msg.seq)
 
-    def snapshot(self) -> tuple[int | None, list[int], int]:
+    def snapshot(self) -> tuple[int | None, list[int]]:
         with self._lock:
-            return self.current, list(self.reached), self.photos
+            return self.current, list(self.reached)
 
     def mark(self) -> tuple[int, int]:
         """Where `passed_since` counts from. The item current now counts once MISSION_CURRENT moves
@@ -131,7 +128,7 @@ def _survey(lat: float, lon: float) -> dict:
     area = [at(60.0, 0.0), at(60.0, 60.0), at(140.0, 60.0), at(140.0, 0.0)]
     geometry = {"area": area, "alt": alt, "line_spacing_m": 40.0, "angle_deg": 0.0}
     survey = {"kind": "survey", "geometry": geometry,
-              "capture": {"photo": {"kind": "distance", "m": 10.0}, "video": False},
+              "capture": {"photo": {"kind": "off"}, "video": False},
               "path": {"planned_for": geometry,
                        "waypoints": [at(70.0, 10.0), at(130.0, 10.0), at(130.0, 50.0), at(70.0, 50.0)]},
               "basis": None}
@@ -141,33 +138,6 @@ def _survey(lat: float, lon: float) -> dict:
                  _step("survey", {"kind": "intent", "intent": survey})],
         "lanes": [], "tail": [_step("end", {"kind": "rtl"})],
     }
-
-
-def _lines(wire: list[dict]) -> list[tuple[int, int]]:
-    """The old `survey_lines`: waypoints between a distance trigger on and off, in pairs, with the
-    waypoint right before the trigger first when the count is odd."""
-    lines: list[tuple[int, int]] = []
-    section: list[int] = []
-    lead = None
-    capturing = False
-    previous = None
-
-    def close() -> None:
-        if lead is not None and len(section) % 2 == 1:
-            section.insert(0, lead)
-        lines.extend((section[i], section[i + 1]) for i in range(0, len(section) - 1, 2))
-        section.clear()
-
-    for item in wire:
-        if item["command"] == TRIGGER_DISTANCE:
-            close()
-            capturing = (item["param1"] or 0.0) > 0.0
-            lead = previous["seq"] if capturing and previous and previous["command"] == WAYPOINT else None
-        elif capturing and item["command"] == WAYPOINT:
-            section.append(item["seq"])
-        previous = item
-    close()
-    return lines
 
 
 def _resume(gcs: Gcs, sysid: int, from_item: int) -> tuple[int, dict]:
@@ -199,42 +169,33 @@ def test_px4_resumes_from_the_line_start(name, sitl, observer, virtual_rc, gcs_e
         _connect(gcs, stack)
         _push(gcs, sysid, {}, "rtl")
         record = _upload_when_ready(gcs, sysid, _save(gcs, _survey(home.lat, home.lon)))
-        wire = record["wire"]
-        lines = _lines(wire)
-        assert len(lines) >= 2, f"a survey of two lines: {lines}"
-        start, end = lines[0]
-        last_waypoint = max(item["seq"] for item in wire if item["command"] == WAYPOINT)
+        waypoints = sorted(item["seq"] for item in record["wire"] if item["command"] == WAYPOINT)
+        assert len(waypoints) >= 3, f"a survey of two lines and more: {waypoints}"
+        line_end, last_waypoint = waypoints[1], waypoints[-1]
 
         _accepted(gcs, sysid, {"verb": "set_mode", "mode": "MISSION"})
         obs.wait_until(lambda: "MISSION" in obs.mode(sysid), MODE_S, f"sysid {sysid} in MISSION")
         _arm_retrying(gcs, obs, sysid)
-        _wait(lambda: listener.snapshot()[0] == end, LINE_S, f"sysid {sysid} flying line 1 ({start}-{end})")
+        _wait(lambda: listener.snapshot()[0] == line_end, LINE_S, f"sysid {sysid} flying line 1 (to {line_end})")
         _accepted(gcs, sysid, {"verb": "rtl"})
         obs.wait_until(lambda: not obs.armed(sysid), LANDED_S, f"sysid {sysid} returned and disarmed")
-        _, _, photos_before = listener.snapshot()
 
-        status, body = _resume(gcs, sysid, end)
-        assert (status, body.get("code")) == (409, "resume_plan_changed"), body
-        plan = body["params"]["plan"]
-        assert (plan["resume_item"], plan["fc_item"], plan["rewound_from"], plan["line"]) == (start, end, end, 1), plan
-
-        resumed = _resumed(gcs, sysid, start)
+        resumed = _resumed(gcs, sysid, line_end)
         assert resumed["steps"][-1] == "mission_start", resumed
-        assert resumed["plan"]["verification"] == "match", resumed
+        plan = resumed["plan"]
+        assert (plan["resume_item"], plan["fc_item"], plan["rewound_from"]) == (line_end, line_end, None), plan
+        assert plan["verification"] == "match", resumed
         mark = listener.mark()
         _wait(lambda: last_waypoint in listener.passed_since(mark), FLIGHT_S,
               f"sysid {sysid} passed its last waypoint {last_waypoint} ({listener.snapshot()})")
-        _, reached, photos_after = listener.snapshot()
+        _, reached = listener.snapshot()
         passed = listener.passed_since(mark)
-        flown = [seq for seq in (item["seq"] for item in wire if item["command"] == WAYPOINT) if seq >= start]
-        missing = [seq for seq in flown if seq not in passed]
+        missing = [seq for seq in waypoints if seq >= line_end and seq not in passed]
         assert not missing, f"waypoints {missing} not passed after the resume: reached {reached}"
-        if photos_before:
-            assert photos_after > photos_before, f"no photo on the resumed line: {photos_before} before"
-        print(f"{name}: resumed at {start} (FC {end}); photos {photos_before} -> {photos_after}")
+        print(f"{name}: resumed at {line_end}")
 
         obs.wait_until(lambda: not obs.armed(sysid), LANDED_S, f"sysid {sysid} ended its mission and disarmed")
-        current, _, _ = listener.snapshot()
+        current, _ = listener.snapshot()
         status, body = _resume(gcs, sysid, current if current is not None else last_waypoint)
         assert (status, body.get("code")) == (409, "resume_nothing_left"), body
     finally:
