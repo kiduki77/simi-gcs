@@ -66,3 +66,9 @@ opt-level = 3
 # its test builds; overflow checks and debug assertions stay on.
 [profile.test.package.ops-mission]
 opt-level = 2
+
+# The capture judgment's ground photo parity test projects every fixture photo
+# on its cell grid: 98 s unoptimized on one thread on Windows, 32 s at
+# opt-level 2. Overflow checks and debug assertions stay on.
+[profile.test.package.ops-records]
+opt-level = 2

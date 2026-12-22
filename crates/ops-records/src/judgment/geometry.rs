@@ -15,7 +15,7 @@ mod region;
 pub use camera::{
     CameraAxes, CameraMount, CameraPose, CaptureCamera, GimbalAttitude, GimbalFrame, GroundOffset,
     HORIZON_MARGIN_DEG, Quaternion, camera_axes, camera_pointing, euler_zyx, footprint_offsets,
-    ground_offset, nadir_footprint_size_m, pixel_ray,
+    ground_offset, nadir_footprint_size_m, pixel_ray, tan_half,
 };
 pub use extent::{
     AttemptedSpan, JudgmentExtent, NotFlown, SortieAttempt, judgment_extent, photo_reach_m,
@@ -23,7 +23,7 @@ pub use extent::{
 };
 pub use grid::{
     CELL_VISIT_BUDGET, Counts, MAX_CELLS, MIN_RESOLUTION_M, PrincipalAxisGrid, Window, grid_along,
-    principal_angle,
+    principal_angle, window_m2,
 };
 pub use plan::{
     CONNECTOR_MAX_FOOTPRINTS, CapturePlan, GroupRefusal, GroupUnit, LineSides, OBLIQUE_PLAN_DEG,
@@ -38,7 +38,32 @@ use super::thresholds::UNKNOWN_RELIEF_RATIO;
 /// Frame metres: `[x east, y north]`.
 pub type Xy = [f64; 2];
 
-const M_PER_DEG: f64 = 111_320.0;
+pub const M_PER_DEG: f64 = 111_320.0;
+
+/// Python's `math.hypot` and `math.dist`: the correctly rounded length of a vector. A platform
+/// `hypot` can be a unit in the last place off (the Windows C runtime is), which moves a value
+/// that sits on a comparison.
+pub fn py_hypot(values: &[f64]) -> f64 {
+    if values.iter().any(|v| v.is_infinite()) {
+        return f64::INFINITY;
+    }
+    // Squares and their sum as double-doubles, then one Newton step on the residual.
+    let (mut hi, mut lo) = (0.0f64, 0.0f64);
+    for &v in values {
+        let square = v * v;
+        let square_err = v.mul_add(v, -square);
+        let sum = hi + square;
+        let back = sum - hi;
+        lo += (hi - (sum - back)) + (square - back) + square_err;
+        hi = sum;
+    }
+    let h = (hi + lo).sqrt();
+    if h == 0.0 || !h.is_finite() {
+        return h;
+    }
+    let residual = (-h).mul_add(h, hi) + lo;
+    h + residual / (2.0 * h)
+}
 
 /// Latitude and longitude to plane metres around an origin and back. Within one flight this
 /// approximation is close enough.
@@ -78,7 +103,7 @@ pub fn footprint_bound(
     yaw_unknown: bool,
     upper: bool,
 ) -> Region {
-    let shift = h_acc_m.hypot(height_m * sigma_deg.to_radians().tan());
+    let shift = py_hypot(&[h_acc_m, height_m * sigma_deg.to_radians().tan()]);
     let factor = if upper {
         1.0 + UNKNOWN_RELIEF_RATIO
     } else {

@@ -136,6 +136,8 @@ fn camera(value: &Value) -> Option<CaptureCamera> {
     (!value.is_null()).then(|| CaptureCamera {
         hfov_deg: f(&value["hfov_deg"]),
         vfov_deg: f(&value["vfov_deg"]),
+        image_width_px: None,
+        focal_length_mm: None,
         mount: if value["mount"] == "fixed" {
             CameraMount::Fixed
         } else {
@@ -336,6 +338,7 @@ fn check_camera(case: &Value, check: &mut Check) {
                 "mixed" => GimbalFrame::Mixed,
                 _ => GimbalFrame::Unknown,
             },
+            rate_rad_s: None,
         }),
     };
     let pointing = camera_pointing(camera.as_ref(), case["gimbal_measured"].as_bool().unwrap());

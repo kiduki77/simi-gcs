@@ -47,6 +47,25 @@ impl Region {
         self.parts.is_empty()
     }
 
+    /// `[min x, min y, max x, max y]`; `None` when empty.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let mut points = self.points();
+        let [x, y] = points.next()?;
+        Some(points.fold([x, y, x, y], |[x0, y0, x1, y1], [x, y]| {
+            [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]
+        }))
+    }
+
+    /// Whether the point is inside or on the boundary (shapely `covers`).
+    pub fn covers(&self, p: Xy) -> bool {
+        self.parts.iter().any(|part| {
+            if part.rings().any(|ring| on_ring(ring, p)) {
+                return true;
+            }
+            inside_ring(&part.exterior, p) && !part.holes.iter().any(|h| inside_ring(h, p))
+        })
+    }
+
     pub(super) fn points(&self) -> impl Iterator<Item = Xy> + '_ {
         self.parts
             .iter()
@@ -374,4 +393,31 @@ fn unit(v: Xy) -> Xy {
 
 pub(super) fn dist(a: Xy, b: Xy) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn on_ring(ring: &[Xy], p: Xy) -> bool {
+    (0..ring.len()).any(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        cross == 0.0
+            && p[0] >= a[0].min(b[0])
+            && p[0] <= a[0].max(b[0])
+            && p[1] >= a[1].min(b[1])
+            && p[1] <= a[1].max(b[1])
+    })
+}
+
+/// Even-odd crossing test; the boundary is the caller's business.
+fn inside_ring(ring: &[Xy], p: Xy) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }

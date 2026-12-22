@@ -37,6 +37,7 @@ Rust로 옮긴 계산을 옛 Python 백엔드의 출력과 맞춰 본다. 덤프
 | `records/inefficiency.json` | `backend.flight_records.sortie_efficiency_analysis.analyze_sortie_efficiency` | 비효율 구간 120건 | G6-05 |
 | `records/judgment_geometry.json` | `local_metric_frame.LocalMetricFrame`, `camera_ground_projection.camera_axes`·`footprint_offsets`·`pixel_ray`, `principal_axis_grid.grid_along`·`PrincipalAxisGrid.mask`·`window_mask`, `judgment_extent.plan_lines`·`judgment_extent`, `merged_plan_lines.merge_plan_lines`, `sortie_capture_check_analysis._bound`·`_count`·`group_refusal` | 좌표 틀 40건, 카메라 투영 200건, 격자 120건, 계획 줄 160건, 판정 범위 160건, 묶음 거절 60건 | G6-09a |
 | `records/judgment_ledger.json` | `sortie_capture_vocabulary`의 닫힌 낱말과 표, `capture_thresholds.RULES`·`scale_grade`, `capture_metric_judges`의 `observation_layer`·`overlap_layer`·`line_layer`·`photo_layer`·`flagged_layer`·`painted_layer`·`site_rule`, `ground_cell_judges.gsd_layer`, `capture_verdict_ledger.VerdictLedger`(`raise_layer`·`mark_ran`·`close`·`keep_worse`·`areas`) | 낱말과 임계값 표 각 1건, 셀 층 240건, 장부 146건(다른 격자에서 나쁜 쪽 남기기 포함) | G6-09b |
+| `records/judgment_ground_photos.json` | `ground_surface`(`ground_heights`·`GroundHeights.sample`·`arm_reference`·`read_terrain`·`terrain_bbox`), `ground_photo_projection`(`place_on_ground`·`footprint_grounds`·`judge_on_ground`·`site_relief_ratio`), `photo_usability`(`judge_photos`·`read_photos`·`photo_limits`·`rule_photos`·`flag_photos`·`rtk_block`·`exclude_rtk_unfixed`·`shutter_chains`·`widened_nadir_footprint`), `capture_overlap`(`measure_overlap`·`line_measures`) | 지형 60건, 소티 장면 80건 | G6-09b2 |
 | `backup/sealed.json` | `backend.platform.storage.backup_bundle._derive`, `_EncryptingWriter`, `write_sealed_tar`(머리), `read_header`, `_DecryptingReader` | 봉인 파일 8건(평문 0바이트~8 MiB+1, scrypt n 2^10·2^17, 한글 암호) | G8-02 |
 
 ## 돌리기
@@ -295,3 +296,8 @@ parity/fixtures/.venv/Scripts/python -m pytest parity/fixtures/tests
 - 판정 범위는 옛 `judgment_extent`를 그대로 돌리되 다각형 합집합과 차집합만 1e-9 m 정밀 격자에서 한다(`_snapped_overlay`). GEOS의 부동소수 겹침 연산은 거의 맞닿은 띠를 통째로 잃는다(160건 중 4건, 띠 넓이 합보다 수천 m² 작다). 그런 사례는 부동소수 결과 넓이를 `floating_overlay_area_m2`에 증거로 남긴다.
 - 허용오차는 길이 1e-6 m, 넓이와 값 상대 1e-6, 각도 1e-12 rad이고 셀과 개수와 거절 이유는 그대로다.
 - `--seed`로 다른 사례를 만들어 로컬에서 넓게 돌려 볼 수 있다. 커밋하는 fixture는 기본 seed다.
+- `judgment_ground_photos.json`은 판정의 지면 위 사진을 고정한다. 지형 사례는 작은 합성 표고 격자(구멍 포함)로 nodata 채우기, 쌍선형 표본, arm 기준 표고, 지형 능력, 받을 지형 범위를 본다.
+- 소티 장면은 합성 계획 줄(계획 묶음 1~2개) 위를 소티 1~3대가 난다. 셔터마다 자세, 짐벌, GNSS, 셔터 번호가 있고 고도 이탈, 기울기, 자세 모름, 지상 셔터, 줄 쏠림, 소티 쏠림이 섞인다. 옛 `_geometry` 순서대로 사진 판정, 지면 위 놓기, 줄 사진 읽기와 규정, RTK 막기와 빼기, 셀 투영, 겹침을 돌린다. 사진 지표 단계는 Simi에 입력이 없어 건너뛴다.
+- 셀 정수 배열(관측 수, 겹침 상태와 값, 사진별 본 셀)은 SHA-256 지문과 합, 표본 셀로 싣는다. 셀 실수 배열(지면 높이, σ, GSD)은 표본 셀과 NaN 수, 합으로 싣는다. 시각은 Unix 마이크로초다.
+- 옛 엔진은 셀 높이를 `float32` 배열로 두고 파이썬 실수와 섞은 계산도 `float32`로 했다. Rust도 그 계산을 `f32`로 해야 화각 가장자리 셀이 같다(`f64`로 하면 49건이 어긋난다). 파이썬 `math.hypot`과 `math.dist`는 정확히 반올림하므로 Rust도 플랫폼 `hypot` 대신 같은 값을 낸다.
+- 허용오차는 값 상대 1e-6, 셀과 낱말과 개수는 그대로다.
