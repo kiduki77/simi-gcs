@@ -17,6 +17,7 @@ DUMPS = {
     "qgc_plan.py": ("qgc_plan.json",),
     "survey.py": ("area.json", "split.json", "separation.json"),
     "oblique.py": ("oblique_footprint.json",),
+    "world_capture.py": ("profiles_open.json", "profiles_slope.json", "profiles_buildings.json"),
     "fleet_survey.py": ("fleet_run.json",),
     "corridor.py": ("corridor.json",),
     "accounts.py": ("scrypt.json",),

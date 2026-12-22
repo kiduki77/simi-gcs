@@ -412,6 +412,11 @@ fn survey_items(
     items
 }
 
+/// The mission items one world capture pass expands to.
+pub(crate) fn pass_item_count(pass: &CapturePass) -> usize {
+    pass_items(pass, &mut |cmd, _, _, params| command(cmd, params)).len()
+}
+
 /// One world capture pass: its speed for a time trigger, the gimbal, then each line. Photos start
 /// at the first line's start and stop at the last line's end. The gimbal turns at the start of a
 /// line whose camera faces another way from the nose than the line before. A line that starts
