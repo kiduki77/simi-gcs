@@ -295,6 +295,75 @@ fn hold(rig: &Rig, id: u8) -> Option<PadHold> {
     rig.vehicle(id).pending.pad_order.and_then(|wait| wait.hold)
 }
 
+/// #125, S31, S32. The pad order's gate runs again before the start frame. A hold that came
+/// between the two frames refuses the start frame and stays; a vehicle the order still holds on the
+/// ground gets both frames and stays in the order.
+#[tokio::test(start_paused = true)]
+async fn a22_a_hold_between_start_frames_stops_the_start() {
+    let start = || Command::MissionStart {
+        first_item: ops_vehicle::ItemNo(0),
+    };
+    let frames = |link: &FakeControl, id: u8| -> Vec<MavCmd> {
+        link.messages()
+            .iter()
+            .zip(link.sent())
+            .filter(|(_, sent)| sent.sysid == sysid(id))
+            .filter_map(|(message, _)| match message {
+                MavMessage::COMMAND_LONG(c) => Some(c.command),
+                _ => None,
+            })
+            .collect()
+    };
+    let item = MavCmd::MAV_CMD_DO_SET_MISSION_CURRENT;
+    let mission_start = MavCmd::MAV_CMD_MISSION_START;
+
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let (_p1, _p2, _order) = two_on_one_pad(&rig, &commander).await;
+    let answer = link.answer_held(Some(Ok(())));
+    let started = tokio::spawn({
+        let commander = commander.clone();
+        async move { operator(&commander, 2, start()).await }
+    });
+    link.until_queued(1).await;
+    assert_eq!(frames(&link, 2), [item], "the item frame went out");
+
+    // The low vehicle reaches its layer while the high one is still below 35 m: it is paused.
+    rig.send(L1, 1, report(HOME_LAT_E7, 25.0, 0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 18.0, 0));
+    settle().await;
+    assert_eq!(hold(&rig, 2), Some(PadHold::Held));
+    answer.release();
+    assert_eq!(
+        started.await.unwrap(),
+        Err(IssueError::PartlySent {
+            stage: ops_vehicle::StartStage::Start,
+            cause: ops_vehicle::AfterItem::Rejected(RejectReason::PadOrderHeld {
+                waiting_for: Some(sysid(1)),
+            }),
+        })
+    );
+    assert!(
+        !frames(&link, 2).contains(&mission_start),
+        "no start frame: {:?}",
+        frames(&link, 2)
+    );
+    assert_eq!(hold(&rig, 2), Some(PadHold::Held), "the hold stays");
+
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = support::commander(&rig, &link, None);
+    let (_p1, _p2, _order) = two_on_one_pad(&rig, &commander).await;
+    operator(&commander, 2, start()).await.unwrap();
+    assert_eq!(frames(&link, 2), [item, mission_start]);
+    let waiting = rig.vehicle(2).pending.pad_order;
+    assert!(
+        waiting.is_some_and(|wait| wait.hold.is_none()),
+        "a vehicle that never left stays in the order: {waiting:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a22_pad_order_held_rejects_mission_start() {
     let rig = Rig::new();

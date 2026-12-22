@@ -24,7 +24,8 @@ use simi_mavlink::Mode;
 use utoipa::ToSchema;
 
 use crate::command::issue::{
-    AckGap, CommandOutcome, CommandSource, Commander, Confirmation, IssueError, Issued,
+    AckGap, AfterItem, CommandOutcome, CommandSource, Commander, Confirmation, IssueError, Issued,
+    StartStage,
 };
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
@@ -62,6 +63,8 @@ pub enum CommandBody {
     Pause {},
     Continue {},
     MissionStart {
+        /// The item to start at, as MISSION_CURRENT numbers it. ArduPilot counts from 1 and takes
+        /// 0 as its first item too. PX4 counts from 0. ArduPilot takes only its first item (0, 1).
         #[serde(default)]
         first_item: u16,
     },
@@ -317,6 +320,7 @@ fn field_name(field: FieldGroup) -> &'static str {
         FieldGroup::Armed => "armed",
         FieldGroup::Position => "position",
         FieldGroup::Heading => "heading",
+        FieldGroup::Mode => "mode",
     }
 }
 
@@ -334,6 +338,12 @@ pub(crate) fn reject(reason: &RejectReason) -> (&'static str, Params) {
         }
         RejectReason::InvalidParam(ParamFault::MotorRequired) => {
             params.insert("field".to_owned(), "motor".into());
+        }
+        RejectReason::InvalidParam(ParamFault::FirstItemUnsupported) => {
+            params.insert("field".to_owned(), "first_item".into());
+        }
+        RejectReason::InMissionMode { mode } => {
+            params.insert("mode".to_owned(), mode.name().into());
         }
         RejectReason::VehicleUnsupported { mav_type } => {
             params.insert("mav_type".to_owned(), (*mav_type).into());
@@ -397,6 +407,8 @@ fn reject_code(reason: &RejectReason) -> &'static str {
         RejectReason::SafetyUnverified(_) => "safety_unverified",
         RejectReason::AltitudeAboveLimit { .. } => "altitude_above_limit",
         RejectReason::AltitudeLimitUnknown => "altitude_limit_unknown",
+        RejectReason::InvalidParam(ParamFault::FirstItemUnsupported) => "invalid_param",
+        RejectReason::InMissionMode { .. } => "vehicle_in_mission_mode",
     }
 }
 
@@ -416,6 +428,23 @@ fn queued_by(by: QueuedBy) -> &'static str {
         QueuedBy::Operator => "operator",
         QueuedBy::PadOrder => "pad_order",
         QueuedBy::LandHere => "land_here",
+    }
+}
+
+/// What a two-frame start's error would be had no frame gone out before it.
+fn alone(cause: &AfterItem) -> CommandError {
+    CommandError::Issue(match cause {
+        AfterItem::Send(error) => IssueError::Send(*error),
+        AfterItem::Rejected(reason) => IssueError::Rejected(reason.clone()),
+        AfterItem::Overtaken => IssueError::Overtaken,
+        AfterItem::UnknownVehicle => IssueError::UnknownVehicle,
+    })
+}
+
+fn stage_name(stage: StartStage) -> &'static str {
+    match stage {
+        StartStage::SetCurrent => "set_current",
+        StartStage::Start => "start",
     }
 }
 
@@ -457,6 +486,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::OtherMode { .. }) => "vehicle_in_other_mode",
             Self::Issue(IssueError::Repeat) => "request_in_flight",
             Self::Issue(IssueError::Busy) => "vehicle_busy",
+            Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).code(),
         }
     }
 
@@ -486,6 +516,7 @@ impl DomainError for CommandError {
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
             Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).status(),
         }
     }
 
@@ -504,6 +535,11 @@ impl DomainError for CommandError {
             }
             Self::Issue(IssueError::Send(SendError::RequestInFlight { by: Some(by) })) => {
                 params.insert("source".to_owned(), queued_by(*by).into());
+            }
+            Self::Issue(IssueError::PartlySent { stage, cause }) => {
+                let mut params = alone(cause).params();
+                params.insert("stage".to_owned(), stage_name(*stage).into());
+                return params;
             }
             Self::Issue(IssueError::OtherMode { ack, mode }) => {
                 params.insert("ack".to_owned(), ack_gap(*ack).into());
@@ -581,7 +617,10 @@ pub fn routes(commander: Commander) -> Routes {
 /// when a gimbal request cannot take the map pointing back in time, the answer is `vehicle_busy`
 /// and nothing is sent; return, land, mode change, pause, continue and speed change are never
 /// refused so (A-26). A request whose client goes away still runs to its end, and its audit row
-/// records that end.
+/// records that end. A mission_start goes only while a fresh mode shows the vehicle flying no
+/// mission (`vehicle_in_mission_mode`, `observation_stale`, `observation_unknown`), and on
+/// ArduPilot it is two frames. An error after the first frame may have gone out to the vehicle
+/// carries `params.stage` (`set_current`, `start`); without `stage` no frame went out (A-11).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",

@@ -319,6 +319,9 @@ pub enum Call {
 /// A scripted result; `None` never answers.
 pub type Answer = Option<Result<(), SendError>>;
 
+/// A scripted result, and the gate it waits behind when held.
+type Scripted = (Answer, Option<Gate>);
+
 /// One call to the fake link manager kept from completing until [`Hold::release`]. Dropping it
 /// releases the call too, so a failed test never hangs on it.
 pub struct Hold {
@@ -422,7 +425,7 @@ struct Holds {
 pub struct FakeControl {
     calls: Arc<Mutex<Vec<Call>>>,
     resending: Arc<Mutex<HashMap<Sysid, Vec<Wire>>>>,
-    answers: Arc<Mutex<VecDeque<Answer>>>,
+    answers: Arc<Mutex<VecDeque<Scripted>>>,
     delay: Arc<Mutex<Duration>>,
     holds: Arc<Mutex<Holds>>,
     queued: Arc<Notify>,
@@ -444,7 +447,15 @@ fn hold(gates: &mut HashMap<Sysid, VecDeque<Gate>>, sysid: Sysid) -> Hold {
 
 impl FakeControl {
     pub fn answer(&self, result: Answer) {
-        self.answers.lock().unwrap().push_back(result);
+        self.answers.lock().unwrap().push_back((result, None));
+    }
+
+    /// Scripts the next result as [`FakeControl::answer`] does, but the command waiting for it
+    /// gets it only once the returned hold is released. The command is in the queue meanwhile.
+    pub fn answer_held(&self, result: Answer) -> Hold {
+        let (gate, hold) = gate();
+        self.answers.lock().unwrap().push_back((result, Some(gate)));
+        hold
     }
 
     /// Every later answer comes `delay` after the send.
@@ -517,13 +528,13 @@ impl FakeControl {
         }
     }
 
-    fn queued(&self, sent: Sent) -> Answer {
-        let answer = self
+    fn queued(&self, sent: Sent) -> Scripted {
+        let (answer, held) = self
             .answers
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or(Some(Ok(())));
+            .unwrap_or((Some(Ok(())), None));
         let wire = sent.command.wire();
         let refused = matches!(
             answer,
@@ -544,7 +555,7 @@ impl FakeControl {
         }
         self.calls.lock().unwrap().push(Call::Queue(sent));
         self.queued.notify_waiters();
-        answer
+        (answer, held)
     }
 }
 
@@ -584,7 +595,7 @@ impl LinkControl for FakeControl {
             if let Some(gate) = gate {
                 gate.pass().await;
             }
-            let answer = self.queued(Sent {
+            let (answer, held) = self.queued(Sent {
                 sysid,
                 component,
                 command,
@@ -593,6 +604,9 @@ impl LinkControl for FakeControl {
             });
             let delay = *self.delay.lock().unwrap();
             let answer: CommandAnswer = Box::pin(async move {
+                if let Some(gate) = held {
+                    gate.pass().await;
+                }
                 tokio::time::sleep(delay).await;
                 match answer {
                     Some(result) => result,

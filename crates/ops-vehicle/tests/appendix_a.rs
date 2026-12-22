@@ -789,9 +789,14 @@ fn a11_mission_start_rejected_when_disarmed() {
     for (case, vehicle) in [
         (
             "disarmed before",
-            Snap::new(ARDUCOPTER).armed(Armed::Disarmed, Stale),
+            Snap::new(ARDUCOPTER)
+                .armed(Armed::Disarmed, Stale)
+                .mode(ARDUCOPTER, "LOITER", Fresh),
         ),
-        ("armed unknown", Snap::new(ARDUCOPTER)),
+        (
+            "armed unknown",
+            Snap::new(ARDUCOPTER).mode(ARDUCOPTER, "LOITER", Fresh),
+        ),
         (
             "armed in LOITER",
             Snap::new(ARDUCOPTER)
@@ -801,6 +806,193 @@ fn a11_mission_start_rejected_when_disarmed() {
     ] {
         assert_eq!(check(&vehicle.build(), &start), Ok(()), "{case}");
     }
+}
+
+fn start(first_item: u16) -> Command {
+    Command::MissionStart {
+        first_item: ItemNo(first_item),
+    }
+}
+
+fn mode_row(profile: Profile, name: &str) -> &'static simi_mavlink::FlightMode {
+    profile.mode_table().unwrap().by_name(name).unwrap()
+}
+
+/// #125, S3. ArduCopter goes to a later item only while MIS_RESTART is 0, which the GCS does not
+/// know, so it takes only its first item. The preview is per verb and stays allowed.
+#[test]
+fn a11_ardupilot_refuses_a_start_past_the_first_item() {
+    let paused = Snap::flying().mode(ARDUCOPTER, "BRAKE", Fresh).build();
+    for first_item in [0, 1] {
+        assert_eq!(check(&paused, &start(first_item)), Ok(()), "{first_item}");
+    }
+    for first_item in [2, 3, u16::MAX] {
+        assert_eq!(
+            check(&paused, &start(first_item)),
+            Err(RejectReason::InvalidParam(ParamFault::FirstItemUnsupported)),
+            "{first_item}"
+        );
+    }
+    assert_eq!(
+        availability(&paused, &TestFences::None, paused.updated.mono).get(Verb::MissionStart),
+        &Availability::Allowed
+    );
+    let px4 = Snap::flying()
+        .profile(PX4)
+        .mode(PX4, "LOITER", Fresh)
+        .build();
+    assert_eq!(check(&px4, &start(3)), Ok(()), "PX4 takes any item");
+}
+
+/// #125, S8, S44, S45, S46, S49. A start's first frame restarts a mission the vehicle flies now,
+/// so no mission_start goes to a vehicle in its mission mode. A fresh disarm refuses first.
+#[test]
+fn a11_mission_start_refused_in_the_mission_mode() {
+    for (profile, name) in [
+        (ARDUCOPTER, "AUTO"),
+        (ARDUCOPTER, "AUTO_RTL"),
+        (PX4, "MISSION"),
+    ] {
+        let flying = Snap::flying().profile(profile).mode(profile, name, Fresh);
+        assert_eq!(
+            check(&flying.clone().build(), &start(0)),
+            Err(RejectReason::InMissionMode {
+                mode: mode_row(profile, name)
+            }),
+            "{profile:?} {name}"
+        );
+        assert_eq!(
+            check(
+                &flying.armed(Armed::Disarmed, Fresh).alt(0.0, Fresh).build(),
+                &start(0)
+            ),
+            Err(RejectReason::Disarmed),
+            "{profile:?} {name} seen disarmed"
+        );
+    }
+    for (profile, names) in [
+        (
+            ARDUCOPTER,
+            &[
+                "BRAKE", "LOITER", "GUIDED", "RTL", "LAND", "CIRCLE", "FOLLOW", "ZIGZAG",
+            ][..],
+        ),
+        (PX4, &["LOITER", "POSCTL", "RTL", "LAND", "TAKEOFF"][..]),
+    ] {
+        for name in names {
+            let vehicle = Snap::flying()
+                .profile(profile)
+                .mode(profile, name, Fresh)
+                .build();
+            assert_eq!(
+                check(&vehicle, &start(0)),
+                Ok(()),
+                "{profile:?} {name} flies no mission"
+            );
+        }
+    }
+}
+
+/// #125, S47, S48. Whether the vehicle flies its mission is known only from a fresh mode in the
+/// table, so a stale or unknown mode refuses. The edge is 3 s, as for every observation. ArduPilot
+/// lets a stale armed pass, so a snapshot nobody refreshed is refused for its mode.
+#[test]
+fn a11_mission_start_needs_a_fresh_mode() {
+    let paused = Snap::flying().mode(ARDUCOPTER, "BRAKE", Fresh).build();
+    let taken = paused.updated.mono;
+    for (age, expected) in [
+        (Duration::from_millis(2_999), Ok(())),
+        (
+            Duration::from_secs(3),
+            Err(RejectReason::Stale(FieldGroup::Mode)),
+        ),
+        (
+            Duration::from_secs(3_600),
+            Err(RejectReason::Stale(FieldGroup::Mode)),
+        ),
+    ] {
+        assert_eq!(
+            check_at(&paused, &start(0), &TestFences::None, taken + age),
+            expected,
+            "BRAKE {age:?} old"
+        );
+    }
+    for (profile, name) in [(ARDUCOPTER, "BRAKE"), (PX4, "LOITER")] {
+        let stale_mode = Snap::flying()
+            .profile(profile)
+            .mode(profile, name, Stale)
+            .build();
+        assert_eq!(
+            check(&stale_mode, &start(0)),
+            Err(RejectReason::Stale(FieldGroup::Mode)),
+            "{profile:?}: armed fresh, mode stale"
+        );
+        for (case, mode) in [
+            (
+                "not in the table",
+                Some(Mode::Unknown {
+                    custom_mode: Some(12),
+                }),
+            ),
+            (
+                "no custom mode flag",
+                Some(Mode::Unknown { custom_mode: None }),
+            ),
+            ("never seen", None),
+        ] {
+            let mut vehicle = Snap::new(profile)
+                .armed(Armed::Armed, Fresh)
+                .alt(20.0, Fresh)
+                .position(Fresh);
+            if let Some(mode) = mode {
+                vehicle = vehicle.mode_value(mode, Fresh);
+            }
+            assert_eq!(
+                check(&vehicle.build(), &start(0)),
+                Err(RejectReason::Unknown(FieldGroup::Mode)),
+                "{profile:?}: {case}"
+            );
+        }
+    }
+}
+
+/// #125, S51. The preview shows the mission mode refusal, and the actor publishes the stale mode
+/// once 3 s pass with no heartbeat, with no new frame and no timer of its own.
+#[tokio::test(start_paused = true)]
+async fn a11_mission_start_preview_follows_the_mode() {
+    let auto = Snap::flying().mode(ARDUCOPTER, "AUTO", Fresh).build();
+    let at = auto.updated.mono;
+    assert_eq!(
+        availability(&auto, &TestFences::None, at).get(Verb::MissionStart),
+        &Availability::Blocked(RejectReason::InMissionMode {
+            mode: mode_row(ARDUCOPTER, "AUTO")
+        })
+    );
+    assert_eq!(
+        availability(&auto, &TestFences::None, at + Duration::from_secs(3)).get(Verb::MissionStart),
+        &Availability::Blocked(RejectReason::Stale(FieldGroup::Mode))
+    );
+    let paused = Snap::flying().mode(ARDUCOPTER, "BRAKE", Fresh).build();
+    assert_eq!(
+        availability(&paused, &TestFences::None, paused.updated.mono).get(Verb::MissionStart),
+        &Availability::Allowed
+    );
+
+    let rig = support::Rig::new();
+    rig.identity(1, ops_api::IdentityState::Ok);
+    rig.send(support::L1, 1, support::heartbeat(17, true));
+    support::settle().await;
+    assert_eq!(
+        rig.vehicle(1).availability.get(Verb::MissionStart),
+        &Availability::Allowed,
+        "seen in BRAKE just now"
+    );
+    support::advance(Duration::from_secs(3)).await;
+    assert_eq!(
+        rig.vehicle(1).availability.get(Verb::MissionStart),
+        &Availability::Blocked(RejectReason::Stale(FieldGroup::Mode)),
+        "the published snapshot turns once the mode is 3 s old"
+    );
 }
 
 #[test]

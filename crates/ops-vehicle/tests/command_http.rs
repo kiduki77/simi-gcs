@@ -913,3 +913,285 @@ async fn a19_a_takeoff_confirmed_by_telemetry_says_so() {
     );
     assert_eq!(outcomes[3], serde_json::json!({"code": "ack_timeout"}));
 }
+
+const AUTO: u32 = 3;
+const BRAKE: u32 = 17;
+
+/// Waits, however long it takes, until vehicle `id` shows a mode.
+async fn mode_seen(rig: &Rig, id: u8) {
+    while rig
+        .snapshot(id)
+        .is_none_or(|vehicle| vehicle.mode.value().is_none())
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Vehicle `id`, its identity trusted, armed in `custom_mode` 20 m up and heartbeating once a
+/// second, so its mode stays fresh however long the test takes.
+async fn paused_in(rig: &Rig, id: u8, custom_mode: u32) -> Pulse {
+    rig.identity(id, IdentityState::Ok);
+    let pulse = rig.pulse(L1, id, custom_mode);
+    rig.send(L1, id, home(HOME_LAT_E7));
+    rig.send(L1, id, report(HOME_LAT_E7));
+    mode_seen(rig, id).await;
+    pulse
+}
+
+async fn post_to(
+    router: &axum::Router,
+    id: u8,
+    body: &'static str,
+) -> (StatusCode, serde_json::Value) {
+    let request = Request::post(format!("/api/ops/v1/vehicles/{id}/commands"))
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// The `outcome` of every audit row, in request order, once `count` rows closed. It waits as long
+/// as that takes.
+async fn outcomes(store: &Store, count: usize) -> Vec<serde_json::Value> {
+    loop {
+        let rows = store
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT params_json FROM audit_events WHERE result != 'result_unknown'
+                     ORDER BY id",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, simi_store::StoreError>(rows)
+            })
+            .await
+            .unwrap();
+        if rows.len() >= count {
+            return rows
+                .iter()
+                .map(|row| {
+                    serde_json::from_str::<serde_json::Value>(row).unwrap()["outcome"].clone()
+                })
+                .collect();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// #125, S16. Both frames accepted: one 200 and one audit row, confirmed by the ACK.
+#[tokio::test]
+async fn a11_two_frame_start_answers_once() {
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let (router, store) = command_api(&dir, commander(&rig, &link, None)).await;
+    let _pulse = paused_in(&rig, 1, BRAKE).await;
+
+    let (status, body) = post_to(&router, 1, r#"{"verb":"mission_start"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["confirmed_by"], "ack", "{body}");
+    let commands: Vec<MavCmd> = link
+        .messages()
+        .iter()
+        .map(|message| match message {
+            MavMessage::COMMAND_LONG(c) => c.command,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            MavCmd::MAV_CMD_DO_SET_MISSION_CURRENT,
+            MavCmd::MAV_CMD_MISSION_START
+        ]
+    );
+    assert_eq!(
+        outcomes(&store, 1).await,
+        [serde_json::json!({"confirmed_by": "ack"})]
+    );
+    let rows: i64 = store
+        .read(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+                .map_err(simi_store::StoreError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "one audit row for the request");
+}
+
+/// #125, S19. `params.stage` is there exactly when the item frame may have gone out to the
+/// vehicle, and names the frame the error is about. The audit row keeps the same params.
+#[tokio::test]
+async fn a11_stage_only_when_the_item_frame_may_have_gone_out() {
+    use ops_api::{LinkUnavailable, SendError, VehicleResult};
+    use serde_json::json;
+    use simi_mavlink::mavlink::dialects::ardupilotmega::{
+        HEARTBEAT_DATA, MavAutopilot, MavModeFlag, MavType,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let (router, store) = command_api(&dir, commander.clone()).await;
+    let _paused = paused_in(&rig, 1, BRAKE).await;
+    let _flying_its_mission = paused_in(&rig, 2, AUTO).await;
+    rig.identity(3, IdentityState::Ok);
+    let no_custom_mode = MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+        custom_mode: BRAKE,
+        mavtype: MavType::MAV_TYPE_QUADROTOR,
+        autopilot: MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+        base_mode: MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED,
+        ..HEARTBEAT_DATA::DEFAULT
+    });
+    let beating = tokio::spawn({
+        let frames = rig.frames.clone();
+        async move {
+            let mut ticks = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticks.tick().await;
+                let _ = frames.send(frame(L1, 3, 1, no_custom_mode.clone()));
+            }
+        }
+    });
+    mode_seen(&rig, 3).await;
+
+    let start = r#"{"verb":"mission_start"}"#;
+    let link_error = |error| Some(Err(error));
+    let mut expected = Vec::new();
+    let mut check = |case: &str,
+                     (status, body): (StatusCode, serde_json::Value),
+                     want: (StatusCode, &str, serde_json::Value)| {
+        assert_eq!(status, want.0, "{case}: {body}");
+        assert_eq!(body["code"], want.1, "{case}: {body}");
+        assert_eq!(body["params"], want.2, "{case}: {body}");
+        expected.push(if want.2 == json!({}) {
+            json!({"code": want.1})
+        } else {
+            json!({"code": want.1, "params": want.2})
+        });
+    };
+
+    check(
+        "refused before any frame: a later item",
+        post_to(&router, 1, r#"{"verb":"mission_start","first_item":2}"#).await,
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_param",
+            json!({"field": "first_item"}),
+        ),
+    );
+    check(
+        "refused before any frame: flying its mission",
+        post_to(&router, 2, start).await,
+        (
+            StatusCode::CONFLICT,
+            "vehicle_in_mission_mode",
+            json!({"mode": "AUTO"}),
+        ),
+    );
+    check(
+        "refused before any frame: a mode that means nothing",
+        post_to(&router, 3, start).await,
+        (
+            StatusCode::CONFLICT,
+            "observation_unknown",
+            json!({"field": "mode"}),
+        ),
+    );
+
+    link.answer(link_error(SendError::LinkUnavailable(
+        LinkUnavailable::Congested,
+    )));
+    check(
+        "the link refused the item frame before queuing it",
+        post_to(&router, 1, start).await,
+        (StatusCode::SERVICE_UNAVAILABLE, "link_congested", json!({})),
+    );
+    link.answer(link_error(SendError::NoAck));
+    check(
+        "the item frame's ACK was lost",
+        post_to(&router, 1, start).await,
+        (
+            StatusCode::GATEWAY_TIMEOUT,
+            "ack_timeout",
+            json!({"stage": "set_current"}),
+        ),
+    );
+    link.answer(link_error(SendError::VehicleRejected(
+        VehicleResult::Denied,
+    )));
+    check(
+        "the vehicle refused the item frame",
+        post_to(&router, 1, start).await,
+        (
+            StatusCode::CONFLICT,
+            "vehicle_rejected",
+            json!({"result": "denied", "stage": "set_current"}),
+        ),
+    );
+    link.answer(link_error(SendError::LinkUnavailable(
+        LinkUnavailable::IdentityConflict,
+    )));
+    check(
+        "a second device ended the item frame on the wire",
+        post_to(&router, 1, start).await,
+        (
+            StatusCode::CONFLICT,
+            "vehicle_identity_conflict",
+            json!({"stage": "set_current"}),
+        ),
+    );
+    link.answer(Some(Ok(())));
+    link.answer(link_error(SendError::NoAck));
+    check(
+        "the start frame's ACK was lost",
+        post_to(&router, 1, start).await,
+        (
+            StatusCode::GATEWAY_TIMEOUT,
+            "ack_timeout",
+            json!({"stage": "start"}),
+        ),
+    );
+    link.answer(Some(Ok(())));
+    link.answer(link_error(SendError::LinkUnavailable(
+        LinkUnavailable::Congested,
+    )));
+    check(
+        "the link refused the start frame",
+        post_to(&router, 1, start).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "link_congested",
+            json!({"stage": "start"}),
+        ),
+    );
+
+    let item = link.answer_held(Some(Ok(())));
+    let queued = link.sent().len();
+    let overtaken = tokio::spawn({
+        let router = router.clone();
+        async move { post_to(&router, 1, start).await }
+    });
+    link.until_queued(queued + 1).await;
+    commander
+        .issue(sysid(1), Command::Rtl, CommandSource::Operator)
+        .await
+        .unwrap();
+    item.release();
+    check(
+        "a return came between the frames",
+        overtaken.await.unwrap(),
+        (StatusCode::CONFLICT, "overtaken", json!({"stage": "start"})),
+    );
+
+    beating.abort();
+    assert_eq!(outcomes(&store, expected.len()).await, expected);
+}

@@ -111,7 +111,8 @@ async fn mission_start_verifies_safety() {
 
     operator(&commander, 1, mission_start()).await.unwrap();
     assert_eq!(safety.calls(), vec![fresh(1)]);
-    assert_eq!(link.sent().len(), 1, "the start went out after the check");
+    // 125-A3: an ArduCopter start is two frames.
+    assert_eq!(link.sent().len(), 2, "the start went out after the check");
 
     let cause = UnverifiedCause::Differs {
         name: ops_api::ParamName::new("RTL_ALT").unwrap(),
@@ -121,7 +122,68 @@ async fn mission_start_verifies_safety() {
         operator(&commander, 1, mission_start()).await,
         unverified(cause)
     );
-    assert_eq!(link.sent().len(), 1, "nothing went out");
+    assert_eq!(link.sent().len(), 2, "nothing went out");
+}
+
+/// #125, S34. The safety check runs once, before the item frame. The start frame goes without a
+/// second check, a refused check sends nothing and names no stage, and a vehicle in its mission
+/// mode is refused before any check.
+#[tokio::test(start_paused = true)]
+async fn a11_start_verifies_once_before_its_first_frame() {
+    let rig = Rig::new();
+    let pulse = flying(&rig, 1, BRAKE).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let checking = safety.hold();
+    let item = link.answer_held(Some(Ok(())));
+    let commander = commander_safety(&rig, &link, None, &safety);
+
+    let start = tokio::spawn({
+        let commander = commander.clone();
+        async move { operator(&commander, 1, mission_start()).await }
+    });
+    safety.until_calls(1).await;
+    settle().await;
+    assert!(
+        link.sent().is_empty(),
+        "nothing goes before the check passes"
+    );
+    checking.notify_one();
+    link.until_queued(1).await;
+    item.release();
+    assert_eq!(start.await.unwrap(), Ok(()));
+    assert_eq!(link.sent().len(), 2, "the item frame and the start frame");
+    assert_eq!(safety.calls(), vec![fresh(1)], "one check for both frames");
+
+    let safety = FakeSafety::default();
+    let commander = commander_safety(&rig, &link, None, &safety);
+    let cause = UnverifiedCause::Differs {
+        name: ops_api::ParamName::new("RTL_ALT").unwrap(),
+    };
+    safety.answer(Err(cause.clone()));
+    assert_eq!(
+        operator(&commander, 1, mission_start()).await,
+        unverified(cause),
+        "a refused check sends nothing, so the error has no stage"
+    );
+    assert_eq!(link.sent().len(), 2, "nothing more went out");
+
+    pulse.set(AUTO);
+    run_for(Duration::from_millis(1_100)).await;
+    assert_eq!(
+        operator(&commander, 1, mission_start()).await,
+        Err(IssueError::Rejected(RejectReason::InMissionMode {
+            mode: simi_mavlink::mode_table(simi_mavlink::Firmware::ArduPilot)
+                .by_name("AUTO")
+                .unwrap()
+        }))
+    );
+    assert_eq!(
+        safety.calls().len(),
+        1,
+        "the mission mode refuses before the check"
+    );
+    assert_eq!(link.sent().len(), 2, "nothing more went out");
 }
 
 fn mavlink_guided() -> u32 {

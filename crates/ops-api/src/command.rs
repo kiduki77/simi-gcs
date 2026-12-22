@@ -53,6 +53,8 @@ pub enum FieldGroup {
     Armed,
     Position,
     Heading,
+    /// The flight mode, from HEARTBEAT.
+    Mode,
 }
 
 /// A parameter that is in range by itself but not for this vehicle.
@@ -62,6 +64,9 @@ pub enum ParamFault {
     UnknownMode,
     /// PX4 has no command that stops every motor at once, so motor_stop needs a motor number.
     MotorRequired,
+    /// ArduCopter enters its mission at the first item whatever MIS_RESTART says, but at any later
+    /// item only while MIS_RESTART is 0, which the GCS does not know (spec A-11, #125).
+    FirstItemUnsupported,
 }
 
 /// A fence's name. Never empty.
@@ -138,6 +143,11 @@ pub enum RejectReason {
     },
     /// C-9. The altitude limit could not be read, and the request carries no approval number.
     AltitudeLimitUnknown,
+    /// A-11, #125. The vehicle flies its mission now, where the start's first frame alone would
+    /// restart it. The operator pauses first.
+    InMissionMode {
+        mode: &'static simi_mavlink::FlightMode,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

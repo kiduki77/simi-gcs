@@ -25,8 +25,8 @@ pub use alerts::{Alert, AlertId, AlertKind, AlertPort, Alerts, Condition, Severi
 pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
 pub use command::issue::{
-    AckGap, CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation, Internal,
-    IssueError, Issued,
+    AckGap, AfterItem, CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation,
+    Internal, IssueError, Issued, StartStage,
 };
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,
