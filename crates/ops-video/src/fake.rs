@@ -1,7 +1,7 @@
 //! Test doubles: a MediaMTX control API on loopback, a launcher whose children the test ends,
 //! settings the test sets, and an authenticator with sessions the test ends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::{get, post};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
 use serde_json::Value;
 use simi_http::{Actor, ApiError, Authenticator, BoxFuture, DomainError, Role};
 use tokio::sync::{Notify, oneshot};
@@ -26,15 +27,73 @@ pub struct FakeMediaMtx {
     pub authorizations: Arc<Mutex<Vec<String>>>,
     pub kicked: Arc<Mutex<Vec<String>>>,
     pub alive: Arc<Mutex<bool>>,
+    /// Config paths by name, as `/v3/config/paths/list` shows them.
+    pub config: Arc<Mutex<BTreeMap<String, Value>>>,
+    /// Each config add, patch and delete in the order it was applied or refused.
+    pub config_calls: Arc<Mutex<Vec<ConfigCall>>>,
+    pub config_list: Arc<Mutex<ListAnswer>>,
+    hold_add: Arc<Mutex<Option<AddHold>>>,
+}
+
+/// One config add, patch or delete.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigCall {
+    pub method: String,
+    pub name: String,
+    /// `Value::Null` when the call carried no JSON.
+    pub body: Value,
+    pub authorization: String,
+    pub status: u16,
+}
+
+/// How `/v3/config/paths/list` answers while the child is alive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListAnswer {
+    #[default]
+    Ok,
+    Unavailable,
+    /// Never answers; the client's call timeout ends it.
+    Hang,
+    /// 200 with JSON cut short.
+    Garbage,
+}
+
+/// An add for `name` that waits: `arrived` fires when it reaches the fake, and the add is applied
+/// only after the test notifies `release`.
+#[derive(Clone)]
+pub struct AddHold {
+    pub name: String,
+    pub arrived: Arc<Notify>,
+    pub release: Arc<Notify>,
+}
+
+/// The config path `mediamtx.yml` declares, which survives a restart.
+pub const FILE_PATH: &str = "~^vehicle-[0-9]+$";
+
+/// What MediaMTX 1.22 lists for a path conf field the GCS never set.
+fn conf_defaults() -> Value {
+    serde_json::json!({
+        "source": "publisher",
+        "sourceOnDemand": false,
+        "rtspTransport": "automatic",
+        "record": false,
+        "runOnInit": "",
+        "runOnReady": "",
+    })
 }
 
 impl FakeMediaMtx {
     /// Serves on a loopback port; returns the API client and the port.
     pub async fn serve(&self) -> (MediaApi, u16) {
         *self.paths.lock().unwrap() = serde_json::json!({ "items": [] });
+        self.restart();
         let router = axum::Router::new()
             .route("/v3/paths/list", get(list))
             .route("/v3/{kind}/sessions/kick/{id}", post(kick))
+            .route("/v3/config/paths/list", get(config_list))
+            .route("/v3/config/paths/add/{name}", post(config_add))
+            .route("/v3/config/paths/patch/{name}", patch(config_patch))
+            .route("/v3/config/paths/delete/{name}", delete(config_delete))
             .with_state(self.clone());
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -47,6 +106,192 @@ impl FakeMediaMtx {
     pub fn set_paths(&self, paths: Value) {
         *self.paths.lock().unwrap() = paths;
     }
+
+    /// MediaMTX started again: only the paths its file declares are left.
+    pub fn restart(&self) {
+        *self.config.lock().unwrap() =
+            BTreeMap::from([(FILE_PATH.to_owned(), serde_json::json!({}))]);
+    }
+
+    /// Puts a config path in place as if someone had added it earlier.
+    pub fn seed_config(&self, name: &str, conf: Value) {
+        self.config.lock().unwrap().insert(name.to_owned(), conf);
+    }
+
+    /// The listed conf of `name`, defaults included.
+    pub fn config_of(&self, name: &str) -> Option<Value> {
+        let config = self.config.lock().unwrap();
+        config.get(name).map(|conf| listed(name, conf))
+    }
+
+    pub fn config_names(&self) -> Vec<String> {
+        self.config.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub fn config_calls(&self) -> Vec<ConfigCall> {
+        self.config_calls.lock().unwrap().clone()
+    }
+
+    pub fn clear_config_calls(&self) {
+        self.config_calls.lock().unwrap().clear();
+    }
+
+    pub fn answer_list(&self, answer: ListAnswer) {
+        *self.config_list.lock().unwrap() = answer;
+    }
+
+    /// Holds the next add of `name` until the returned hold is released.
+    pub fn hold_add(&self, name: &str) -> AddHold {
+        let hold = AddHold {
+            name: name.to_owned(),
+            arrived: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        };
+        *self.hold_add.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+
+    fn record(&self, method: &str, name: &str, body: Value, headers: &HeaderMap, status: u16) {
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        self.config_calls.lock().unwrap().push(ConfigCall {
+            method: method.to_owned(),
+            name: name.to_owned(),
+            body,
+            authorization,
+            status,
+        });
+    }
+}
+
+fn listed(name: &str, conf: &Value) -> Value {
+    let mut item = conf_defaults();
+    if let (Some(item), Some(conf)) = (item.as_object_mut(), conf.as_object()) {
+        for (key, value) in conf {
+            item.insert(key.clone(), value.clone());
+        }
+        item.insert("name".to_owned(), Value::String(name.to_owned()));
+    }
+    item
+}
+
+async fn config_list(State(fake): State<FakeMediaMtx>) -> Response {
+    if !*fake.alive.lock().unwrap() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let answer = *fake.config_list.lock().unwrap();
+    match answer {
+        ListAnswer::Ok => {
+            let items: Vec<Value> = fake
+                .config
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, conf)| listed(name, conf))
+                .collect();
+            Json(serde_json::json!({
+                "itemCount": items.len(),
+                "pageCount": 1,
+                "items": items,
+            }))
+            .into_response()
+        }
+        ListAnswer::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        ListAnswer::Hang => std::future::pending::<Response>().await,
+        ListAnswer::Garbage => (
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"itemCount":1,"pageCount":1,"items":[{"name":"vehic"#,
+        )
+            .into_response(),
+    }
+}
+
+fn json_body(bytes: &[u8]) -> Value {
+    if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(bytes).unwrap_or(Value::String("not json".to_owned()))
+    }
+}
+
+async fn config_add(
+    State(fake): State<FakeMediaMtx>,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    let held = fake
+        .hold_add
+        .lock()
+        .unwrap()
+        .take_if(|hold| hold.name == name);
+    if let Some(hold) = held {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
+    let body = json_body(&body);
+    let status = if !*fake.alive.lock().unwrap() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if !body.is_object() {
+        StatusCode::BAD_REQUEST
+    } else {
+        let mut config = fake.config.lock().unwrap();
+        if config.contains_key(&name) {
+            StatusCode::BAD_REQUEST
+        } else {
+            config.insert(name.clone(), body.clone());
+            StatusCode::OK
+        }
+    };
+    fake.record("POST", &name, body, &headers, status.as_u16());
+    status
+}
+
+async fn config_patch(
+    State(fake): State<FakeMediaMtx>,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    let body = json_body(&body);
+    let status = if !*fake.alive.lock().unwrap() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        let mut config = fake.config.lock().unwrap();
+        match (config.get_mut(&name), body.as_object()) {
+            (None, _) => StatusCode::NOT_FOUND,
+            (Some(_), None) => StatusCode::BAD_REQUEST,
+            (Some(conf), Some(changes)) => {
+                if let Some(conf) = conf.as_object_mut() {
+                    for (key, value) in changes {
+                        conf.insert(key.clone(), value.clone());
+                    }
+                }
+                StatusCode::OK
+            }
+        }
+    };
+    fake.record("PATCH", &name, body, &headers, status.as_u16());
+    status
+}
+
+async fn config_delete(
+    State(fake): State<FakeMediaMtx>,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+) -> StatusCode {
+    let status = if !*fake.alive.lock().unwrap() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if fake.config.lock().unwrap().remove(&name).is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    };
+    fake.record("DELETE", &name, Value::Null, &headers, status.as_u16());
+    status
 }
 
 async fn list(

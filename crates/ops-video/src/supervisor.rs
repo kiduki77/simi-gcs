@@ -10,6 +10,7 @@
 //!
 //! Settings that cannot be read keep what runs; they never turn video on or off.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -289,7 +290,7 @@ impl Supervisor {
             let board = match started {
                 None => VideoStreams::unreachable(problem),
                 Some((whep, started)) => match self.api.paths().await {
-                    Ok(paths) => VideoStreams::ready(&paths, &whep),
+                    Ok(paths) => VideoStreams::ready(&paths, &whep, &BTreeMap::new()),
                     Err(_) if started.elapsed() < POLL_EVERY * 3 => {
                         VideoStreams::unreachable(ServerProblem::Starting)
                     }

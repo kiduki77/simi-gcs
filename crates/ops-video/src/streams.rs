@@ -3,6 +3,7 @@
 //! the app stream sends it once on connect and again on each change. The server decides every
 //! WHEP URL; a screen never rewrites one.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use ops_api::Sysid;
@@ -40,7 +41,12 @@ impl VideoStreams {
     }
 
     /// The ready list from MediaMTX's paths. A name that is not `vehicle-<sysid>` is left out.
-    pub fn ready(paths: &PathList, whep: &WhepBase) -> VideoStreams {
+    /// `warnings` are the relay's, by sysid.
+    pub fn ready(
+        paths: &PathList,
+        whep: &WhepBase,
+        warnings: &BTreeMap<Sysid, Vec<VideoWarning>>,
+    ) -> VideoStreams {
         let mut streams: Vec<VideoStream> = paths
             .items
             .iter()
@@ -54,6 +60,7 @@ impl VideoStreams {
                     codec: video.as_ref().map(|(codec, _, _)| codec.clone()),
                     width: video.as_ref().map(|&(_, width, _)| width),
                     height: video.as_ref().map(|&(_, _, height)| height),
+                    warnings: warnings.get(&sysid).cloned().unwrap_or_default(),
                 })
             })
             .collect();
@@ -125,6 +132,18 @@ pub struct VideoStream {
     pub codec: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// Throughput warnings for a relayed sim stream. Always `[]` for a stream a vehicle pushes.
+    pub warnings: Vec<VideoWarning>,
+}
+
+/// Why a relayed stream needs a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoWarning {
+    /// More pixels than the sim default of 1280x720.
+    AboveDefaultSize,
+    /// Its received bytes have not moved for several polls.
+    Stalled,
 }
 
 /// Why a vehicle shows no video. The video card names each.
@@ -200,7 +219,7 @@ mod tests {
             { "name": "other" },
         ]}));
         let whep = WhepBase::new("192.168.0.10".parse().unwrap(), 8889);
-        let streams = VideoStreams::ready(&list, &whep);
+        let streams = VideoStreams::ready(&list, &whep, &BTreeMap::new());
         assert_eq!(
             streams.streams,
             [
@@ -211,6 +230,7 @@ mod tests {
                     codec: None,
                     width: None,
                     height: None,
+                    warnings: Vec::new(),
                 },
                 VideoStream {
                     sysid: 3,
@@ -219,6 +239,7 @@ mod tests {
                     codec: Some("H264".to_owned()),
                     width: Some(1280),
                     height: Some(720),
+                    warnings: Vec::new(),
                 },
             ]
         );

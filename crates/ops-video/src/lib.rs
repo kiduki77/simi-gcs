@@ -7,6 +7,7 @@ pub mod api;
 pub mod auth_hook;
 pub mod config;
 pub mod probe;
+pub mod relay;
 pub mod streams;
 pub mod supervisor;
 
@@ -26,7 +27,10 @@ use utoipa::ToSchema;
 
 pub use auth_hook::{PairedPublishers, Publisher, video_address_allowed};
 pub use config::{GcsSide, MEDIA_AUTH_PATH, MediaPorts};
-pub use streams::{NoVideoReason, ServerProblem, ServerState, VideoStream, VideoStreams};
+pub use relay::{Relay, RelayWatch};
+pub use streams::{
+    NoVideoReason, ServerProblem, ServerState, VideoStream, VideoStreams, VideoWarning,
+};
 pub use supervisor::{
     Launcher, MediaMtxLauncher, OnRestart, Pin, RunningChild, VideoSettingsSource, VideoSetup,
 };
