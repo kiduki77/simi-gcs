@@ -420,9 +420,14 @@ impl AiDeploy {
             Some(facts) => vehicle_ai_book(engine.subscribe(), facts.clone()),
             None => watch::channel(VehicleAiBook::default()).1,
         };
+        // The poller keeps its own cache: a report it caught mid-deploy must not reach the rollout
+        // preview, which reads the model registry's cache without asking again.
         let port: Arc<dyn AiVehiclePort> = match &self.facts {
-            Some(facts) => Arc::new(RegistryAiVehicles {
-                facts: facts.clone(),
+            Some(_) => Arc::new(RegistryAiVehicles {
+                facts: crate::assembly::models::registry_facts(
+                    self.registry.clone(),
+                    agent.clone(),
+                ),
                 registry: self.registry.clone(),
                 agent: agent.clone(),
             }),

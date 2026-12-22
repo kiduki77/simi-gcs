@@ -4,10 +4,10 @@ The same companion-container stack as ai_deploy.py: simi-gcs runs as a real proc
 container's agent. The vehicle's flight controller is a heartbeat this scenario sends.
 
 A screen opens `/api/ops/v1/vehicles/{sysid}/detections/stream`. The GCS opens the agent's signed detection
-stream and says so. A detection message written into the agent's datagram socket, as the onboard runtime writes
-it, reaches the screen as it was sent; one naming another sysid does not. The fleet AI status and the vehicle's
-AI resource read the container's report. The operator turns AI off: the agent takes the switch, the GCS records
-it as applied with its audit row, and the screen's AI chip turns off.
+stream and says so. The container's runtime infers on its test picture, and its boxes reach the screen; a
+message written into the agent's datagram socket naming another sysid does not. The fleet AI status and the
+vehicle's AI resource read the container's report. The operator turns AI off: the agent takes the switch, the GCS
+records it as applied with its audit row, the screen's AI chip turns off, and the boxes stop.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import dataclasses
 import json
 import os
 import socket
+import time
 
 import pytest
 from ai_deploy import Gcs, Heartbeat, _gateway, _in_container, _wait
@@ -79,6 +80,23 @@ def _detections(stream: DetectionStream) -> dict:
     return stream.until("detections")["message"]
 
 
+def _received(stream: DetectionStream, seconds: float) -> list[dict]:
+    """Every detection message the screen gets within `seconds`."""
+    got = []
+    deadline = time.monotonic() + seconds
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            stream.sock.settimeout(left)
+            message = stream.message()
+            if message["type"] == "detections":
+                got.append(message["message"])
+    except TimeoutError:
+        pass
+    finally:
+        stream.sock.settimeout(60)
+    return got
+
+
 @pytest.mark.parametrize("name", STACKS)
 def test_boxes_reach_the_screen_and_the_chip_follows_the_switch(name, sitl, gcs_exe, tmp_path):  # noqa: F811
     stack = dataclasses.replace(sitl(name), agent=AGENT)
@@ -120,16 +138,19 @@ def test_boxes_reach_the_screen_and_the_chip_follows_the_switch(name, sitl, gcs_
         assert stream.message() == {"type": "hello", "sysid": SYSID}
         _wait(lambda: stream.until("upstream")["upstream"]["state"] == "connected", "the agent's detection stream open")
 
+        own = _detections(stream)
+        assert own["sysid"] == SYSID and own["workload"] == WORKLOAD and own["boxes"], own
         _publish(stack, _message(SYSID + 1, 1))
-        _publish(stack, _message(SYSID, 2))
-        sent = _message(SYSID, 2)
-        assert _detections(stream) == sent, "the vehicle's own boxes arrive as it sent them"
+        seen = _received(stream, 5.0)
+        assert seen, "the runtime keeps inferring while AI is on"
+        assert all(message["sysid"] == SYSID for message in seen), "only this vehicle's boxes reach its screen"
 
         status, control = gcs.call("POST", f"/api/fleet/v1/vehicles/{SYSID}/ai/disable", {"reason": "점검"})
         assert status == 200, control
         assert control["enabled"] is False, control
         assert control["delivery_state"] == "applied", control
         _wait(lambda: (stream.until("ai")["ai"] or {}).get("enabled") is False, "the AI chip off")
+        _wait(lambda: not _received(stream, 5.0), "the boxes stop with AI off")
         status, one = gcs.call("GET", f"/api/fleet/v1/vehicles/{SYSID}/ai")
         assert status == 200, one
         assert one["status"] == "ai_off", one
