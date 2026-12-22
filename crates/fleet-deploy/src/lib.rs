@@ -6,6 +6,7 @@
 //! it allows. What differs between kinds lives behind [`JobKindSpec`]. Every
 //! send passes the [`ops_api::ArmedGuard`] the engine is built with.
 
+pub mod ai_status;
 mod book;
 mod drafts;
 mod engine;
