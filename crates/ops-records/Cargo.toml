@@ -15,6 +15,8 @@ fs4 = { version = "1.1.1", default-features = false }
 getrandom = "0.4.4"
 # The export stream's response body. The line axum already pulls in.
 http-body = "1.1.0"
+# Unions and differences of the judgment strips. The line ops-mission uses.
+i_overlay = "9.3.0"
 # EXIF of capture photos (exposure, ISO, camera clock). BSD-2-Clause, no unsafe code.
 kamadak-exif = "0.6.1"
 ops-api = { path = "../ops-api" }
@@ -22,6 +24,8 @@ record-api = { path = "../record-api" }
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: map tracks are kept pre-serialized and spliced into answers as is.
 serde_json = { version = "1", features = ["raw_value"] }
+# Plan line ends on the UTM-K plane, where the planner numbered fleet blocks.
+simi-geo = { path = "../simi-geo" }
 # The line simi-wire uses, so the workspace builds one sha2.
 sha2 = "0.11"
 simi-http = { path = "../simi-http" }
