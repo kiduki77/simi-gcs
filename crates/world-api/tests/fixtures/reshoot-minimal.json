@@ -1,0 +1,74 @@
+{
+  "id": "6f1c2b9e-4a3d-4c8e-9b7a-1d2e3f405162",
+  "world": { "world_id": "yeouido-west", "version": 3 },
+  "capture": "cap-2026-12-22.a",
+  "round": 2,
+  "created_at": 1766390400000,
+  "source": { "kind": "gcs_field", "gcs": "field-gcs-01", "sorties": ["s-0001", "s-0002"] },
+  "analysis": ["geometry", "preview_sfm"],
+  "budget": { "max_images": 400, "max_path_m": 6000.0, "max_time_s": 1500.0, "alt_agl_m": [20.0, 120.0] },
+  "basis": {
+    "camera": {
+      "label": "M3E wide",
+      "sensor_width_mm": 17.3,
+      "sensor_height_mm": 13.0,
+      "focal_length_mm": 12.3,
+      "image_width_px": 5280,
+      "image_height_px": 3956
+    },
+    "exposure": { "shutter_max_s": 0.002, "iso_max": 800 },
+    "targets": {
+      "gsd_m_per_px": 0.015,
+      "front_overlap": 0.8,
+      "side_overlap": 0.7,
+      "min_views": 3,
+      "stereo_angle_deg": [8.0, 60.0]
+    }
+  },
+  "targets": [
+    {
+      "id": "wall_N-01",
+      "region": [
+        { "lat": 37.5010, "lon": 127.4420 },
+        { "lat": 37.5010, "lon": 127.4423 },
+        { "lat": 37.5012, "lon": 127.4423 },
+        { "lat": 37.5012, "lon": 127.4420 }
+      ],
+      "centroid": { "lat": 37.5011, "lon": 127.44215, "h_ellipsoid_m": 131.5 },
+      "reason": { "kind": "few_views", "have": 2 },
+      "confidence": 0.82,
+      "min_new_views": 3,
+      "stereo_angle_deg": [8.0, 60.0],
+      "views": [
+        {
+          "position": { "lat": 37.5008, "lon": 127.44215, "h_ellipsoid_m": 161.5 },
+          "look": { "heading_deg": 0.0, "pitch_deg": -30.0 },
+          "gsd_m_per_px": 0.012
+        }
+      ],
+      "strips": [
+        {
+          "start": { "lat": 37.5007, "lon": 127.4420, "h_ellipsoid_m": 160.0 },
+          "end": { "lat": 37.5007, "lon": 127.4424, "h_ellipsoid_m": 162.5 },
+          "gimbal_pitch_deg": -20.0,
+          "spacing_m": 3.5
+        }
+      ]
+    },
+    {
+      "id": "roof.gap.2",
+      "region": [
+        { "lat": 37.5020, "lon": 127.4430 },
+        { "lat": 37.5020, "lon": 127.4434 },
+        { "lat": 37.5023, "lon": 127.4434 }
+      ],
+      "centroid": { "lat": 37.5021, "lon": 127.44327, "h_ellipsoid_m": 125.25 },
+      "reason": { "kind": "gap" },
+      "confidence": 0.5,
+      "min_new_views": 4,
+      "stereo_angle_deg": [10.0, 45.0],
+      "views": [],
+      "strips": []
+    }
+  ]
+}
