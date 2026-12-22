@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use ops_api::{
     AglLimit, Armed, FieldGroup, Firmware, Fresh, Freshness, Mode, ParamFault, Position, Profile,
-    RejectReason, Sysid, VehicleSnapshot, Verb,
+    RejectReason, Source, Sysid, VehicleSnapshot, Verb,
 };
 use simi_mavlink::{ModeTable, SettableMode};
 
@@ -174,7 +174,11 @@ pub(crate) fn verdict(
             guided_if_ardupilot(reading)
         }
         Verb::MissionStart => {
-            not_disarmed(reading)?;
+            match reading.firmware()? {
+                Firmware::ArduPilot => not_disarmed(reading),
+                Firmware::Px4 => armed_now(reading),
+            }?;
+            // Last: a resume skips only this refusal (`validate_for`).
             outside_mission(reading)
         }
         Verb::Goto => {
@@ -429,6 +433,19 @@ fn not_disarmed(reading: &Reading) -> Result<(), RejectReason> {
     match reading.armed() {
         Seen::Fresh(Armed::Disarmed) => Err(RejectReason::Disarmed),
         _ => Ok(()),
+    }
+}
+
+/// A-11, #126. A PX4 start goes only while the autopilot is seen armed now. Armed from a leading
+/// companion computer is not the autopilot's HEARTBEAT, so it does not count.
+fn armed_now(reading: &Reading) -> Result<(), RejectReason> {
+    if reading.vehicle.source.current == Source::Companion {
+        return Err(RejectReason::Unknown(FieldGroup::Armed));
+    }
+    match reading.armed() {
+        Seen::Fresh(Armed::Armed) => Ok(()),
+        Seen::Fresh(Armed::Disarmed) => Err(RejectReason::Disarmed),
+        seen => Err(not_fresh(seen, FieldGroup::Armed)),
     }
 }
 

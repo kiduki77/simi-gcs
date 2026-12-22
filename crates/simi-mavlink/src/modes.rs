@@ -267,7 +267,8 @@ static PX4: ModeTable = ModeTable {
     hold: Some("LOITER"),
     resume: Some("AUTO"),
     takeoff: Some("TAKEOFF"),
-    mission: &["MISSION"],
+    // #126 G3: RTL with RTL_TYPE 1 flies the mission's items and follows MISSION_SET_CURRENT.
+    mission: &["MISSION", "RTL"],
 };
 
 #[cfg(test)]
