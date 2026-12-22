@@ -29,6 +29,7 @@ DUMPS = {
     "setup_wizard.py": ("preview.json",),
     "sortie_review.py": ("terrain_clearance.json", "inefficiency.json"),
     "judgment_geometry.py": ("judgment_geometry.json",),
+    "judgment_ledger.py": ("judgment_ledger.json",),
     "backup_bundle.py": ("sealed.json",),
 }
 

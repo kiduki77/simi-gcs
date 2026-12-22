@@ -4,6 +4,8 @@
 //! The ground is a plane at home height (no terrain). Offsets are (east, north) metres from the
 //! point right under the camera. Axes are NED unit vectors.
 
+use crate::judgment::vocabulary::CameraPointing;
+
 /// Below the horizon by less than this, a corner ray does not count as reaching the ground: the
 /// quad would stretch over kilometres and mean nothing.
 pub const HORIZON_MARGIN_DEG: f64 = 5.0;
@@ -50,13 +52,6 @@ pub struct CameraPose {
     pub vehicle_q: Quaternion,
     /// Only in bundles with a gimbal channel.
     pub gimbal: Option<GimbalAttitude>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CameraPointing {
-    MeasuredGimbal,
-    BodyFixed,
-    AssumedNadir,
 }
 
 /// NED unit vectors: `boresight` is the image centre, `right` and `up` the image's right and up.
