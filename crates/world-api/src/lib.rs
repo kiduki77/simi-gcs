@@ -5,7 +5,7 @@
 //! - [`manifest`]: `manifest.json` and its checks.
 //! - [`package`]: the `.simiworld` archive, read with [`verify`] and written with [`write`].
 //! - [`capture`]: the capture targets planning and analysis share.
-//! - [`reshoot`]: reshoot request ids.
+//! - [`reshoot`]: reshoot requests, the proposals G4-34 turns into missions.
 
 pub mod capture;
 pub mod manifest;

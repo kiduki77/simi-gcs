@@ -6795,6 +6795,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "simi-geo",
  "simi-wire",
  "tar",
  "thiserror 2.0.21",
