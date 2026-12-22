@@ -1160,10 +1160,12 @@ fn job_workload(job: &Job) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// What the vehicle should run, from its jobs newest first. A deploy names its release. A rollback
-/// that has not failed leaves the vehicle on whatever it goes back to, so its own active slot is
-/// the target: the rollback payload holds only the slots cached when it started. A failed rollback
-/// changed nothing, and a canceled job was taken back, so the job before either decides.
+/// What the vehicle should run, from its jobs newest first. A deploy names its release, unless the
+/// vehicle reverted it. A reverted deploy, like a rollback that has not failed, leaves the vehicle
+/// on whatever it went back to, so its own active slot is the target: neither payload names that
+/// model, a deploy holds no previous release and a rollback only the slots cached when it started.
+/// A failed rollback changed nothing, and a canceled job was taken back, so the job before either
+/// decides.
 fn target_of(jobs: &[Job]) -> Option<TargetFact> {
     let decisive = jobs.iter().find(|job| {
         !matches!(job.state, JobState::Canceled)
@@ -1173,7 +1175,9 @@ fn target_of(jobs: &[Job]) -> Option<TargetFact> {
                     JobState::Failed | JobState::Abandoned | JobState::Lost
                 ))
     })?;
-    (decisive.kind == ai_model::KIND).then(|| TargetFact {
+    let reverted =
+        matches!(decisive.state, JobState::Failed) && decisive.word.as_deref() == Some("reverted");
+    (decisive.kind == ai_model::KIND && !reverted).then(|| TargetFact {
         release_digest: serde_json::from_value::<AiModelPayload>(decisive.payload.clone())
             .ok()
             .map(|payload| payload.release_digest),

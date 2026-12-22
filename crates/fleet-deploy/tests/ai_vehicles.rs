@@ -543,9 +543,13 @@ async fn deploy_jobs_set_the_status_and_the_target() {
         .vehicle(sysid(1), "camera.detection", false)
         .await
         .unwrap();
-    assert_eq!(one.status, AiStatus::DeployFailed);
-    assert_eq!(one.target_release.as_deref(), Some(B));
-    assert!(!one.matches_target);
+    assert_eq!(
+        one.status,
+        AiStatus::Normal,
+        "a reverted deploy leaves the vehicle on the model it had"
+    );
+    assert_eq!(one.target_release, None);
+    assert!(one.matches_target);
 
     let w = world(vec![vehicle(1, seen(report(&[], &running()), 1))]).await;
     w.insert_job("j1", "ai_model", "failed", None, model_payload(B), 1_000)
@@ -721,6 +725,47 @@ async fn a_rollback_leaves_the_vehicle_on_the_model_it_went_back_to() {
         let page = w.vehicles.fleet("camera.detection").await.unwrap();
         assert_eq!(page.vehicles[0].status, AiStatus::Normal, "{case}");
         assert_eq!(page.counts.needs_attention, 0, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_reverted_deploy_points_the_target_back_at_the_model_it_left() {
+    const C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let slots = json!({"active": {"release_digest": B}, "previous": {"release_digest": A}});
+    let cases = [
+        ("reverted", AiStatus::Normal, None, 0),
+        ("revert_failed", AiStatus::DeployFailed, Some(C), 1),
+        ("failed", AiStatus::DeployFailed, Some(C), 1),
+    ];
+    for (word, status, target, needs_attention) in cases {
+        let w = world(vec![vehicle(
+            1,
+            seen(report_on(&["ai_deploy"], &slots, &running()), 1),
+        )])
+        .await;
+        w.insert_job("j1", "ai_model", "succeeded", None, model_payload(B), 1_000)
+            .await;
+        w.insert_job(
+            "j2",
+            "ai_model",
+            "failed",
+            Some(word),
+            model_payload(C),
+            2_000,
+        )
+        .await;
+
+        let one = w
+            .vehicles
+            .vehicle(sysid(1), "camera.detection", false)
+            .await
+            .unwrap();
+        assert_eq!(one.status, status, "{word}");
+        assert_eq!(one.target_release.as_deref(), target, "{word}");
+        assert_eq!(one.matches_target, target.is_none(), "{word}");
+        let page = w.vehicles.fleet("camera.detection").await.unwrap();
+        assert_eq!(page.vehicles[0].status, status, "{word}");
+        assert_eq!(page.counts.needs_attention, needs_attention, "{word}");
     }
 }
 
