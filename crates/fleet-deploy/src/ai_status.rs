@@ -409,12 +409,10 @@ fn off_detail(inputs: &StatusInputs) -> AiOffDetail {
         by: by.map(|by| {
             let actor = by.actor.as_ref();
             OffBy {
-                actor: actor
-                    .and_then(|actor| actor.id.clone())
-                    .map(|id| OffActor {
-                        id,
-                        name: actor.and_then(|actor| actor.name.clone()),
-                    }),
+                actor: actor.and_then(|actor| actor.id.clone()).map(|id| OffActor {
+                    id,
+                    name: actor.and_then(|actor| actor.name.clone()),
+                }),
                 changed_at: by.at.clone(),
                 reason: by.reason.clone(),
             }
@@ -435,9 +433,7 @@ pub fn download_progress(download: &DownloadFacts) -> Option<DownloadProgress> {
     }
     let percent = match total {
         None => 100.0,
-        Some(total) => {
-            (100.0 * download.bytes_done.unwrap_or(0) as f64 / total as f64).min(100.0)
-        }
+        Some(total) => (100.0 * download.bytes_done.unwrap_or(0) as f64 / total as f64).min(100.0),
     };
     Some(DownloadProgress {
         bytes_done: download.bytes_done,
@@ -717,7 +713,10 @@ impl RuntimeHistory {
             .filter_map(|point| point.dropped_frames.zip(point.published_total))
             .collect();
         let (dropped, published) = usable.windows(2).fold((0u64, 0u64), |sum, pair| {
-            let [(dropped_before, published_before), (dropped_after, published_after)] = pair
+            let [
+                (dropped_before, published_before),
+                (dropped_after, published_after),
+            ] = pair
             else {
                 return sum;
             };

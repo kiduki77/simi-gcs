@@ -6,7 +6,9 @@
 //! it allows. What differs between kinds lives behind [`JobKindSpec`]. Every
 //! send passes the [`ops_api::ArmedGuard`] the engine is built with.
 
+mod ai_routes;
 pub mod ai_status;
+pub mod ai_vehicles;
 mod book;
 mod drafts;
 mod engine;
@@ -23,6 +25,7 @@ mod trust;
 mod views;
 mod waves;
 
+pub use ai_routes::AiSwitchRequest;
 pub use book::DeployBook;
 pub use engine::{ControlError, Engine, EngineError, EngineParts, StartError};
 pub use kind::{
@@ -50,7 +53,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0001_deploy",
         "0002_ai_deploy",
         "0003_control",
-        "0004_software"
+        "0004_software",
+        "0005_ai_control"
     ]
 );
 

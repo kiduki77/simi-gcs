@@ -17,7 +17,7 @@ enum Case {
         label: String,
         now: i64,
         thresholds: Thresholds,
-        inputs: StatusInputs,
+        inputs: Box<StatusInputs>,
         status: Value,
         group: Value,
         detail: Value,
@@ -33,7 +33,7 @@ enum Case {
         label: String,
         now: i64,
         points: Vec<Point>,
-        runtime: Option<WorkloadRuntime>,
+        runtime: Option<Box<WorkloadRuntime>>,
         drop_pct_10m: Option<f64>,
     },
 }
@@ -148,10 +148,13 @@ fn drop_rate_matches_python() {
         for point in &points {
             history.add(point.at, Some(&point.runtime));
         }
-        let ours = drop_pct_10m(runtime.as_ref(), &history, now);
+        let ours = drop_pct_10m(runtime.as_deref(), &history, now);
         match (ours, expected) {
             (Some(ours), Some(expected)) => {
-                assert!((ours - expected).abs() <= 1e-9, "{label}: {ours} != {expected}");
+                assert!(
+                    (ours - expected).abs() <= 1e-9,
+                    "{label}: {ours} != {expected}"
+                );
             }
             _ => assert_eq!(ours, expected, "{label}"),
         }
