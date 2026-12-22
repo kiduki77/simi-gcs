@@ -6866,6 +6866,13 @@
             "minimum": 1,
             "type": "integer"
           },
+          "warnings": {
+            "description": "Throughput warnings for a relayed sim stream. Always `[]` for a stream a vehicle pushes.",
+            "items": {
+              "$ref": "#/components/schemas/VideoWarning"
+            },
+            "type": "array"
+          },
           "whep_url": {
             "description": "Where a browser plays it.",
             "type": "string"
@@ -6882,7 +6889,8 @@
         "required": [
           "sysid",
           "whep_url",
-          "publishing"
+          "publishing",
+          "warnings"
         ],
         "type": "object"
       },
@@ -6916,6 +6924,14 @@
           "streams"
         ],
         "type": "object"
+      },
+      "VideoWarning": {
+        "description": "Why a relayed stream needs a look.",
+        "enum": [
+          "above_default_size",
+          "stalled"
+        ],
+        "type": "string"
       },
       "WaitReason": {
         "description": "`peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any\nflight command releases this vehicle from the order.",

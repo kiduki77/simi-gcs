@@ -2045,6 +2045,8 @@ export interface components {
             publishing: boolean;
             /** Format: int32 */
             sysid: number;
+            /** @description Throughput warnings for a relayed sim stream. Always `[]` for a stream a vehicle pushes. */
+            warnings: components["schemas"]["VideoWarning"][];
             /** @description Where a browser plays it. */
             whep_url: string;
             /** Format: int32 */
@@ -2057,6 +2059,11 @@ export interface components {
             /** @description By sysid. Empty unless the server is ready. */
             streams: components["schemas"]["VideoStream"][];
         };
+        /**
+         * @description Why a relayed stream needs a look.
+         * @enum {string}
+         */
+        VideoWarning: "above_default_size" | "stalled";
         /**
          * @description `peer_unknown`: the other vehicle cannot be seen, so it is not taken as out of the way. Any
          *     flight command releases this vehicle from the order.
