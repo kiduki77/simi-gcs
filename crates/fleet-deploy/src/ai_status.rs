@@ -385,7 +385,8 @@ fn sustained(points: &[MetricPoint], breach: impl Fn(&MetricPoint) -> bool, now:
     oldest.is_some_and(|oldest| now - oldest >= SUSTAINED_MS)
 }
 
-fn runtime_enabled(inputs: &StatusInputs) -> bool {
+/// Whether AI is switched on: neither the operator's recorded switch nor the vehicle says off.
+pub fn runtime_enabled(inputs: &StatusInputs) -> bool {
     if inputs.control_enabled == Some(false) {
         return false;
     }

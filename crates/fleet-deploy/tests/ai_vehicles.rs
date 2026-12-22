@@ -664,3 +664,14 @@ async fn the_chip_follows_the_operator_switch() {
     assert_eq!(chip.status, AiStatus::AiOff);
     assert_eq!(w.vehicles.chip(sysid(9)).await, None);
 }
+
+#[tokio::test]
+async fn a_vehicle_without_a_model_has_ai_switched_on() {
+    let empty =
+        json!({"capabilities": ["ai_control"], "ai": {"schema_version": 1, "workloads": {}}});
+    let w = world(vec![vehicle(1, seen(empty, 1))]).await;
+    let chip = w.vehicles.chip(sysid(1)).await.unwrap();
+    assert_eq!(chip.status, AiStatus::AiOff);
+    assert!(chip.enabled, "no model is not the switch turned off");
+    assert_eq!(chip.model_id, None);
+}

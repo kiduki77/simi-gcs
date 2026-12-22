@@ -21,7 +21,13 @@ import socket
 import pytest
 from ai_deploy import Gcs, Heartbeat, _gateway, _in_container, _wait
 from channels_and_captures import ChannelStream
-from config_push import AGENT, SYSID, _answers, _free_port, gcs_exe  # noqa: F401  gcs_exe is a fixture
+from config_push import (  # noqa: F401  gcs_exe is a fixture
+    AGENT,
+    SYSID,
+    _answers,
+    _free_port,
+    gcs_exe,
+)
 
 from parity.sitl.cli import open_pairing, selected_stack_names
 
@@ -34,7 +40,7 @@ VECTORS = os.path.join(os.path.dirname(__file__), "..", "..", "..", "crates", "s
 class DetectionStream(ChannelStream):
     """A WebSocket client of the detection stream, as a browser opens it."""
 
-    def __init__(self, host: str, port: int, sysid: int, cookie: str) -> None:  # noqa: D107
+    def __init__(self, host: str, port: int, sysid: int, cookie: str) -> None:
         self.sock = socket.create_connection((host, port), timeout=60)
         self.buffer = b""
         key = base64.b64encode(os.urandom(16)).decode()
@@ -57,11 +63,14 @@ def _message(sysid: int, frame_seq: int) -> dict:
 
 def _publish(stack, message: dict) -> None:
     """Writes one datagram into the agent's detection socket, as the onboard runtime does."""
+    # The supervisor gives the agent its run directory; an exec'd shell does not have it, so find the socket.
     probe = (
-        "import socket, sys\n"
-        "from dxsky_common.paths import ai_detection_socket\n"
+        "import glob, os, socket, sys\n"
+        "found = sorted({os.path.realpath(p) for root in ('/run', '/var/run', '/tmp', '/var/lib/dx-sky-drone')\n"
+        "                for p in glob.glob(root + '/**/ai-detections.sock', recursive=True)})\n"
+        "assert len(found) == 1, found\n"
         "sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
-        "sock.sendto(sys.argv[1].encode(), str(ai_detection_socket()))\n"
+        "sock.sendto(sys.argv[1].encode(), found[0])\n"
     )
     _in_container(stack, "python", "-c", probe, json.dumps(message))
 
@@ -129,7 +138,8 @@ def test_boxes_reach_the_screen_and_the_chip_follows_the_switch(name, sitl, gcs_
         assert any(row["params"].get("sysid") == SYSID for row in audit["events"]), audit
 
         status, logs = gcs.call("GET", f"/api/fleet/v1/vehicles/{SYSID}/ai/logs?lines=20")
-        assert status in (200, 409), logs
+        assert status == 200, logs
+        assert isinstance(logs["lines"], list), logs
     finally:
         if vehicle is not None:
             vehicle.stop()

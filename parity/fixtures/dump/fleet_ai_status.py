@@ -277,7 +277,11 @@ def random_job(rng: random.Random, index: int) -> Any:
 
 def random_inputs(rng: random.Random) -> Any:
     from backend.contracts.companion_provisioning import _workload_runtime
-    from backend.fleet.ai_fleet_status import FleetAiStatusInputs, MetricPoint, TargetFact
+    from backend.fleet.ai_fleet_status import (
+        FleetAiStatusInputs,
+        MetricPoint,
+        TargetFact,
+    )
 
     observed = None if rng.random() < 0.04 else NOW - timedelta(milliseconds=rng.choice(
         (0, 5_000, 5_000, 5_000, 29_999, 30_000, 30_001, 120_000)))
@@ -339,7 +343,10 @@ def summary_case(rng: random.Random, index: int) -> dict[str, Any]:
 
 def drop_case(rng: random.Random, index: int) -> dict[str, Any]:
     from backend.contracts.companion_provisioning import _workload_runtime
-    from backend.fleet.ai_fleet_status.ai_metric_samples import RuntimeHistory, drop_pct_10m
+    from backend.fleet.ai_fleet_status.ai_metric_samples import (
+        RuntimeHistory,
+        drop_pct_10m,
+    )
 
     history = RuntimeHistory()
     dropped, published = rng.randint(0, 50), rng.randint(0, 500)
@@ -380,7 +387,10 @@ def main() -> None:
     sys.path.insert(0, str(root / "tests" / "fleet"))
     import test_fleet_ai_status_rules as rules
     from backend.fleet.ai_fleet_status import FleetAiThresholds, derive_fleet_ai_status
-    from backend.fleet.ai_fleet_status.ai_metric_samples import drop_pct_10m, drop_pct_from_points
+    from backend.fleet.ai_fleet_status.ai_metric_samples import (
+        drop_pct_10m,
+        drop_pct_from_points,
+    )
 
     rng = random.Random(SEED)
     cases = [verdict_case(label, inputs, thresholds) for label, inputs, thresholds in table_cases(rules)]

@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 
 use crate::ai_status::{
     AiGroup, AiStatus, FleetCounts, JobFact, JobKind, RuntimeHistory, StatusDetail, StatusInputs,
-    TargetFact, Thresholds, derive, drop_pct_10m, summarize, target_differs,
+    TargetFact, Thresholds, derive, drop_pct_10m, runtime_enabled, summarize, target_differs,
 };
 use crate::kind::BoxFuture;
 use crate::kinds::ai_model::{self, AiModelPayload, FactsUnavailable};
@@ -457,7 +457,8 @@ pub struct VehicleAiView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AiChip {
     pub status: AiStatus,
-    /// AI is not off by the operator, the vehicle, or for want of a model.
+    /// AI is switched on: neither the operator nor the vehicle turned it off. A vehicle with no
+    /// model is on, with `status` `ai_off`.
     pub enabled: bool,
     pub model_id: Option<String>,
     pub version: Option<String>,
@@ -859,7 +860,7 @@ impl AiVehicles {
             .and_then(|reported| reported.slots.active.as_ref());
         Some(AiChip {
             status: judged.status,
-            enabled: judged.status != AiStatus::AiOff,
+            enabled: runtime_enabled(&judged.inputs),
             model_id: active.and_then(|slot| slot.model_id.clone()),
             version: active.and_then(|slot| slot.version.clone()),
         })
