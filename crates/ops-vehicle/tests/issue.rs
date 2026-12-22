@@ -1192,6 +1192,7 @@ async fn a06_a_command_is_judged_by_the_registry_as_it_stands() {
         None,
         Arc::new(FakeSafety::default()),
         Arc::new(FakeAltitude::default()),
+        Arc::new(FakeTransfer::default()),
     );
     let east = || Command::Goto {
         lat: Lat::new(37.5).unwrap(),
@@ -1662,7 +1663,9 @@ async fn a19_a_lost_px4_takeoff_ack_is_confirmed_by_the_takeoff_mode() {
 
 /// Design 111 V14, V16. mission_start, a move and a motor test have no telemetry proof: a lost ACK
 /// is the link's answer at the link's deadline, whatever the vehicle shows. ArduCopter ignores
-/// mission_start's first item, and the mission mode looks the same after a continue.
+/// mission_start's first item, and the mission mode looks the same after a continue. A PX4 start
+/// (#126 M57) moves its item with a message first: an item MISSION_CURRENT never shows ends it
+/// at `set_current`, and a lost ACK of its start frame stays the link's answer.
 #[tokio::test(start_paused = true)]
 async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
     let goto = Command::Goto {
@@ -1694,7 +1697,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
         Script<'a>,
         Result<Confirmation, IssueError>,
     );
-    let cases: [Case; 4] = [
+    let cases: [Case; 3] = [
         (
             "mission_start, ArduCopter AUTO",
             Firmware::ArduPilot,
@@ -1703,17 +1706,7 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             20.0,
             mission_start.clone(),
             &[(600, Shows::Mode(AUTO))],
-            item_lost,
-        ),
-        (
-            "mission_start, PX4 MISSION",
-            Firmware::Px4,
-            PX4_LOITER,
-            true,
-            20.0,
-            mission_start,
-            &[(600, Shows::Mode(PX4_MISSION))],
-            NO_ACK,
+            item_lost.clone(),
         ),
         (
             "goto",
@@ -1753,6 +1746,48 @@ async fn a19_a_verb_without_a_proof_keeps_the_link_answer() {
             took < Duration::from_millis(3_100),
             "{label}: answered at the link's deadline, not {took:?}"
         );
+    }
+
+    let start_lost = Err(IssueError::PartlySent {
+        stage: StartStage::Start,
+        cause: AfterItem::Send(SendError::NoAck),
+    });
+    for (label, shows_item, expected) in [
+        ("mission_start, PX4, its item never shown", false, item_lost),
+        (
+            "mission_start, PX4 MISSION, start frame lost",
+            true,
+            start_lost,
+        ),
+    ] {
+        let rig = Rig::new();
+        let mut vehicle = Vehicle::start(&rig, Firmware::Px4, PX4_LOITER, true, 20.0).await;
+        let link = FakeControl::default();
+        link.delay(LINK_DEADLINE);
+        link.answer(Some(Err(SendError::NoAck)));
+        let transfer = if shows_item {
+            FakeTransfer::taking(&rig, L1)
+        } else {
+            FakeTransfer::default()
+        };
+        let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+        let task = issue_timed(&commander, mission_start.clone());
+        tokio::time::timeout(Duration::from_secs(60), transfer.until_called(1))
+            .await
+            .unwrap_or_else(|_| panic!("{label}: MISSION_SET_CURRENT never came"));
+        run_for(Duration::from_millis(600)).await;
+        vehicle.show(&rig, Shows::Mode(PX4_MISSION));
+        settle().await;
+        run_for(Duration::from_secs(6)).await;
+        let (result, _) = task.await.unwrap();
+        assert_eq!(result, expected, "{label}");
+        let frames: Vec<_> = link.messages().iter().map(long_command).collect();
+        let starts = if shows_item { 1 } else { 0 };
+        assert_eq!(frames.len(), starts, "{label}: {frames:?}");
+        for (command, params) in frames {
+            assert_eq!(command, MavCmd::MAV_CMD_DO_SET_MODE, "{label}");
+            assert_eq!((params[1], params[2]), (4.0, 4.0), "{label}: PX4 MISSION");
+        }
     }
 }
 
@@ -2028,4 +2063,114 @@ async fn a19_an_earlier_request_can_answer_after_a_later_one() {
     let (result, took) = loiter.await.unwrap();
     assert_eq!(result, elsewhere(AckGap::NoAck, "GUIDED"));
     assert!(took > Duration::from_millis(1_200), "{took:?}");
+}
+
+/// #126 M2. A PX4 start right after the operator's arm: the arm's clean ACK records the vehicle
+/// armed before any HEARTBEAT shows it, and that counts as seen armed just now while MAVLink leads,
+/// so the start goes.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_mission_start_right_after_arm_ack() {
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, px4_heartbeat(PX4_LOITER, false));
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, ground());
+    advance(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    let transfer = FakeTransfer::taking(&rig, L1);
+    let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+    commander
+        .issue(sysid(1), Command::Arm, CommandSource::Operator)
+        .await
+        .expect("the arm's clean ACK");
+    settle().await;
+    assert_eq!(
+        rig.vehicle(1).armed.value(),
+        Some(&(Armed::Armed, ArmedBasis::CommandAck))
+    );
+    let outcome = commander
+        .issue(
+            sysid(1),
+            Command::MissionStart {
+                first_item: ops_vehicle::ItemNo(1),
+            },
+            CommandSource::Operator,
+        )
+        .await
+        .expect("the start goes");
+    assert_eq!(outcome.confirmed_by, Confirmation::Ack);
+    assert_eq!(transfer.calls(), [(sysid(1), 1)]);
+    let frames: Vec<_> = link.messages().iter().map(long_command).collect();
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames[0].0, MavCmd::MAV_CMD_COMPONENT_ARM_DISARM);
+    assert_eq!(frames[1].0, MavCmd::MAV_CMD_DO_SET_MODE);
+    assert_eq!((frames[1].1[1], frames[1].1[2]), (4.0, 4.0), "PX4 MISSION");
+}
+
+/// #126 M38. An operator arm whose first frame went unanswered still waits for its ACK when a PX4
+/// start comes. The start's arrival stops the arm's copies. The start is judged as the vehicle
+/// shows itself, seen disarmed or gone stale, refused, and sends nothing. The arm ends by its own
+/// answer.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_start_over_an_unanswered_arm() {
+    for (case, stale, expected) in [
+        ("seen disarmed", false, RejectReason::Disarmed),
+        (
+            "gone stale",
+            true,
+            RejectReason::Stale(ops_api::FieldGroup::Armed),
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, px4_heartbeat(PX4_POSCTL, false));
+        rig.send(L1, 1, home(375_000_000));
+        rig.send(L1, 1, ground());
+        settle().await;
+        let link = FakeControl::default();
+        let arm_answer = link.answer_held(Some(Ok(())));
+        let safety = FakeSafety::default();
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &safety, &transfer);
+
+        let arm = issue_later(&commander, Command::Arm);
+        tokio::time::timeout(Duration::from_secs(60), link.until_queued(1))
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the arm never went out"));
+        assert_eq!(
+            link.copies(sysid(1)).len(),
+            1,
+            "{case}: the arm's copies go on"
+        );
+        if stale {
+            run_for(Duration::from_secs(3)).await;
+        } else {
+            rig.send(L1, 1, px4_heartbeat(PX4_POSCTL, false));
+            settle().await;
+        }
+        let started = commander
+            .issue(
+                sysid(1),
+                Command::MissionStart {
+                    first_item: ops_vehicle::ItemNo(1),
+                },
+                CommandSource::Operator,
+            )
+            .await
+            .map(drop);
+        assert_eq!(started, Err(IssueError::Rejected(expected)), "{case}");
+        assert!(
+            link.copies(sysid(1)).is_empty(),
+            "{case}: the start's arrival stopped the arm's copies"
+        );
+        assert_eq!(link.sent().len(), 1, "{case}: only the arm went out");
+        assert!(transfer.calls().is_empty(), "{case}: no message");
+        assert!(safety.calls().is_empty(), "{case}: no safety check");
+        arm_answer.release();
+        assert!(
+            arm.await.unwrap().is_ok(),
+            "{case}: the arm ends by its own answer"
+        );
+    }
 }

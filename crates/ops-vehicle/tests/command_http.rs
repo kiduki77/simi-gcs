@@ -896,6 +896,10 @@ async fn a19_a_takeoff_confirmed_by_telemetry_says_so() {
     let (status, body) = answered_slowly(request).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     assert_eq!(body["code"], "ack_timeout", "{body}");
+    assert_eq!(
+        body["params"]["stage"], "set_current",
+        "#126: MISSION_CURRENT never showed the PX4 start's item: {body}"
+    );
 
     // A takeoff's row also keeps the altitude limit it was judged by (spec C-9).
     let outcomes = audited_outcomes(&store, 4).await;

@@ -177,6 +177,11 @@ pub struct Commander {
     log_yield: Option<Arc<dyn LogYield>>,
     safety: Arc<dyn SafetyVerify>,
     altitude: Arc<dyn AltitudeLimit>,
+    #[expect(
+        dead_code,
+        reason = "#126 R3 moves a PX4 start's current item with MISSION_SET_CURRENT through it"
+    )]
+    transfer: Arc<dyn MissionTransfer>,
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -186,12 +191,21 @@ pub struct Commander {
 enum Frames {
     One(Outgoing),
     /// Spec A-11. Moves the vehicle's current mission item, then enters the mission with a frame
-    /// that does not move it. `start` goes out only after `item`'s clean answer, and only while
-    /// the request would still be admitted.
+    /// that does not move it. `start` goes out only after `item` took, and only while the request
+    /// would still be admitted.
     ItemThenStart {
-        item: Outgoing,
+        item: Item,
         start: Outgoing,
     },
+}
+
+/// How a mission start moves the vehicle's current item (spec A-11, #125, #126).
+enum Item {
+    /// A command with its own ACK: ArduPilot's DO_SET_MISSION_CURRENT.
+    Frame(Outgoing),
+    /// A MISSION_SET_CURRENT message, which MISSION_CURRENT confirms: PX4 refuses command 224.
+    #[expect(dead_code, reason = "#126 R3 builds it for a PX4 start")]
+    Current(ItemNo),
 }
 
 /// One command ready for the wire.
@@ -251,6 +265,7 @@ impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
     /// `safety` checks a mission entry against the last verified safety push (spec C-8).
     /// `altitude` is the limit takeoff, goto and change_altitude are judged against (spec C-9).
+    /// `transfer` moves a PX4 mission start's current item (spec A-11, #126).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
@@ -258,6 +273,7 @@ impl Commander {
         log_yield: Option<Arc<dyn LogYield>>,
         safety: Arc<dyn SafetyVerify>,
         altitude: Arc<dyn AltitudeLimit>,
+        transfer: Arc<dyn MissionTransfer>,
     ) -> Self {
         Self {
             fleet,
@@ -266,6 +282,7 @@ impl Commander {
             log_yield,
             safety,
             altitude,
+            transfer,
             lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
@@ -408,7 +425,8 @@ impl Commander {
                 keep: snapshot
                     .as_deref()
                     .and_then(|vehicle| frames(vehicle, &command, None).ok())
-                    .map(|frames| frames.first().command),
+                    .and_then(Frames::first)
+                    .map(|first| first.command),
             },
             Reach::Payload => Arrival::Payload,
         };
@@ -454,7 +472,14 @@ impl Commander {
         }
         let (outgoing, then) = match frames(&vehicle, &command, validated.adjusted())? {
             Frames::One(outgoing) => (outgoing, None),
-            Frames::ItemThenStart { item, start } => (item, Some(start)),
+            Frames::ItemThenStart {
+                item: Item::Frame(item),
+                start,
+            } => (item, Some(start)),
+            Frames::ItemThenStart {
+                item: Item::Current(_),
+                ..
+            } => todo!("#126 R3: a PX4 start's MISSION_SET_CURRENT"),
         };
         if let Some(ticket) = &ticket {
             let moved = matches!(command, Command::LandHere { .. })
@@ -654,10 +679,15 @@ impl Commander {
         // Spec A-15. A trusted identity whose firmware or profile changed encodes other frames.
         let same = match frames(&vehicle, command, None) {
             Ok(Frames::ItemThenStart {
-                item: item_now,
+                item: Item::Frame(item_now),
                 start: start_now,
             }) => item_now.same(item) && start_now.same(&start),
-            Ok(Frames::One(_)) | Err(_) => false,
+            Ok(Frames::ItemThenStart {
+                item: Item::Current(_),
+                ..
+            })
+            | Ok(Frames::One(_))
+            | Err(_) => false,
         };
         if !same {
             return Err(AfterItem::Rejected(RejectReason::IdentityUnverified));
@@ -907,9 +937,19 @@ fn went_out(error: SendError) -> bool {
 }
 
 impl Frames {
-    fn first(self) -> Outgoing {
+    /// The first command the request puts on the wire, `None` when it begins with a message. A
+    /// request's arrival keeps the copies of this command only (spec A-19).
+    fn first(self) -> Option<Outgoing> {
         match self {
-            Self::One(outgoing) | Self::ItemThenStart { item: outgoing, .. } => outgoing,
+            Self::One(outgoing)
+            | Self::ItemThenStart {
+                item: Item::Frame(outgoing),
+                ..
+            } => Some(outgoing),
+            Self::ItemThenStart {
+                item: Item::Current(_),
+                ..
+            } => None,
         }
     }
 }
@@ -927,10 +967,10 @@ fn frames(
     match command {
         Command::MissionStart { .. } => match firmware(vehicle)? {
             Firmware::ArduPilot => Ok(Frames::ItemThenStart {
-                item: Outgoing {
+                item: Item::Frame(Outgoing {
                     component: TargetComponent::Autopilot,
                     command: CommandLong::set_mission_current(0).into(),
-                },
+                }),
                 start: last,
             }),
             Firmware::Px4 => Ok(Frames::One(last)),

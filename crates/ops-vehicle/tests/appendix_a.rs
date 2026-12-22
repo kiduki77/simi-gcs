@@ -12,8 +12,9 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ops_api::{
-    AglLimit, Armed, Availability, FieldGroup, LinkId, LinkState, ParamFault, Position, Priority,
-    RejectReason, RouteSummary, Stamp, VehicleSnapshot, Verb,
+    AglLimit, Armed, ArmedBasis, Availability, FieldGroup, Fresh as Observed, LinkId, LinkState,
+    ParamFault, Position, Priority, RejectReason, RouteSummary, Source, Stamp, VehicleSnapshot,
+    Verb,
 };
 use ops_vehicle::{
     AltM, Ceiling, Command, FenceCheck, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon,
@@ -846,12 +847,15 @@ fn a11_ardupilot_refuses_a_start_past_the_first_item() {
 
 /// #125, S8, S44, S45, S46, S49. A start's first frame restarts a mission the vehicle flies now,
 /// so no mission_start goes to a vehicle in its mission mode. A fresh disarm refuses first.
+/// #126 G3: PX4 v1.18 in RTL with RTL_TYPE 1 flies the mission's items to its landing and follows
+/// MISSION_SET_CURRENT there, so PX4 RTL counts as a mission mode whatever RTL_TYPE is.
 #[test]
 fn a11_mission_start_refused_in_the_mission_mode() {
     for (profile, name) in [
         (ARDUCOPTER, "AUTO"),
         (ARDUCOPTER, "AUTO_RTL"),
         (PX4, "MISSION"),
+        (PX4, "RTL"),
     ] {
         let flying = Snap::flying().profile(profile).mode(profile, name, Fresh);
         assert_eq!(
@@ -877,7 +881,7 @@ fn a11_mission_start_refused_in_the_mission_mode() {
                 "BRAKE", "LOITER", "GUIDED", "RTL", "LAND", "CIRCLE", "FOLLOW", "ZIGZAG",
             ][..],
         ),
-        (PX4, &["LOITER", "POSCTL", "RTL", "LAND", "TAKEOFF"][..]),
+        (PX4, &["LOITER", "POSCTL", "LAND", "TAKEOFF"][..]),
     ] {
         for name in names {
             let vehicle = Snap::flying()
@@ -992,6 +996,158 @@ async fn a11_mission_start_preview_follows_the_mode() {
         rig.vehicle(1).availability.get(Verb::MissionStart),
         &Availability::Blocked(RejectReason::Stale(FieldGroup::Mode)),
         "the published snapshot turns once the mode is 3 s old"
+    );
+}
+
+/// A PX4 vehicle 20 m up in a fresh POSCTL, its armed state as `armed` says.
+fn px4_posctl(armed: Option<(Armed, Age)>) -> VehicleSnapshot {
+    let vehicle = Snap::new(PX4)
+        .alt(20.0, Fresh)
+        .position(Fresh)
+        .mode(PX4, "POSCTL", Fresh);
+    match armed {
+        Some((armed, age)) => vehicle.armed(armed, age),
+        None => vehicle.armed_unknown(),
+    }
+    .build()
+}
+
+/// #126 M1, M3, M4, M6, I2. PX4 arms on MISSION_START, so a PX4 start goes only while the vehicle
+/// is seen armed just now. Seen disarmed, armed seen 3 s ago or more whatever it was, and armed
+/// never seen all refuse, and the preview shows the same.
+#[test]
+fn a11_px4_mission_start_needs_fresh_armed() {
+    for (case, armed, expected) in [
+        ("seen armed just now", Some((Armed::Armed, Fresh)), Ok(())),
+        (
+            "seen disarmed just now",
+            Some((Armed::Disarmed, Fresh)),
+            Err(RejectReason::Disarmed),
+        ),
+        (
+            "last seen armed, stale",
+            Some((Armed::Armed, Stale)),
+            Err(RejectReason::Stale(FieldGroup::Armed)),
+        ),
+        (
+            "last seen disarmed, stale",
+            Some((Armed::Disarmed, Stale)),
+            Err(RejectReason::Stale(FieldGroup::Armed)),
+        ),
+        (
+            "armed never seen",
+            None,
+            Err(RejectReason::Unknown(FieldGroup::Armed)),
+        ),
+    ] {
+        for first_item in [0, 3] {
+            assert_eq!(
+                check(&px4_posctl(armed), &start(first_item)),
+                expected,
+                "{case}, first_item {first_item}"
+            );
+        }
+    }
+}
+
+/// #126 M7. A PX4 armed observation 2.999 s old passes; at 3.000 s it is stale.
+#[test]
+fn a11_px4_mission_start_freshness_boundary() {
+    let vehicle = px4_posctl(Some((Armed::Armed, Fresh)));
+    let seen = vehicle.updated.mono;
+    for (age, expected) in [
+        (Duration::from_millis(2_999), Ok(())),
+        (
+            Duration::from_secs(3),
+            Err(RejectReason::Stale(FieldGroup::Armed)),
+        ),
+    ] {
+        assert_eq!(
+            check_at(&vehicle, &start(0), &TestFences::None, seen + age),
+            expected,
+            "armed {age:?} old"
+        );
+    }
+}
+
+/// #126 M8. A snapshot nobody refreshed for an hour is judged at the time of the issue, so its
+/// armed is stale.
+#[test]
+fn a11_px4_hour_old_snapshot_refuses_mission_start() {
+    let vehicle = px4_posctl(Some((Armed::Armed, Fresh)));
+    assert_eq!(check(&vehicle, &start(0)), Ok(()), "when taken");
+    assert_eq!(
+        check_at(
+            &vehicle,
+            &start(0),
+            &TestFences::None,
+            vehicle.updated.mono + Duration::from_secs(3_600)
+        ),
+        Err(RejectReason::Stale(FieldGroup::Armed))
+    );
+}
+
+/// #126 M9, I5. The preview of a PX4 start is the issue's verdict. The same observations on
+/// ArduCopter keep its rule: a stale armed passes there.
+#[test]
+fn a11_px4_preview_matches_issue() {
+    let stale_armed = |profile, mode| {
+        Snap::new(profile)
+            .armed(Armed::Armed, Stale)
+            .alt(20.0, Fresh)
+            .position(Fresh)
+            .mode(profile, mode, Fresh)
+            .build()
+    };
+    let px4 = stale_armed(PX4, "LOITER");
+    let stale = RejectReason::Stale(FieldGroup::Armed);
+    assert_eq!(check(&px4, &start(0)), Err(stale.clone()));
+    assert_eq!(
+        availability(&px4, &TestFences::None, px4.updated.mono).get(Verb::MissionStart),
+        &Availability::Blocked(stale)
+    );
+    let arducopter = stale_armed(ARDUCOPTER, "LOITER");
+    assert_eq!(check(&arducopter, &start(0)), Ok(()));
+    assert_eq!(
+        availability(&arducopter, &TestFences::None, arducopter.updated.mono)
+            .get(Verb::MissionStart),
+        &Availability::Allowed
+    );
+}
+
+/// #126 M29, M2. While the companion computer leads the telemetry, the armed state is not the
+/// autopilot's HEARTBEAT, so a PX4 start is refused as armed unknown whatever it says. While
+/// MAVLink leads, an armed state the server knows from the arm's clean ACK counts.
+#[test]
+fn a11_px4_companion_armed_never_starts() {
+    for armed in [Armed::Armed, Armed::Disarmed] {
+        let mut companion = px4_posctl(Some((armed, Fresh)));
+        companion.source.current = Source::Companion;
+        assert_eq!(
+            check(&companion, &start(0)),
+            Err(RejectReason::Unknown(FieldGroup::Armed)),
+            "companion reports {armed:?}"
+        );
+    }
+    let mut acked = px4_posctl(None);
+    acked.armed = Observed::observed((Armed::Armed, ArmedBasis::CommandAck), acked.updated);
+    assert_eq!(acked.source.current, Source::Mavlink);
+    assert_eq!(check(&acked, &start(0)), Ok(()), "armed from the arm's ACK");
+}
+
+/// #126 M40, I3. The armed rule comes before the mission mode rule, so a stale armed is the reason
+/// even in a fresh MISSION.
+#[test]
+fn a11_px4_armed_is_judged_before_the_mission_mode() {
+    let vehicle = Snap::new(PX4)
+        .armed(Armed::Armed, Stale)
+        .alt(20.0, Fresh)
+        .position(Fresh)
+        .mode(PX4, "MISSION", Fresh)
+        .build();
+    assert_eq!(
+        check(&vehicle, &start(0)),
+        Err(RejectReason::Stale(FieldGroup::Armed))
     );
 }
 

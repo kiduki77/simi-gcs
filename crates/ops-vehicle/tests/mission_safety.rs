@@ -9,7 +9,8 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use ops_api::{
-    IdentityState, OnboardItem, PadHold, RejectReason, UnverifiedCause, UnverifiedKind, VerifyReuse,
+    FieldGroup, IdentityState, OnboardItem, PadHold, RejectReason, UnverifiedCause, UnverifiedKind,
+    VerifyReuse,
 };
 use ops_vehicle::{Command, CommandSource, Commander, IssueError, ItemNo, Layer, ModeName, Mps};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
@@ -27,6 +28,8 @@ const LOITER: u32 = 5;
 const BRAKE: u32 = 17;
 /// No ArduCopter mode has this number.
 const UNKNOWN_MODE: u32 = 99;
+const PX4_LOITER: u32 = (4 << 16) | (3 << 24);
+const PX4_MISSION: u32 = (4 << 16) | (4 << 24);
 
 fn report(alt_m: f64) -> MavMessage {
     MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA {
@@ -654,4 +657,112 @@ async fn start_refusal_names_onboard_item() {
         assert_eq!(body["params"]["item"], item, "{body}");
     }
     assert!(link.sent().is_empty(), "nothing went out");
+}
+
+/// PX4 1, its identity trusted, 20 m up in `custom_mode`, armed or not, heartbeating once a second.
+async fn px4(rig: &Rig, custom_mode: u32, armed: bool) -> Pulse {
+    rig.identity(1, IdentityState::Ok);
+    let pulse = rig.pulse_px4(L1, 1, custom_mode);
+    pulse.set_armed(armed);
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(20.0));
+    settle().await;
+    pulse
+}
+
+/// #126 M4, I4. A PX4 start whose armed went stale is refused before the safety check: no
+/// parameter read, no message and no frame.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_stale_mission_start_never_verifies() {
+    let rig = Rig::new();
+    let pulse = px4(&rig, PX4_LOITER, true).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let transfer = FakeTransfer::default();
+    let commander = commander_transfer(&rig, &link, &safety, &transfer);
+    drop(pulse);
+    tokio::time::advance(Duration::from_secs(3)).await;
+    settle().await;
+
+    assert_eq!(
+        operator(&commander, 1, mission_start()).await,
+        Err(IssueError::Rejected(RejectReason::Stale(FieldGroup::Armed)))
+    );
+    assert!(safety.calls().is_empty(), "{:?}", safety.calls());
+    assert!(transfer.calls().is_empty(), "{:?}", transfer.calls());
+    assert!(link.sent().is_empty(), "{:?}", link.messages());
+}
+
+/// #126 M13. A PX4 start seen armed on arrival is judged again after the safety check, which may
+/// take seconds. Armed gone stale or seen disarmed meanwhile refuses it, and nothing goes.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_armed_stale_after_verify_refuses() {
+    for (case, disarms, expected) in [
+        (
+            "armed gone stale",
+            false,
+            RejectReason::Stale(FieldGroup::Armed),
+        ),
+        ("seen disarmed", true, RejectReason::Disarmed),
+    ] {
+        let rig = Rig::new();
+        let pulse = px4(&rig, PX4_LOITER, true).await;
+        let link = FakeControl::default();
+        let safety = FakeSafety::default();
+        let checking = safety.hold();
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &safety, &transfer);
+
+        let start = tokio::spawn({
+            let commander = commander.clone();
+            async move { operator(&commander, 1, mission_start()).await }
+        });
+        safety.until_calls(1).await;
+        let _pulse = if disarms {
+            pulse.set_armed(false);
+            run_for(Duration::from_millis(1_100)).await;
+            Some(pulse)
+        } else {
+            drop(pulse);
+            run_for(Duration::from_secs(3)).await;
+            None
+        };
+        checking.notify_one();
+        assert_eq!(
+            start.await.unwrap(),
+            Err(IssueError::Rejected(expected)),
+            "{case}"
+        );
+        assert!(transfer.calls().is_empty(), "{case}: no message");
+        assert!(link.sent().is_empty(), "{case}: {:?}", link.messages());
+    }
+}
+
+/// #126 M39. An arm in MISSION waits for its safety check when a PX4 start comes. The start is
+/// newer, so the arm is overtaken; the start is refused for the vehicle seen disarmed. Nothing
+/// goes. A regression guard: both refusals hold before #126.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_start_overtakes_an_arm_in_its_check() {
+    let rig = Rig::new();
+    let _pulse = px4(&rig, PX4_MISSION, false).await;
+    let link = FakeControl::default();
+    let safety = FakeSafety::default();
+    let checking = safety.hold();
+    let transfer = FakeTransfer::default();
+    let commander = commander_transfer(&rig, &link, &safety, &transfer);
+
+    let arm = tokio::spawn({
+        let commander = commander.clone();
+        async move { operator(&commander, 1, Command::Arm).await }
+    });
+    safety.until_calls(1).await;
+    assert_eq!(
+        operator(&commander, 1, mission_start()).await,
+        Err(IssueError::Rejected(RejectReason::Disarmed))
+    );
+    checking.notify_one();
+    assert_eq!(arm.await.unwrap(), Err(IssueError::Overtaken));
+    assert_eq!(safety.calls().len(), 1, "only the arm's check");
+    assert!(transfer.calls().is_empty(), "no message");
+    assert!(link.sent().is_empty(), "{:?}", link.messages());
 }

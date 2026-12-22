@@ -344,7 +344,9 @@ mod tests {
                 .collect()
         };
         assert_eq!(flies(&ARDUCOPTER), ["AUTO", "AUTO_RTL"]);
-        assert_eq!(flies(&PX4), ["MISSION"]);
+        // #126 G3: PX4 v1.18 RTL with RTL_TYPE 1 flies the mission's items and follows
+        // MISSION_SET_CURRENT, so it counts whatever RTL_TYPE is.
+        assert_eq!(flies(&PX4), ["MISSION", "RTL"]);
     }
 
     #[test]

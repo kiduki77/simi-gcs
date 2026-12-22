@@ -1,24 +1,29 @@
 //! #125: an ArduCopter mission_start is two frames. DO_SET_MISSION_CURRENT(0) puts the current
 //! item on the first item, and MISSION_START(0, 0) goes only after that frame's clean answer, while
 //! the request would still be admitted (spec A-11, A-17, A-19). Every mission_start goes only while
-//! a fresh mode says the vehicle flies no mission. PX4 stays one frame until #126.
+//! a fresh mode says the vehicle flies no mission.
+//!
+//! #126: PX4 arms on MISSION_START, so a PX4 start never sends it. MISSION_SET_CURRENT moves the
+//! current item through the mission transfer, MISSION_CURRENT shows it, and DO_SET_MODE(MISSION)
+//! goes after that, judged again as the item frame of an ArduCopter start is. The test sends
+//! MISSION_CURRENT itself at the points the fake transfer's calls mark.
 
 mod support;
 
 use std::time::Duration;
 
 use ops_api::{
-    EarlierCopies, FieldGroup, IdentityState, LinkUnavailable, ParamFault, QueuedBy, RejectReason,
-    SendError, TargetComponent, VehicleResult,
+    EarlierCopies, FieldGroup, IdentityState, LinkUnavailable, MissionError, Onboard, ParamFault,
+    QueuedBy, RejectReason, SendError, TargetComponent, VehicleResult,
 };
 use ops_vehicle::{
     AfterItem, Command, CommandOutcome, CommandSource, Commander, Confirmation, HeadingDeg,
     IssueError, ItemNo, StartStage, YawTarget,
 };
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
+    GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage, MavMissionResult,
 };
-use simi_mavlink::{FlightMode, Mode, mode_table};
+use simi_mavlink::{CodecError, FlightMode, Mode, mode_table};
 use support::*;
 use tokio::task::JoinHandle;
 
@@ -28,6 +33,7 @@ const RTL: u32 = 6;
 const BRAKE: u32 = 17;
 const AUTO_RTL: u32 = 27;
 const PX4_LOITER: u32 = (4 << 16) | (3 << 24);
+const PX4_POSCTL: u32 = 3 << 16;
 
 const ITEM: (MavCmd, [f32; 7]) = (MavCmd::MAV_CMD_DO_SET_MISSION_CURRENT, [0.0; 7]);
 const START: (MavCmd, [f32; 7]) = (MavCmd::MAV_CMD_MISSION_START, [0.0; 7]);
@@ -49,16 +55,6 @@ async fn arducopter(rig: &Rig, custom_mode: u32, alt_m: f64) -> Pulse {
     let pulse = rig.pulse(L1, 1, custom_mode);
     rig.send(L1, 1, home(HOME_LAT_E7));
     rig.send(L1, 1, report(alt_m));
-    settle().await;
-    pulse
-}
-
-/// PX4 1, its identity trusted, armed in LOITER 20 m above home.
-async fn px4(rig: &Rig) -> Pulse {
-    rig.identity(1, IdentityState::Ok);
-    let pulse = rig.pulse_px4(L1, 1, PX4_LOITER);
-    rig.send(L1, 1, home(HOME_LAT_E7));
-    rig.send(L1, 1, report(20.0));
     settle().await;
     pulse
 }
@@ -140,6 +136,41 @@ fn stops(link: &FakeControl) -> usize {
         .count()
 }
 
+/// How many PX4 DO_SET_MODE(MISSION) frames the link got.
+fn mission_modes(link: &FakeControl) -> usize {
+    wire(link)
+        .iter()
+        .filter(|(command, params)| {
+            *command == MavCmd::MAV_CMD_DO_SET_MODE && (params[1], params[2]) == (4.0, 4.0)
+        })
+        .count()
+}
+
+/// #126 I1. No PX4 start puts MISSION_START, which arms, or command 224, which PX4 refuses, on
+/// the wire.
+fn never_arms(link: &FakeControl, case: &str) {
+    for (command, _) in wire(link) {
+        assert!(
+            !matches!(
+                command,
+                MavCmd::MAV_CMD_MISSION_START | MavCmd::MAV_CMD_DO_SET_MISSION_CURRENT
+            ),
+            "{case}: {command:?} went to a PX4 vehicle"
+        );
+    }
+}
+
+/// The `keep` of every copy stop the link got, in order.
+fn stop_keeps(link: &FakeControl) -> Vec<Option<simi_mavlink::Wire>> {
+    link.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Stop { keep, .. } => Some(keep),
+            Call::Queue(_) => None,
+        })
+        .collect()
+}
+
 /// Waits for `step` on the paused clock. The clock moves only while every task idles, so a step
 /// that never comes fails the test instead of hanging it, and a slow machine never trips it.
 async fn reach<T>(what: &str, step: impl Future<Output = T>) -> T {
@@ -215,41 +246,6 @@ async fn a11_ardupilot_start_past_the_first_item_sends_nothing() {
         3,
         "each refused request still stopped the copies of earlier commands (A-19)"
     );
-}
-
-/// S4, S11. A regression guard until #126: PX4 keeps one frame that carries the item.
-#[tokio::test(start_paused = true)]
-async fn a11_px4_start_is_one_frame_with_the_item() {
-    for (first_item, answer, expected) in [
-        (0, Ok(()), Ok(())),
-        (3, Ok(()), Ok(())),
-        (
-            9,
-            Err(SendError::VehicleRejected(VehicleResult::Denied)),
-            Err(IssueError::Send(SendError::VehicleRejected(
-                VehicleResult::Denied,
-            ))),
-        ),
-    ] {
-        let rig = Rig::new();
-        let _pulse = px4(&rig).await;
-        let link = FakeControl::default();
-        link.answer(Some(answer));
-        let commander = commander(&rig, &link, None);
-
-        assert_eq!(
-            start(&commander, first_item).await,
-            expected,
-            "first_item {first_item}"
-        );
-        let mut frame = [0.0; 7];
-        frame[0] = f32::from(first_item);
-        assert_eq!(
-            wire(&link),
-            [(MavCmd::MAV_CMD_MISSION_START, frame)],
-            "first_item {first_item}"
-        );
-    }
 }
 
 /// S44, S50.
@@ -701,4 +697,355 @@ async fn a11_the_start_frame_is_judged_again() {
         assert_eq!(wire(&link), sent, "{case}");
         drop(pulse);
     }
+
+    // #126 M47. A PX4 start is judged again once MISSION_CURRENT shows its item, which the test
+    // sends after the change.
+    for (case, disarms, expected) in [
+        ("PX4 seen disarmed", true, judged(RejectReason::Disarmed)),
+        (
+            "PX4 armed gone stale",
+            false,
+            judged(RejectReason::Stale(FieldGroup::Armed)),
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.identity(1, IdentityState::Ok);
+        rig.send(L1, 1, home(HOME_LAT_E7));
+        rig.send(L1, 1, report(20.0));
+        let pulse = if disarms {
+            let pulse = rig.pulse_px4(L1, 1, PX4_LOITER);
+            settle().await;
+            Some(pulse)
+        } else {
+            rig.send(L1, 1, px4_heartbeat(PX4_LOITER, true));
+            run_for(Duration::from_millis(2_500)).await;
+            None
+        };
+        let link = FakeControl::default();
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+        let started = start_later(&commander, 3);
+        reach("MISSION_SET_CURRENT", transfer.until_called(1)).await;
+        match &pulse {
+            Some(pulse) => {
+                pulse.set_armed(false);
+                next_heartbeat().await;
+            }
+            None => run_for(Duration::from_millis(600)).await,
+        }
+        rig.send(L1, 1, mission_at(3));
+        assert_eq!(started.await.unwrap(), expected, "{case}");
+        assert!(wire(&link).is_empty(), "{case}: no start frame");
+        assert_eq!(transfer.calls(), [(sysid(1), 3)], "{case}");
+    }
+}
+
+/// PX4 1, its identity trusted, armed in `custom_mode` 20 m above home, heartbeating once a
+/// second, its MISSION_CURRENT on item 5.
+async fn px4_in(rig: &Rig, custom_mode: u32) -> Pulse {
+    rig.identity(1, IdentityState::Ok);
+    let pulse = rig.pulse_px4(L1, 1, custom_mode);
+    rig.send(L1, 1, home(HOME_LAT_E7));
+    rig.send(L1, 1, report(20.0));
+    rig.send(L1, 1, mission_at(5));
+    settle().await;
+    pulse
+}
+
+/// #126 M44, I1. A PX4 start moves the current item with MISSION_SET_CURRENT, waits for
+/// MISSION_CURRENT to show it, and then enters the mission with DO_SET_MODE(MISSION), which never
+/// arms. The vehicle showed another item before the message and only shows the start's item after
+/// it, so a start that never moved the item never goes.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_start_sets_the_item_then_the_mission_mode() {
+    for (custom_mode, first_item) in [(PX4_LOITER, 0), (PX4_LOITER, 3), (PX4_POSCTL, 3)] {
+        let case = format!("custom mode {custom_mode:#x}, first_item {first_item}");
+        let rig = Rig::new();
+        let _pulse = px4_in(&rig, custom_mode).await;
+        let link = FakeControl::default();
+        let safety = FakeSafety::default();
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &safety, &transfer);
+
+        let started = tokio::spawn({
+            let commander = commander.clone();
+            async move { operator(&commander, mission_start(first_item)).await }
+        });
+        reach("MISSION_SET_CURRENT", transfer.until_called(1)).await;
+        assert_eq!(transfer.calls(), [(sysid(1), first_item)], "{case}");
+        rig.send(L1, 1, mission_at(1));
+        settle().await;
+        assert!(
+            link.sent().is_empty(),
+            "{case}: the start frame waits for MISSION_CURRENT to show the item: {:?}",
+            wire(&link)
+        );
+        rig.send(L1, 1, mission_at(first_item));
+        let outcome = started
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(outcome.confirmed_by, Confirmation::Ack, "{case}");
+        assert_eq!(wire(&link).len(), 1, "{case}: one frame: {:?}", wire(&link));
+        assert_eq!(mission_modes(&link), 1, "{case}: DO_SET_MODE(MISSION)");
+        never_arms(&link, &case);
+        let sent = &link.sent()[0];
+        assert_eq!(sent.component, TargetComponent::Autopilot, "{case}");
+        assert_eq!(sent.by, QueuedBy::Operator, "{case}");
+        assert_eq!(sent.earlier, EarlierCopies::Stop, "{case}: A-19");
+        assert_eq!(safety.calls().len(), 1, "{case}: one safety check (C-8)");
+        assert_eq!(transfer.calls().len(), 1, "{case}: one message");
+    }
+}
+
+/// #126 M45, I6. A transfer that refused MISSION_SET_CURRENT before anything reached the vehicle
+/// names no stage, and one that may have sent it names `set_current`. Either way no start frame
+/// goes. Every `MissionError` maps by what the vehicle may hold.
+#[tokio::test(start_paused = true)]
+async fn a11_a_px4_item_refused_before_the_vehicle_never_starts() {
+    let no_route = SendError::LinkUnavailable(LinkUnavailable::NoRoute);
+    let congested = LinkUnavailable::Congested;
+    let denied = MavMissionResult::MAV_MISSION_DENIED;
+    let item_sent = |cause| partly(StartStage::SetCurrent, AfterItem::Send(cause));
+    let cases = [
+        (MissionError::Busy, Err(IssueError::Busy)),
+        (
+            MissionError::LinkUnavailable {
+                reason: congested,
+                onboard: Onboard::Untouched,
+            },
+            Err(IssueError::Send(SendError::LinkUnavailable(congested))),
+        ),
+        (
+            MissionError::Codec(CodecError::ProfileUnresolved),
+            Err(IssueError::Send(no_route)),
+        ),
+        (
+            MissionError::NoResponse {
+                onboard: Onboard::Untouched,
+            },
+            Err(IssueError::Send(no_route)),
+        ),
+        (
+            MissionError::Rejected {
+                result: denied,
+                onboard: Onboard::Untouched,
+            },
+            Err(IssueError::Send(no_route)),
+        ),
+        (
+            MissionError::IncompleteAck {
+                onboard: Onboard::Untouched,
+            },
+            Err(IssueError::Send(no_route)),
+        ),
+        (
+            MissionError::LinkUnavailable {
+                reason: LinkUnavailable::IdentityConflict,
+                onboard: Onboard::Unknown,
+            },
+            item_sent(SendError::LinkUnavailable(
+                LinkUnavailable::IdentityConflict,
+            )),
+        ),
+        (
+            MissionError::NoResponse {
+                onboard: Onboard::Unknown,
+            },
+            item_sent(SendError::NoAck),
+        ),
+        (
+            MissionError::Rejected {
+                result: denied,
+                onboard: Onboard::Unknown,
+            },
+            item_sent(SendError::NoAck),
+        ),
+        (
+            MissionError::IncompleteAck {
+                onboard: Onboard::Unknown,
+            },
+            item_sent(SendError::NoAck),
+        ),
+    ];
+    for (fault, expected) in cases {
+        let rig = Rig::new();
+        let _pulse = px4_in(&rig, PX4_LOITER).await;
+        let link = FakeControl::default();
+        let transfer = FakeTransfer::default();
+        transfer.fail(fault);
+        let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+        assert_eq!(start(&commander, 3).await, expected, "{fault:?}");
+        assert!(
+            link.sent().is_empty(),
+            "{fault:?}: nothing went out: {:?}",
+            wire(&link)
+        );
+        assert_eq!(transfer.calls(), [(sysid(1), 3)], "{fault:?}");
+    }
+}
+
+/// #126 M46. MISSION_CURRENT never shows the start's item: the start ends 504 at `set_current`
+/// and no start frame goes.
+#[tokio::test(start_paused = true)]
+async fn a11_an_unshown_px4_item_never_starts() {
+    let rig = Rig::new();
+    let _pulse = px4_in(&rig, PX4_LOITER).await;
+    let link = FakeControl::default();
+    let transfer = FakeTransfer::default();
+    let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+    let started = start_later(&commander, 3);
+    reach("MISSION_SET_CURRENT", transfer.until_called(1)).await;
+    rig.send(L1, 1, mission_at(5));
+    assert_eq!(
+        started.await.unwrap(),
+        partly(StartStage::SetCurrent, AfterItem::Send(SendError::NoAck))
+    );
+    assert!(link.sent().is_empty(), "no start frame: {:?}", wire(&link));
+}
+
+/// #126 M55 (spec A-19). A PX4 start's arrival stops the copies of every earlier command, the
+/// copies of a continue whose bytes its own start frame repeats included: a continue's copy would
+/// fly the old item. The same holds when the armed rule refuses the start.
+#[tokio::test(start_paused = true)]
+async fn a19_a_px4_start_stops_every_earlier_copy() {
+    for (case, stale) in [
+        ("a start that goes", false),
+        ("a start refused stale", true),
+    ] {
+        let rig = Rig::new();
+        let mut pulse = Some(px4_in(&rig, PX4_LOITER).await);
+        let link = FakeControl::default();
+        link.answer(None);
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+        let continued = tokio::spawn({
+            let commander = commander.clone();
+            async move { operator(&commander, Command::Continue).await }
+        });
+        reach("the continue", link.until_queued(1)).await;
+        let resend = link.sent()[0].command.wire();
+        assert_eq!(
+            link.copies(sysid(1)),
+            [resend],
+            "{case}: the lost continue's copies go on"
+        );
+        if stale {
+            pulse = None;
+            run_for(Duration::from_secs(3)).await;
+        }
+        let started = start_later(&commander, 3);
+        let going = if stale {
+            assert_eq!(
+                started.await.unwrap(),
+                rejected(RejectReason::Stale(FieldGroup::Armed)),
+                "{case}"
+            );
+            assert!(transfer.calls().is_empty(), "{case}: no message");
+            None
+        } else {
+            reach("MISSION_SET_CURRENT", transfer.until_called(1)).await;
+            Some(started)
+        };
+        assert!(
+            link.copies(sysid(1)).is_empty(),
+            "{case}: no copy of the continue goes on: {:?}",
+            link.copies(sysid(1))
+        );
+        assert_eq!(
+            stop_keeps(&link).last(),
+            Some(&None),
+            "{case}: the start's arrival keeps no copy"
+        );
+        if let Some(started) = going {
+            rig.send(L1, 1, mission_at(3));
+            assert_eq!(started.await.unwrap(), Ok(()), "{case}");
+            assert_eq!(
+                mission_modes(&link),
+                2,
+                "{case}: the continue, then the start"
+            );
+        }
+        never_arms(&link, case);
+        continued.abort();
+        drop(pulse);
+    }
+}
+
+/// #126 M51 (#125 S25b). A start with another first item, between the steps of an earlier one, is
+/// no repeat: PX4 compares no first frame. The newer start wins. The earlier one ends overtaken
+/// when its item shows, or unconfirmed when the newer message moved the item first.
+#[tokio::test(start_paused = true)]
+async fn a19_a_newer_px4_start_between_steps_wins() {
+    for (case, earlier_shows) in [
+        ("the earlier item shows after the newer message", true),
+        ("the newer message moved the item first", false),
+    ] {
+        let rig = Rig::new();
+        let _pulse = px4_in(&rig, PX4_LOITER).await;
+        let link = FakeControl::default();
+        let transfer = FakeTransfer::default();
+        let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+        let earlier = start_later(&commander, 3);
+        reach("the earlier message", transfer.until_called(1)).await;
+        let newer = start_later(&commander, 0);
+        reach("the newer message", transfer.until_called(2)).await;
+        assert_eq!(
+            transfer.calls(),
+            [(sysid(1), 3), (sysid(1), 0)],
+            "{case}: the newer start is no repeat"
+        );
+        if earlier_shows {
+            rig.send(L1, 1, mission_at(3));
+            assert_eq!(
+                earlier.await.unwrap(),
+                partly(StartStage::Start, AfterItem::Overtaken),
+                "{case}"
+            );
+            assert!(wire(&link).is_empty(), "{case}: no earlier start frame");
+            rig.send(L1, 1, mission_at(0));
+            assert_eq!(newer.await.unwrap(), Ok(()), "{case}");
+        } else {
+            rig.send(L1, 1, mission_at(0));
+            assert_eq!(newer.await.unwrap(), Ok(()), "{case}");
+            assert_eq!(
+                earlier.await.unwrap(),
+                partly(StartStage::SetCurrent, AfterItem::Send(SendError::NoAck)),
+                "{case}"
+            );
+        }
+        assert_eq!(wire(&link).len(), 1, "{case}: {:?}", wire(&link));
+        assert_eq!(
+            mission_modes(&link),
+            1,
+            "{case}: the newer start frame only"
+        );
+    }
+}
+
+/// #126 M52 (spec A-17). A mission or fence transfer holds the vehicle's mission slot: a PX4 start
+/// is refused busy, names no stage and sends nothing. The next start, the slot free again, goes.
+#[tokio::test(start_paused = true)]
+async fn a17_a_px4_start_while_the_slot_is_held_is_busy() {
+    let rig = Rig::new();
+    let _pulse = px4_in(&rig, PX4_LOITER).await;
+    let link = FakeControl::default();
+    let transfer = FakeTransfer::default();
+    transfer.fail(MissionError::Busy);
+    let commander = commander_transfer(&rig, &link, &FakeSafety::default(), &transfer);
+
+    assert_eq!(start(&commander, 3).await, Err(IssueError::Busy));
+    assert!(link.sent().is_empty(), "{:?}", wire(&link));
+    assert_eq!(transfer.calls(), [(sysid(1), 3)]);
+
+    let started = start_later(&commander, 3);
+    reach("MISSION_SET_CURRENT", transfer.until_called(2)).await;
+    rig.send(L1, 1, mission_at(3));
+    assert_eq!(started.await.unwrap(), Ok(()));
+    assert_eq!(mission_modes(&link), 1);
 }
