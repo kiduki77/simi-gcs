@@ -36,7 +36,7 @@ use ops_mission::vworld::client::Feature;
 use ops_mission::vworld::layers::{LayerKind, layers_of};
 use ops_mission::vworld::store::{FetchStatus, LayerFetch};
 use ops_mission::{Checks, PlanFence, PlanFences, validate};
-use safety_support::{I16, REAL, Vehicle, fence_set, int, operator, real};
+use safety_support::{Vehicle, fence_set, operator};
 use serde_json::{Value, json};
 use simi_geo::{LonLat, ValidPolygon};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, Scope};
@@ -496,13 +496,13 @@ struct Reshoot {
 }
 
 impl Reshoot {
-    /// ArduCopter on flat ground at home, every input known, no airspace kept yet.
+    /// PX4 on flat ground at home, every input known, no airspace kept yet.
     async fn new() -> Reshoot {
         Reshoot::over(ground(flat)).await
     }
 
     async fn over(ground: Ground) -> Reshoot {
-        Reshoot::with(Vehicle::ardupilot(), ground).await
+        Reshoot::with(Vehicle::px4(), ground).await
     }
 
     async fn with(vehicle: Vehicle, ground: Ground) -> Reshoot {
@@ -1991,17 +1991,9 @@ async fn budget_drops_in_request_order() {
 // ---------------------------------------------------------------------------------------------
 // R23.
 
-/// ArduCopter with its polygon fence on, breach action RTL, holding one exclusion square
-/// `half_m` around `p`.
+/// PX4 holding one exclusion square `half_m` around `p` on board.
 fn fenced(p: PlanPoint, half_m: f64) -> Vehicle {
-    let mut vehicle = Vehicle::ardupilot();
-    vehicle.put("FENCE_ENABLE", int(1));
-    vehicle.put("FENCE_TYPE", int(0b100));
-    vehicle.put("FENCE_ACTION", int(1));
-    vehicle.set("FENCE_RADIUS", real(1000.0), REAL);
-    vehicle.set("FENCE_ALT_MIN", real(-10.0), REAL);
-    vehicle.set("FENCE_OPTIONS", int(0), I16);
-    vehicle.set("FENCE_MARGIN", real(2.0), REAL);
+    let mut vehicle = Vehicle::px4();
     let vertices = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .iter()
         .map(|&(e, n)| {
