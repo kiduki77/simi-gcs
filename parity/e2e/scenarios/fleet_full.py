@@ -236,16 +236,16 @@ def test_one_vehicle_through_the_fleet_chain(name, sitl, gcs_exe, tmp_path):  # 
         assert status == 201, release
         assert release["version"] == software_version, release
         assert release["verdict"]["state"] == "compatible", release
-        status, compat = gcs.call("GET", "/api/fleet/v1/software/compat")
-        assert status == 200, compat
-        row = next(row for row in compat["vehicles"] if row["sysid"] == SYSID)
-        assert row["software_deploy"] is True, f"the container advertises software_deploy: {row}"
 
         # Finished AI jobs do not hold the vehicle busy, so the first start goes out.
         status, started = gcs.call("POST", "/api/fleet/v1/rollouts",
                                    {"kind": "software", "version": software_version, "targets": [SYSID]})
         assert status == 201, started
         ota_job = started["jobs"][0]["job_id"]
+        status, compat = gcs.call("GET", "/api/fleet/v1/software/compat")
+        assert status == 200, compat
+        row = next(row for row in compat["vehicles"] if row["sysid"] == SYSID)
+        assert row["software_deploy"] is True, f"the container advertises software_deploy: {row}"
         ota_request = f"gcs-{ota_job}"
         job, record = _settle(gcs, ota_job, "failed", "software_unsupported",
                               lambda: _software_record(stack, ota_request), SOFTWARE_ENDED, "failed",
