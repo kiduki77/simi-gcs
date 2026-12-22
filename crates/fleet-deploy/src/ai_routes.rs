@@ -33,7 +33,7 @@ pub fn routes(vehicles: AiVehicles) -> Routes {
         assistant: AssistantClass::Proposal,
     };
     Routes::new()
-        .route(simi_http::handler!(fleet_ai_status), read)
+        .route(simi_http::handler!(ai_status), read)
         .route(simi_http::handler!(vehicle_ai), read)
         .route(simi_http::handler!(vehicle_ai_logs), read)
         .route(simi_http::handler!(enable_ai), switch)
@@ -107,7 +107,7 @@ struct WorkloadQuery {
 /// group the sidebar shows. Reads the reports the GCS polls every 10 s; it asks no vehicle.
 #[utoipa::path(get, path = "/ai/status", params(WorkloadQuery),
     responses((status = 200, body = FleetAiStatusPage)))]
-async fn fleet_ai_status(
+async fn ai_status(
     State(vehicles): State<AiVehicles>,
     Query(query): Query<WorkloadQuery>,
 ) -> Result<Json<FleetAiStatusPage>, ApiError> {
@@ -199,6 +199,7 @@ async fn switch(
         Actor::User { id, username, .. } => (format!("user-{id}"), username.clone()),
         Actor::Service { name, .. } => (format!("service-{name}"), name.clone()),
     };
+    let actor_id = actor_id.chars().take(simi_wire::ai::ACTOR_ID_MAX).collect();
     let action = if enabled { "enable" } else { "disable" };
     let by = audit_by(actor, &format!("/vehicles/{}/ai/{action}", sysid.get()));
     let kind = if enabled { ENABLE } else { DISABLE };

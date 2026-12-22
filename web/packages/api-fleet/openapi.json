@@ -12219,7 +12219,7 @@
     },
     "/api/fleet/v1/ai/status": {
       "get": {
-        "operationId": "fleet_ai_status",
+        "operationId": "ai_status",
         "parameters": [
           {
             "description": "`camera.detection` when absent.",

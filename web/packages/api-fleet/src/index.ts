@@ -79,7 +79,7 @@ export interface paths {
          * Every registered vehicle's AI status for one workload, most urgent first, with the counts per
          *     group the sidebar shows. Reads the reports the GCS polls every 10 s; it asks no vehicle.
          */
-        get: operations["fleet_ai_status"];
+        get: operations["ai_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5376,7 +5376,7 @@ export interface operations {
             };
         };
     };
-    fleet_ai_status: {
+    ai_status: {
         parameters: {
             query?: {
                 /** @description `camera.detection` when absent. */
