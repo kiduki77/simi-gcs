@@ -1635,8 +1635,12 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 #### G6-09 촬영 판정, 여러 소티 판정, 재점검 임무
 - **기능.** REC-13, REC-14, REC-15
-- **의존.** G6-05, G4-02
-- **만든다.** `ops-records/src/judgment/`(rayon과 세마포어. 입력 지문을 키로 캐시. 받기 끝에 미리 계산하고 스트림 `Records(SortieJudgmentReady)`. 미리 계산은 `ArmedGuard(BackgroundDefer, AllVehicles)`가 막는 동안 미룬다. 여러 소티는 거부 enum), `src/reinspect.rs`(판정의 미달 구간으로 임무를 바로 만들어 보관함에 저장. 도우미를 거치지 않는다). `GET /api/ops/v1/sorties/{key}/judgment`, `POST /sorties/judgments`(여러 건), `POST /sorties/{key}/reinspection-mission`.
+- **의존.** G6-05, G4-02, G6-18(G6-09c의 입력 어댑터)
+- **만든다.** 네 PR로 나눈다. 옛 판정 엔진(`backend/flight_records`)의 판정 파일만 9,741줄이고 GEOS·GDAL 의미에 기대서 PR 하나로는 `judgment_matches_python`을 채우지 못한다. 설계는 `designs/G6-09.md` 하나이고 G6-09c 앞에 쓴다. 순서는 a → b → c → d다.
+  - G6-09a 판정 기하(계산). `ops-records/src/judgment/geometry.rs`. `LocalMetricFrame`, 카메라 지면 투영, `PrincipalAxisGrid`(GDAL 화소 중심 래스터화와 같은 셀), `plan_lines`와 판정 범위, 겹침 셈. 시험 `geometry_matches_python`, `group_refusal_kinds`.
+  - G6-09b 판정 장부와 응답 타입(계산). 임계값, 셀 판정, 장부, 닫힌 낱말. 옛 엔진의 입력 가운데 Simi가 아직 만들지 않는 것(사진 지표, 탐지, 영상 표본, 빠른 재구성)은 판정에서 빼지 않고 항목마다 `unavailable { input }`으로 답한다. 시험 `judgment_matches_python`(1e-6)은 그 입력을 쓰지 않는 옛 골든 시나리오 전부로 돌린다.
+  - G6-09c 판정 서비스(설계). `ops-records/src/judgment/service.rs`(rayon과 세마포어. 입력 지문을 키로 캐시. 받기 끝에 미리 계산하고 스트림 `Records(SortieJudgmentReady)`. 미리 계산은 `ArmedGuard(BackgroundDefer, AllVehicles)`가 막는 동안 미룬다. 여러 소티는 거부 enum. 묶음 상한은 설계가 정한다), `CaptureRecord`(G6-18)에서 엔진 입력을 만드는 어댑터. `GET /api/ops/v1/sorties/{key}/judgment`, `POST /sorties/judgments`(여러 건).
+  - G6-09d 재점검 임무. `src/reinspect.rs`(판정의 미달 구간으로 임무를 바로 만들어 보관함에 저장. 도우미를 거치지 않는다. 계보 간선 `reinspects`를 같은 트랜잭션에 쓴다). `POST /sorties/{key}/reinspection-mission`.
 - **검증.** 계산. `judgment_matches_python`(1e-6), `group_refusal_kinds`.
 - 월드 캡처 소티는 이 판정이 아니라 현장 분석기(G6-20)가 `capture-quality`로 분석하고, 재방문은 G4-34 경로를 지난다. 이 PR의 재점검 임무는 측량용으로 남는다.
 - **끝.** 판정 미달 구간에서 만든 재점검 임무가 계획 화면에서 열린다.
