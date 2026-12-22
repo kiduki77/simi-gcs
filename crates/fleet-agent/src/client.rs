@@ -113,6 +113,15 @@ impl AgentClient {
             .await
     }
 
+    pub async fn put_json(
+        &self,
+        path_and_query: &str,
+        body: Vec<u8>,
+    ) -> Result<VerifiedBody, AgentError> {
+        self.send("PUT", path_and_query, JSON, body, ReadLimit::USUAL)
+            .await
+    }
+
     /// A signed `DELETE` without a body.
     pub async fn delete(&self, path_and_query: &str) -> Result<VerifiedBody, AgentError> {
         self.send("DELETE", path_and_query, "", Vec::new(), ReadLimit::USUAL)
