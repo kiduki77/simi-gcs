@@ -274,7 +274,12 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             transfer.clone(),
         )
         .with_software(software.clone());
-    let ai_control = ai_deploy.control(deploy.clone());
+    let ai_control = ai_deploy.control(
+        deploy.clone(),
+        store.clone(),
+        ops.guard.clone(),
+        agent.clone(),
+    );
     let runs = fleet_config::Runs::open(
         store.clone(),
         configs.clone(),
@@ -841,7 +846,12 @@ async fn print_openapi() -> Result<(), Error> {
             transfer.clone(),
         )
         .with_software(software.clone());
-    let ai_control = ai_deploy.control(deploy.clone());
+    let ai_control = ai_deploy.control(
+        deploy.clone(),
+        store.clone(),
+        ops.guard.clone(),
+        agent.clone(),
+    );
     let video = assembly::video::start(
         dir.path(),
         &GcsConfig::default(),

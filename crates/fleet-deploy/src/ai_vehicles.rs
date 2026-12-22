@@ -13,10 +13,9 @@ use ops_api::{ArmedGuard, BlockReason, GuardDecision, GuardScope, GuardSite, Sys
 use serde::Serialize;
 use simi_store::rusqlite;
 use simi_store::{Durability, Store, StoreError};
-use simi_wire::ai::{
-    AiCapability, AiControlRequest, AiControlResponse, AiLogsQuery, AiLogsResponse,
-    CapabilityReport, RequestId, Slot, Workload, WorkloadRuntime,
-};
+use simi_wire::ai::{AiCapability, CapabilityReport, RequestId, Slot, Workload, WorkloadRuntime};
+/// The wire types [`AiVehiclePort`] carries, for the assembly that implements it.
+pub use simi_wire::ai::{AiControlRequest, AiControlResponse, AiLogsQuery, AiLogsResponse};
 use utoipa::ToSchema;
 
 use crate::ai_status::{
@@ -124,6 +123,68 @@ pub enum AgentCallError {
     },
     /// The answer was not the shape the contract gives.
     Unreadable,
+}
+
+/// The agent's switch and log routes over HTTP (`dxsky_agent/routes/ai_control.py`), for the
+/// assembly that implements [`AiVehiclePort`].
+pub mod agent_http {
+    use serde::Deserialize;
+    use simi_wire::ai::{AiControlRequest, AiControlResponse, AiLogsQuery, AiLogsResponse};
+
+    use super::AgentCallError;
+    use crate::kinds::ai_model::agent_http::segment;
+
+    /// `PUT`.
+    pub fn control_path(workload: &str) -> String {
+        format!("/api/v1/ai/workloads/{}/enabled", segment(workload))
+    }
+
+    pub fn control_body(request: &AiControlRequest) -> Vec<u8> {
+        serde_json::to_vec(request).expect("a control request serializes")
+    }
+
+    /// `GET`.
+    pub fn logs_path(query: &AiLogsQuery) -> String {
+        format!(
+            "/api/v1/ai/logs?workload={}&lines={}",
+            segment(query.workload()),
+            query.lines()
+        )
+    }
+
+    /// A refusal is FastAPI's `{"detail": {"code": ..}}`; its code when it has one.
+    fn refused(status: u16, body: &[u8]) -> AgentCallError {
+        #[derive(Deserialize)]
+        struct Envelope {
+            detail: Detail,
+        }
+        #[derive(Deserialize)]
+        struct Detail {
+            code: String,
+        }
+        let code = serde_json::from_slice::<Envelope>(body)
+            .ok()
+            .map(|envelope| envelope.detail.code);
+        AgentCallError::Refused { status, code }
+    }
+
+    fn answer<T: serde::de::DeserializeOwned>(
+        status: u16,
+        body: &[u8],
+    ) -> Result<T, AgentCallError> {
+        if !(200..300).contains(&status) {
+            return Err(refused(status, body));
+        }
+        serde_json::from_slice(body).map_err(|_| AgentCallError::Unreadable)
+    }
+
+    pub fn control_answer(status: u16, body: &[u8]) -> Result<AiControlResponse, AgentCallError> {
+        answer(status, body)
+    }
+
+    pub fn logs_answer(status: u16, body: &[u8]) -> Result<AiLogsResponse, AgentCallError> {
+        answer(status, body)
+    }
 }
 
 /// Unix milliseconds now.

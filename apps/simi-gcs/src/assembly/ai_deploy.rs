@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fleet_agent::collect_hub::HubTimings;
 use fleet_agent::{FleetAgent, PairedAgent};
+use fleet_deploy::ai_vehicles::{AiVehicleParts, AiVehiclePort, AiVehicles};
 use fleet_deploy::kinds::ai_model::{
     AgentAccepted, AgentError, AgentFacts, AiDeployAgent, AiModelKind, AiRolloutParts, AiRollouts,
     ApprovalState, Compatibility, DeployJobStatus, DeployRequest, FactsUnavailable, ModelGate,
@@ -29,7 +31,9 @@ use ops_api::{ArmedGuard, Sysid};
 use simi_store::Store;
 use tokio::sync::watch;
 
+use crate::assembly::ai_status::{self, NoAiFacts, RegistryAiVehicles};
 use crate::assembly::deploy_feed::{VehicleAiBook, vehicle_ai_book};
+use crate::assembly::detections::{AgentDetections, Detections};
 use crate::assembly::models::RegistryFacts;
 
 /// The pause between two reads of a vehicle's deploy job (design §6).
@@ -198,6 +202,10 @@ impl RollbackVehicles for RegistryRollbackVehicles {
 pub struct AiControl {
     pub rollbacks: AiRollbacks,
     pub vehicle_ai: watch::Receiver<VehicleAiBook>,
+    /// Each vehicle's AI status, log tail and switch (DEP-16 to DEP-19).
+    pub vehicles: AiVehicles,
+    /// The detection stream with the video card's AI chip (OPS-23).
+    pub detections: Detections,
 }
 
 /// The model registry's deploy gate.
@@ -398,13 +406,40 @@ impl AiDeploy {
         ]
     }
 
-    /// The rollback route on `engine`, which runs [`Self::kinds`], and each vehicle's AI frame
-    /// from its deploy book. Without the capability cache no vehicle has frames or slots.
-    pub fn control(&self, engine: Engine) -> AiControl {
+    /// The rollback route on `engine`, which runs [`Self::kinds`], each vehicle's AI frame from
+    /// its deploy book, each vehicle's AI status with its poller, and the detection stream.
+    /// Without the capability cache no vehicle has frames, slots or a status.
+    pub fn control(
+        &self,
+        engine: Engine,
+        store: Store,
+        guard: ArmedGuard,
+        agent: FleetAgent,
+    ) -> AiControl {
         let vehicle_ai = match &self.facts {
             Some(facts) => vehicle_ai_book(engine.subscribe(), facts.clone()),
             None => watch::channel(VehicleAiBook::default()).1,
         };
+        let port: Arc<dyn AiVehiclePort> = match &self.facts {
+            Some(facts) => Arc::new(RegistryAiVehicles {
+                facts: facts.clone(),
+                registry: self.registry.clone(),
+                agent: agent.clone(),
+            }),
+            None => Arc::new(NoAiFacts),
+        };
+        let vehicles = AiVehicles::new(AiVehicleParts { store, guard, port });
+        if self.facts.is_some() {
+            ai_status::start_poller(vehicles.clone());
+        }
+        let detections = Detections::new(
+            Arc::new(AgentDetections {
+                registry: self.registry.clone(),
+                agent,
+            }),
+            Arc::new(vehicles.clone()),
+            HubTimings::default(),
+        );
         AiControl {
             rollbacks: AiRollbacks::new(
                 engine,
@@ -414,6 +449,8 @@ impl AiDeploy {
                 }),
             ),
             vehicle_ai,
+            vehicles,
+            detections,
         }
     }
 

@@ -233,6 +233,7 @@ pub enum RuntimeErrorCause {
 
 /// The unfinished job a deploying status shows.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = AiJobDetail)]
 pub struct JobDetail {
     pub job_id: String,
     pub rollout_id: Option<String>,

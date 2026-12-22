@@ -2190,7 +2190,12 @@ pub(crate) mod tests {
                 transfer.clone(),
             )
             .with_software(software.clone());
-        let ai_control = ai_deploy.control(deploy.clone());
+        let ai_control = ai_deploy.control(
+            deploy.clone(),
+            store.clone(),
+            ops.guard.clone(),
+            agent.clone(),
+        );
         let retrievals = crate::assembly::records::retrievals(
             &store,
             dir.path(),
