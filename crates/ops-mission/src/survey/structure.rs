@@ -988,6 +988,70 @@ async fn leg_ceilings(terrain: &Terrain, route: &[RoutePoint]) -> Result<Vec<f64
     ceilings(terrain, &points).await
 }
 
+/// Judges a route of points above sea level the way building rings are judged: every stretch
+/// keeps [`MIN_AGL_M`] over the terrain's ceiling, and stays [`STANDOFF_M`]'s least standoff away
+/// from every building the data names below its roof plus [`ROOF_CLEARANCE_M`]. Refused with
+/// [`PlanIssueCode::StructureClearanceViolation`]: `reason` `terrain`, `neighbour`,
+/// `neighbour_height_unknown`, or `buildings_unknown` when the data cannot name every building
+/// around the route (G4-34).
+pub(crate) async fn route_clearance(
+    terrain: &Terrain,
+    data: &dyn BuildingData,
+    route: &[(Utmk, f64)],
+) -> Result<(), PlanIssue> {
+    let standoff_m = *STANDOFF_M.start();
+    let points: Vec<Utmk> = route.iter().map(|(at, _)| *at).collect();
+    let known = buildings_near(&points, standoff_m + 1.0, data)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "building data for a route");
+            clearance(json!({ "reason": "buildings_unknown" }))
+        })?;
+    if !known.complete {
+        return Err(clearance(
+            json!({ "reason": "buildings_unknown", "source": known.source }),
+        ));
+    }
+    let neighbours: Vec<(ValidPolygon, Option<f64>, BuildingSource)> = known
+        .buildings
+        .into_iter()
+        .map(|b| (b.footprint, Some(b.height.m), b.source))
+        .chain(
+            known
+                .unknown_height
+                .into_iter()
+                .map(|b| (b.footprint, None, b.source)),
+        )
+        .filter_map(|(footprint, height, source)| {
+            Some((polygon_of(&footprint).ok()?, height, source))
+        })
+        .collect();
+    let (_, roofs) = read_grounds(terrain, &[], &neighbours).await?;
+    let obstacles: Vec<Obstacle> = neighbours
+        .into_iter()
+        .zip(roofs)
+        .map(|((footprint, height, source), roof_amsl)| Obstacle {
+            footprint,
+            roof_amsl,
+            what: match height {
+                Some(_) => json!({ "reason": "neighbour", "neighbour": source }),
+                None => json!({ "reason": "neighbour_height_unknown", "neighbour": source }),
+            },
+        })
+        .collect();
+    let route: Vec<RoutePoint> = route
+        .iter()
+        .map(|&(at, amsl)| RoutePoint {
+            at,
+            amsl,
+            standoff_m,
+            building: 0,
+        })
+        .collect();
+    let ceilings = leg_ceilings(terrain, &route).await?;
+    check_clearance(&route, &obstacles, &ceilings)
+}
+
 /// Refuses the first stretch that comes inside a standoff below a roof, or too near the terrain.
 fn check_clearance(
     route: &[RoutePoint],
