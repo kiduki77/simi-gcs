@@ -915,7 +915,10 @@ async fn a19_a_takeoff_confirmed_by_telemetry_says_so() {
             "limit_m": 10_000
         })
     );
-    assert_eq!(outcomes[3], serde_json::json!({"code": "ack_timeout"}));
+    assert_eq!(
+        outcomes[3],
+        serde_json::json!({"code": "ack_timeout", "params": {"stage": "set_current"}})
+    );
 }
 
 const AUTO: u32 = 3;
