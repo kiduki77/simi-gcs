@@ -22,6 +22,7 @@ import urllib.parse
 
 import pytest
 from mission_roundtrip import _north_east, _plan, _save, _step, _upload_when_ready
+from mission_safety_push import _set_px4_int
 
 from parity.e2e.scenarios.auto_retrieval_after_landing import (
     MODE_S,
@@ -54,6 +55,9 @@ DWELL_S = 5
 START_FC = 1_000 * S
 STEP_S = 10
 END_FC = START_FC + (10 + STEP_S * len(POINTS)) * S
+# The bench's PX4 takes RC from MANUAL_CONTROL only (1), where a lost transmitter is never noticed,
+# so the safety judgment refuses a mission. 2 also takes a receiver, which the judgment accepts.
+RC_IN_MODE = 2
 # The derived cache fills after a retrieval, on its own schedule.
 FILL_S = 120.0
 LANDING_S = 60.0
@@ -186,6 +190,8 @@ def test_two_runs_of_a_patrol_compare_with_one_photo_per_point_each(name, sitl, 
     sysid = stack.sysids[0]
     obs.wait_heartbeat(sysid)
     home = obs.position(sysid)
+    rc_in_mode = int(obs.param(sysid, "COM_RC_IN_MODE"))
+    _set_px4_int(stack.observer, sysid, "COM_RC_IN_MODE", RC_IN_MODE)
 
     gcs = Gcs(gcs_exe, tmp_path)
     try:
@@ -238,3 +244,4 @@ def test_two_runs_of_a_patrol_compare_with_one_photo_per_point_each(name, sitl, 
         print(f"{name}: two runs of {len(POINTS)} points compare with one photo per point each")
     finally:
         gcs.stop()
+        _set_px4_int(stack.observer, sysid, "COM_RC_IN_MODE", rc_in_mode)
