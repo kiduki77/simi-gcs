@@ -1485,6 +1485,7 @@ pub(crate) mod tests {
                 codec: Some("H264".to_owned()),
                 width: Some(1280),
                 height: Some(720),
+                warnings: Vec::new(),
             }],
         });
         let changed = next_video(&mut connection).await;

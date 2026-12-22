@@ -10,12 +10,13 @@ use fleet_registry::Registry;
 use ops_api::{Stamp, Sysid};
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_video::{
-    GcsSide, MediaMtxLauncher, PairedPublishers, Pin, Publisher, Video, VideoParts,
+    GcsSide, MediaMtxLauncher, PairedPublishers, Pin, Publisher, Relay, Video, VideoParts,
     VideoSettingsSource, VideoSetup,
 };
-use simi_http::BoxFuture;
+use simi_http::{ApiError, BoxFuture};
 
 use crate::assembly::platform::settings::{SectionSettings, Settings, SettingsSection};
+use crate::assembly::sim_host::RelayPathPort;
 use crate::config::GcsConfig;
 
 /// The MediaMTX build the installer ships, by platform.
@@ -96,5 +97,17 @@ impl PairedPublishers for RegistryPublishers {
                 Err(_) => Publisher::Unknown,
             },
         }
+    }
+}
+
+/// A sim attachment's relay path. Registering never fails: video never breaks an attach.
+impl RelayPathPort for Relay {
+    fn register(&self, sysid: Sysid, rtsp: SocketAddr) -> BoxFuture<'_, Result<(), ApiError>> {
+        Relay::register(self, sysid, rtsp);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn unregister(&self, sysid: Sysid) -> BoxFuture<'_, ()> {
+        Box::pin(Relay::unregister(self, sysid))
     }
 }

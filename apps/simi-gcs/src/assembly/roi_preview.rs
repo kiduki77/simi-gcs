@@ -290,6 +290,7 @@ mod tests {
                     codec: None,
                     width: None,
                     height: None,
+                    warnings: Vec::new(),
                 })
                 .collect(),
         }

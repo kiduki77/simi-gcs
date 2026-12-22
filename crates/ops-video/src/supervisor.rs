@@ -24,6 +24,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::MediaApi;
 use crate::config::{GcsSide, MediaMtxConf};
+use crate::relay::{Relay, RelayWatch};
 use crate::streams::{ServerProblem, VideoStreams, WhepBase};
 
 pub const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -189,6 +190,8 @@ pub struct Supervisor {
     pub settings: Arc<dyn VideoSettingsSource>,
     pub launcher: Arc<dyn Launcher>,
     pub api: MediaApi,
+    /// Reconciled right after each paths read.
+    pub relay: Relay,
     pub board: watch::Sender<VideoStreams>,
     pub on_restart: OnRestart,
 }
@@ -216,6 +219,7 @@ impl Supervisor {
         let mut problem = ServerProblem::Starting;
         let mut ticks = tokio::time::interval(POLL_EVERY);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut relay_watch = RelayWatch::default();
         loop {
             let wake = {
                 let exited = async {
@@ -289,7 +293,13 @@ impl Supervisor {
             let board = match started {
                 None => VideoStreams::unreachable(problem),
                 Some((whep, started)) => match self.api.paths().await {
-                    Ok(paths) => VideoStreams::ready(&paths, &whep),
+                    Ok(paths) => {
+                        if self.relay.reconcile().await.is_err() {
+                            tracing::debug!("relay paths left for the next pass");
+                        }
+                        let warnings = relay_watch.warnings(&self.relay.relayed(), &paths);
+                        VideoStreams::ready(&paths, &whep, &warnings)
+                    }
                     Err(_) if started.elapsed() < POLL_EVERY * 3 => {
                         VideoStreams::unreachable(ServerProblem::Starting)
                     }
@@ -410,7 +420,7 @@ mod tests {
         use super::*;
         use crate::config::MediaPorts;
         use crate::fake::{FakeLauncher, FakeMediaMtx, FakeSessions, FakeSettings};
-        use crate::streams::ServerState;
+        use crate::streams::{ServerState, VideoWarning};
         use crate::{Publisher, Video, VideoParts};
 
         struct NoCompanions;
@@ -480,6 +490,38 @@ mod tests {
                 .expect("the board reached the state in time")
                 .expect("supervisor runs")
                 .clone()
+        }
+
+        #[tokio::test]
+        async fn each_pass_applies_relay_paths_and_only_relayed_streams_warn() {
+            let h = harness(Some(ON)).await;
+            h.video.relay().register(
+                ops_api::Sysid::new(7).unwrap(),
+                "192.168.0.20:47106".parse().unwrap(),
+            );
+            let full_hd = serde_json::json!([
+                { "codec": "H264", "codecProps": { "width": 1920, "height": 1080 } },
+            ]);
+            h.mediamtx.set_paths(serde_json::json!({ "items": [
+                { "name": "vehicle-3", "available": true, "inboundBytes": 10, "tracks2": full_hd },
+                { "name": "vehicle-7", "available": true, "inboundBytes": 10, "tracks2": full_hd },
+            ]}));
+            let mut board = h.video.subscribe();
+            let ready = until(&mut board, |b| b.server == ServerState::Ready).await;
+            let warnings: Vec<(u8, Vec<VideoWarning>)> = ready
+                .streams
+                .iter()
+                .map(|stream| (stream.sysid, stream.warnings.clone()))
+                .collect();
+            assert_eq!(
+                warnings,
+                [(3, vec![]), (7, vec![VideoWarning::AboveDefaultSize])]
+            );
+            assert_eq!(
+                h.mediamtx.config_of("vehicle-7").unwrap()["source"],
+                "rtsp://192.168.0.20:47106/main.264",
+                "the pass that made the board added the relay path first"
+            );
         }
 
         #[tokio::test]
@@ -614,6 +656,7 @@ mod tests {
                     conf_path: dir.path().join("mediamtx.yml"),
                     settings: Arc::new(settings),
                     launcher: Arc::new(launcher.clone()),
+                    relay: Relay::new(api.clone()),
                     api,
                     board,
                     on_restart: Arc::new(move |count| seen.lock().unwrap().push(count)),

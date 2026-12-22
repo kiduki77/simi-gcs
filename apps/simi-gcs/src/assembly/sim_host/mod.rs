@@ -16,8 +16,9 @@
 //! and rolls back. Attachments live in memory: a GCS that starts forgets every sim row and sim
 //! device, and Studio attaches again.
 //!
-//! Mounts (G5-08), the video pipeline (G6-13) and relay paths (G6-14) come later. Until then the
-//! media steps go through [`SimMedia`] ports that do nothing.
+//! The relay path step puts the sim camera on MediaMTX's `vehicle-<sysid>` path (G6-14). Mounts
+//! (G5-08) and the video pipeline (G6-13) come later; until then those steps go through
+//! [`SimMedia`] ports that do nothing.
 
 mod steps;
 #[cfg(test)]

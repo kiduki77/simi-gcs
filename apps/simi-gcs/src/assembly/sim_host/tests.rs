@@ -1,7 +1,8 @@
 //! A fake Studio attaches over the real studio-link listener with the `sim-api` client, against
 //! the real registry, link manager and fleet. Every socket is on loopback.
 
-use std::net::{SocketAddr, UdpSocket as StdUdpSocket};
+use std::collections::BTreeMap;
+use std::net::{SocketAddr, TcpListener as StdTcpListener, UdpSocket as StdUdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -86,11 +87,12 @@ struct Media {
     log: Mutex<Vec<String>>,
     refuse: Mutex<Option<AttachStep>>,
     hold_video: Mutex<Option<Arc<Notify>>>,
+    logged: Notify,
 }
 
 impl Media {
     fn act(&self, step: AttachStep, what: String) -> Result<(), ApiError> {
-        self.log.lock().unwrap().push(what);
+        self.push(what);
         if *self.refuse.lock().unwrap() == Some(step) {
             return Err(SimHostError::LinkUnavailable.into());
         }
@@ -98,12 +100,30 @@ impl Media {
     }
 
     fn undone(&self, what: String) -> BoxFuture<'_, ()> {
-        self.log.lock().unwrap().push(what);
+        self.push(what);
         Box::pin(async {})
+    }
+
+    fn push(&self, what: String) {
+        self.log.lock().unwrap().push(what);
+        self.logged.notify_waiters();
     }
 
     fn log(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
+    }
+
+    /// Waits until `what` is in the log, however long that takes.
+    async fn until_logged(&self, what: &str) {
+        loop {
+            let logged = self.logged.notified();
+            tokio::pin!(logged);
+            logged.as_mut().enable();
+            if self.log().iter().any(|entry| entry == what) {
+                return;
+            }
+            logged.await;
+        }
     }
 }
 
@@ -129,7 +149,7 @@ impl SimVideoPort for Media {
         let hold = self.hold_video.lock().unwrap().clone();
         Box::pin(async move {
             if let Some(hold) = hold {
-                self.log.lock().unwrap().push("video held".to_owned());
+                self.push("video held".to_owned());
                 hold.notified().await;
             }
             self.act(
@@ -192,6 +212,11 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_relaying(None).await
+}
+
+/// The harness with `relay` in place of the logging relay port.
+async fn harness_relaying(relay: Option<Arc<dyn RelayPathPort>>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
     store
@@ -227,7 +252,7 @@ async fn harness() -> Harness {
         media: SimMedia {
             camera: media.clone(),
             video: media.clone(),
-            relay: media.clone(),
+            relay: relay.unwrap_or_else(|| media.clone()),
         },
         reserved_udp: vec![PortRange::single(47100)],
     });
@@ -876,4 +901,89 @@ async fn a_slow_pairing_holds_up_no_other_slot() {
     hold.notify_one();
     let slow = held.await.unwrap().unwrap();
     assert_ne!(slow.sysid, quick.sysid);
+}
+
+/// A real relay whose MediaMTX is not there: nothing listens on its port.
+fn unreachable_relay() -> Arc<ops_video::Relay> {
+    let port = StdTcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    Arc::new(ops_video::Relay::new(ops_video::api::MediaApi::new(
+        format!("http://127.0.0.1:{port}"),
+    )))
+}
+
+#[tokio::test]
+async fn attach_registers_relay_detach_and_displace_remove_it() {
+    let relay = unreachable_relay();
+    let h = harness_relaying(Some(relay.clone())).await;
+    let sim = Sysid::new(250).unwrap();
+
+    let attached = h.client.attach(request(6)).await.unwrap();
+    assert_eq!(attached.sysid, 250);
+    assert_eq!(
+        relay.desired(),
+        BTreeMap::from([(sim, "rtsp://127.0.0.1:47126/main.264".to_owned())]),
+        "slot 6 pulls 47102+4*6 on the sim PC"
+    );
+    h.client.detach(&attached.id).await.unwrap();
+    assert!(relay.desired().is_empty(), "detach drops the relay path");
+
+    let attached = h.client.attach(request(6)).await.unwrap();
+    assert_eq!(attached.sysid, 250);
+    assert!(relay.desired().contains_key(&sim));
+    h.media.log.lock().unwrap().clear();
+    let mut links = h.ops.manager.vehicle_links();
+    let real = real_link(&h).await;
+    // A real vehicle beats on its own; the pace only feeds the link, and no wait below is timed.
+    let vehicle = tokio::spawn(async move {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        loop {
+            let _ = socket.send_to(&heartbeat(250), ("127.0.0.1", real)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    links
+        .wait_for(|links| links.get(&sim).is_some_and(|vehicle| !vehicle.sim))
+        .await
+        .unwrap();
+    // The undo runs relay, video, camera: the camera entry means the relay step is done.
+    h.media.until_logged("camera off 250").await;
+    vehicle.abort();
+    assert!(
+        relay.desired().is_empty(),
+        "displacement drops the relay path"
+    );
+    assert_eq!(
+        h.client
+            .attachment(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        sim_api::AttachmentState::Displaced
+    );
+}
+
+#[tokio::test]
+async fn relay_never_fails_attach() {
+    let relay = unreachable_relay();
+    let h = harness_relaying(Some(relay.clone())).await;
+    let attached = h.client.attach(request(7)).await.unwrap();
+    assert_eq!(attached.state, sim_api::AttachmentState::Attached);
+    assert_eq!(
+        h.client
+            .attachment(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        sim_api::AttachmentState::Attached
+    );
+    assert_eq!(
+        relay.desired().get(&Sysid::new(attached.sysid).unwrap()),
+        Some(&"rtsp://127.0.0.1:47130/main.264".to_owned())
+    );
 }
