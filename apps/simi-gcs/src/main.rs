@@ -474,7 +474,10 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         fleet: ops.fleet.clone(),
         vehicles: Arc::clone(&ops.vehicles),
         pairing: Arc::new(AgentPairing(agent.clone())),
-        media: SimMedia::unbuilt(),
+        media: SimMedia {
+            relay: Arc::new(video.relay()),
+            ..SimMedia::unbuilt()
+        },
         reserved_udp: reserved_udp(&config),
     });
     let link_task = serve_studio_link(

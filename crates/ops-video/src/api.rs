@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Empty};
+use http_body_util::{BodyExt as _, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
 /// Each call, connect to last byte.
@@ -32,6 +32,9 @@ pub struct PathItem {
     pub ready: Option<bool>,
     #[serde(default)]
     pub tracks2: Vec<Track>,
+    /// Bytes received since the path's source started.
+    #[serde(default, rename = "inboundBytes")]
+    pub inbound_bytes: Option<u64>,
 }
 
 impl PathItem {
@@ -67,6 +70,33 @@ pub struct CodecProps {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+}
+
+/// One config path as `/v3/config/paths/list` shows it, as far as the relay reads it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfigPath {
+    pub name: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, rename = "rtspTransport")]
+    pub rtsp_transport: Option<String>,
+    #[serde(default, rename = "sourceOnDemand")]
+    pub source_on_demand: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ConfigPathList {
+    items: Vec<ConfigPath>,
+}
+
+/// The only path conf the GCS ever sends. It has no `runOn*` command field, so no call made with
+/// it can start a process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullConf {
+    pub source: String,
+    pub rtsp_transport: &'static str,
+    pub source_on_demand: bool,
 }
 
 /// The call failed, timed out, or the answer was not the expected one.
@@ -106,7 +136,7 @@ impl fmt::Debug for ApiSecret {
 pub struct MediaApi {
     base: String,
     secret: ApiSecret,
-    http: Client<HttpConnector, Empty<Bytes>>,
+    http: Client<HttpConnector, Full<Bytes>>,
 }
 
 impl MediaApi {
@@ -127,7 +157,9 @@ impl MediaApi {
     }
 
     pub async fn paths(&self) -> Result<PathList, Unreachable> {
-        let (status, body) = self.call("GET", "/v3/paths/list?itemsPerPage=1000").await?;
+        let (status, body) = self
+            .call("GET", "/v3/paths/list?itemsPerPage=1000", None)
+            .await?;
         if status != 200 {
             return Err(Unreachable);
         }
@@ -140,21 +172,62 @@ impl MediaApi {
             return Ok(());
         }
         let route = format!("/v3/{}/sessions/kick/{id}", protocol.api_name());
-        match self.call("POST", &route).await? {
+        match self.call("POST", &route, None).await? {
             (200..=299 | 404, _) => Ok(()),
             _ => Err(Unreachable),
         }
     }
 
-    async fn call(&self, method: &str, route: &str) -> Result<(u16, Bytes), Unreachable> {
-        let request = axum::http::Request::builder()
+    /// The config paths, explicit ones and those `mediamtx.yml` declares.
+    pub async fn config_paths(&self) -> Result<Vec<ConfigPath>, Unreachable> {
+        let (status, body) = self
+            .call("GET", "/v3/config/paths/list?itemsPerPage=1000", None)
+            .await?;
+        if status != 200 {
+            return Err(Unreachable);
+        }
+        let list: ConfigPathList = serde_json::from_slice(&body).map_err(|_| Unreachable)?;
+        Ok(list.items)
+    }
+
+    /// Adds config path `name`. Returns the answer's status.
+    pub async fn add_path(&self, name: &str, conf: &PullConf) -> Result<u16, Unreachable> {
+        let body = serde_json::to_vec(conf).map_err(|_| Unreachable)?;
+        let route = format!("/v3/config/paths/add/{name}");
+        Ok(self.call("POST", &route, Some(body)).await?.0)
+    }
+
+    /// Changes config path `name` to `conf`. Returns the answer's status.
+    pub async fn patch_path(&self, name: &str, conf: &PullConf) -> Result<u16, Unreachable> {
+        let body = serde_json::to_vec(conf).map_err(|_| Unreachable)?;
+        let route = format!("/v3/config/paths/patch/{name}");
+        Ok(self.call("PATCH", &route, Some(body)).await?.0)
+    }
+
+    /// Deletes config path `name`. Returns the answer's status.
+    pub async fn delete_path(&self, name: &str) -> Result<u16, Unreachable> {
+        let route = format!("/v3/config/paths/delete/{name}");
+        Ok(self.call("DELETE", &route, None).await?.0)
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        route: &str,
+        json: Option<Vec<u8>>,
+    ) -> Result<(u16, Bytes), Unreachable> {
+        let mut request = axum::http::Request::builder()
             .method(method)
             .uri(format!("{}{route}", self.base))
             .header(
                 axum::http::header::AUTHORIZATION,
                 format!("Bearer {}", self.secret.0),
-            )
-            .body(Empty::new())
+            );
+        if json.is_some() {
+            request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(json.unwrap_or_default())))
             .map_err(|_| Unreachable)?;
         let call = async {
             let response = self.http.request(request).await.map_err(|_| Unreachable)?;

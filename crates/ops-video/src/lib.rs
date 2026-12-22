@@ -59,6 +59,7 @@ pub struct Video {
     tickets: Tickets,
     hook: Hook,
     probe: Probe,
+    relay: Relay,
 }
 
 impl Video {
@@ -72,12 +73,14 @@ impl Video {
             ports: parts.gcs.ports,
             api: api.clone(),
         };
+        let relay = Relay::new(api.clone());
         tokio::spawn(
             Supervisor {
                 gcs: parts.gcs,
                 conf_path: parts.conf_path,
                 settings: parts.settings,
                 launcher: parts.launcher,
+                relay: relay.clone(),
                 api,
                 board,
                 on_restart: parts.on_restart,
@@ -93,7 +96,13 @@ impl Video {
             },
             tickets,
             probe,
+            relay,
         }
+    }
+
+    /// The sim relay paths this video plane's supervisor applies.
+    pub fn relay(&self) -> Relay {
+        self.relay.clone()
     }
 
     /// The stream list now, then after each change.
