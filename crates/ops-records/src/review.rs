@@ -41,13 +41,13 @@ const MAX_CELLS: u32 = 192;
 /// Stretches beyond this many keep the longest. Old `MAX_EFFICIENCY_SEGMENTS`.
 const MAX_SEGMENTS: usize = 40;
 /// Navigation commands are 16 to 95; the rest name no place the vehicle reaches.
-const MAV_CMD_NAV_LAST: u16 = 95;
+pub(crate) const MAV_CMD_NAV_LAST: u16 = 95;
 const MAV_CMD_NAV_WAYPOINT: u16 = 16;
 const MAV_CMD_NAV_LOITER: [u16; 4] = [17, 18, 19, 31];
 const MAV_CMD_NAV_RETURN_TO_LAUNCH: u16 = 20;
 const MAV_CMD_NAV_LAND: u16 = 21;
 const MAV_CMD_NAV_DELAY: u16 = 93;
-const MAV_CMD_DO_JUMP: u16 = 177;
+pub(crate) const MAV_CMD_DO_JUMP: u16 = 177;
 
 #[derive(Clone)]
 pub(crate) struct Review {
@@ -64,7 +64,7 @@ pub(crate) fn key_of(device_id: &str, sortie_id: &str) -> Result<SortieKey, Reco
         .ok_or(RecordsError::SortieNotHeld)
 }
 
-async fn held(index: &Store, key: SortieKey) -> Result<IndexedSortie, RecordsError> {
+pub(crate) async fn held(index: &Store, key: SortieKey) -> Result<IndexedSortie, RecordsError> {
     index
         .read(move |conn| index::get(conn, &key))
         .await
@@ -76,7 +76,7 @@ async fn held(index: &Store, key: SortieKey) -> Result<IndexedSortie, RecordsErr
 }
 
 /// Reads derived rows of `sortie` at its held generation.
-async fn derived<T: Send + 'static>(
+pub(crate) async fn derived<T: Send + 'static>(
     cache: &SortieCache,
     sortie: &IndexedSortie,
     read: impl FnOnce(&Connection, &IndexedSortie) -> Result<T, StoreError> + Send + 'static,

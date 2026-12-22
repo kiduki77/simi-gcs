@@ -543,6 +543,15 @@ pub enum RecordsError {
     },
     /// No live ticket: never issued, expired, or its file no longer indexed at the same hash.
     UnknownFileTicket,
+    /// A patrol route key that is not 32 lowercase hex digits.
+    InvalidRouteKey {
+        value: String,
+    },
+    /// The held sortie is not a run of the patrol route.
+    PatrolRunNotFound {
+        device_id: String,
+        sortie_id: String,
+    },
 }
 
 impl RecordsError {
@@ -621,6 +630,8 @@ impl DomainError for RecordsError {
             RecordsError::SortieFileNotHeld { .. } => "sortie_file_not_held",
             RecordsError::SortieFileDamaged { .. } => "sortie_file_damaged",
             RecordsError::UnknownFileTicket => "unknown_file_ticket",
+            RecordsError::InvalidRouteKey { .. } => "invalid_route_key",
+            RecordsError::PatrolRunNotFound { .. } => "patrol_run_not_found",
         }
     }
 
@@ -641,7 +652,8 @@ impl DomainError for RecordsError {
             | RecordsError::UnknownRetrieval
             | RecordsError::SortieNotHeld
             | RecordsError::SortieFileNotHeld { .. }
-            | RecordsError::UnknownFileTicket => StatusCode::NOT_FOUND,
+            | RecordsError::UnknownFileTicket
+            | RecordsError::PatrolRunNotFound { .. } => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -682,7 +694,8 @@ impl DomainError for RecordsError {
             RecordsError::SortieKeysEmpty
             | RecordsError::SortieKeysTooMany { .. }
             | RecordsError::InvalidSortieKey { .. }
-            | RecordsError::InvalidLineageNode { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | RecordsError::InvalidLineageNode { .. }
+            | RecordsError::InvalidRouteKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -726,7 +739,13 @@ impl DomainError for RecordsError {
             RecordsError::SortieKeysTooMany { limit, count } => {
                 serde_json::json!({ "limit": limit, "count": count })
             }
-            RecordsError::InvalidSortieKey { value } => serde_json::json!({ "value": value }),
+            RecordsError::InvalidSortieKey { value } | RecordsError::InvalidRouteKey { value } => {
+                serde_json::json!({ "value": value })
+            }
+            RecordsError::PatrolRunNotFound {
+                device_id,
+                sortie_id,
+            } => serde_json::json!({ "device_id": device_id, "sortie_id": sortie_id }),
             RecordsError::InvalidLineageNode { kind, id } => {
                 serde_json::json!({ "kind": kind, "id": id })
             }

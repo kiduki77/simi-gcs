@@ -18,8 +18,10 @@ use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Payloads;
 use fleet_registry::Registry;
 use ops_api::{AnchorFeed, ClockAnchor, Sysid, VehicleOrigin, VehicleStates};
+use ops_mission::library::MissionKey;
+use ops_mission::patrol::PatrolLap;
 use ops_mission::safety::FirmwareName;
-use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm};
+use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm, patrol_uploads};
 use ops_records::archive_io::{
     ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, Firmware, FlownPlan, FlownPlanAnswer,
     FlownUpload, MissionItem, PlanSource, STAGING_DIR, SortieArchives, TransferLimits,
@@ -37,6 +39,7 @@ use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
     OfferedSortie, OfferedSorties, RejectedOffer,
 };
+use ops_records::patrol_runs::{MapEntry, MapLap, PatrolUpload, PatrolUploads, RouteKey};
 use ops_records::release::{
     CompanionReleasePort, ReleaseAnswer, ReleaseCallError, SortieReleaseVehicleReason,
 };
@@ -326,6 +329,46 @@ fn flown_plan(held: HeldUpload) -> Option<FlownPlan> {
 
 /// An upload sends the mission list only; fences and rally points are not in `wire`.
 const MAV_MISSION_TYPE_MISSION: u8 = 0;
+
+/// The patrol routes' upload records, as the patrol runs read them.
+pub struct RoutePatrols(pub Store);
+
+impl PatrolUploads for RoutePatrols {
+    fn of_route(&self, key: RouteKey) -> BoxFuture<'_, Option<Vec<PatrolUpload>>> {
+        Box::pin(async move {
+            let key = MissionKey::parse(key.as_str())?;
+            let uploads = patrol_uploads(&self.0, &key)
+                .await
+                .inspect_err(|error| tracing::error!(%error, "the patrol uploads are unreadable"))
+                .ok()?;
+            Some(
+                uploads
+                    .into_iter()
+                    .map(|upload| PatrolUpload {
+                        id: upload.id,
+                        sysid: upload.sysid,
+                        revision: upload.revision,
+                        finished_at_ms: upload.finished_at_ms,
+                        until_ms: upload.until_ms,
+                        map: upload
+                            .map
+                            .entries
+                            .into_iter()
+                            .map(|entry| MapEntry {
+                                seq: entry.seq,
+                                point_id: entry.point_id.as_str().to_owned(),
+                                lap: match entry.lap {
+                                    PatrolLap::Lap { n } => MapLap::Lap { n },
+                                    PatrolLap::EveryLap => MapLap::EveryLap,
+                                },
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            )
+        })
+    }
+}
 
 /// The registered sysids, read at each check.
 fn registered(registry: &Registry) -> Registered {

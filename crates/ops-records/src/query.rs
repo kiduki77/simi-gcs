@@ -743,7 +743,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Where a sortie sits in the list: newest arm first, undated last, then by key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct SortKey {
+pub(crate) struct SortKey {
     armed: Armed,
     key: SortieKey,
 }
@@ -755,7 +755,7 @@ enum Armed {
 }
 
 impl SortKey {
-    fn of(row: &SortieIndexRow) -> Self {
+    pub(crate) fn of(row: &SortieIndexRow) -> Self {
         Self {
             armed: row
                 .armed_at_ms
@@ -765,7 +765,7 @@ impl SortKey {
     }
 
     /// `t<armed_ms>.<device>.<sortie>` or `u.<device>.<sortie>`. Ids never hold a `.`.
-    fn to_cursor(&self) -> String {
+    pub(crate) fn to_cursor(&self) -> String {
         let SortieKey { device, sortie } = &self.key;
         match self.armed {
             Armed::At(Reverse(at)) => format!("t{at}.{device}.{sortie}"),
@@ -773,7 +773,7 @@ impl SortKey {
         }
     }
 
-    fn parse(cursor: &str) -> Result<Self, RecordsError> {
+    pub(crate) fn parse(cursor: &str) -> Result<Self, RecordsError> {
         let mut parts = cursor.split('.');
         let (Some(armed), Some(device), Some(sortie), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
