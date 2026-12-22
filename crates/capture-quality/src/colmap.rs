@@ -260,7 +260,8 @@ fn parse_cameras(bytes: &[u8]) -> Result<Vec<SparseCamera>, ColmapError> {
     for _ in 0..count {
         let id = r.u32()?;
         let model_id = r.i32()?;
-        let model = CameraModel::from_id(model_id).ok_or(ColmapError::UnknownCameraModel(model_id))?;
+        let model =
+            CameraModel::from_id(model_id).ok_or(ColmapError::UnknownCameraModel(model_id))?;
         let width = r.u64()?;
         let height = r.u64()?;
         let params = (0..model.params())

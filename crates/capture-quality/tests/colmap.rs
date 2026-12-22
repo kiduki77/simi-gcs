@@ -20,17 +20,32 @@ fn colmap_sparse_fixture_reads() {
         assert_eq!(model_name, want["model"].as_str().unwrap().replace('_', ""));
         assert_eq!(got.width, want["width"].as_u64().unwrap());
         assert_eq!(got.height, want["height"].as_u64().unwrap());
-        let params: Vec<f64> = want["params"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let params: Vec<f64> = want["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
         assert_eq!(got.params, params);
     }
 
     let images = expected["images"].as_array().unwrap();
-    assert_eq!(model.images.len(), images.len(), "the unregistered fifth photo is absent");
+    assert_eq!(
+        model.images.len(),
+        images.len(),
+        "the unregistered fifth photo is absent"
+    );
     for (got, want) in model.images.iter().zip(images) {
         assert_eq!(u64::from(got.id), want["id"].as_u64().unwrap());
         assert_eq!(got.name, want["name"].as_str().unwrap());
-        assert_eq!(u64::from(got.camera_id), want["camera_id"].as_u64().unwrap());
-        assert_eq!(u64::from(got.observations), want["observations"].as_u64().unwrap());
+        assert_eq!(
+            u64::from(got.camera_id),
+            want["camera_id"].as_u64().unwrap()
+        );
+        assert_eq!(
+            u64::from(got.observations),
+            want["observations"].as_u64().unwrap()
+        );
         for (c, w) in got.centre().iter().zip(want["centre"].as_array().unwrap()) {
             assert!((c - w.as_f64().unwrap()).abs() < 1e-9);
         }
@@ -40,11 +55,24 @@ fn colmap_sparse_fixture_reads() {
     assert_eq!(model.points.len(), points.len());
     for (got, want) in model.points.iter().zip(points) {
         assert_eq!(got.id, want["id"].as_u64().unwrap());
-        let xyz: Vec<f64> = want["xyz"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let xyz: Vec<f64> = want["xyz"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
         assert_eq!(got.xyz.to_vec(), xyz);
         assert_eq!(got.error_px, want["error"].as_f64().unwrap());
-        let track: Vec<u64> = want["track"].as_array().unwrap().iter().map(|e| e[0].as_u64().unwrap()).collect();
-        assert_eq!(got.track.iter().map(|&i| u64::from(i)).collect::<Vec<_>>(), track);
+        let track: Vec<u64> = want["track"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e[0].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            got.track.iter().map(|&i| u64::from(i)).collect::<Vec<_>>(),
+            track
+        );
     }
 }
 

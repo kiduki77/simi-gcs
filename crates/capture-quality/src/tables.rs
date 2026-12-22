@@ -85,7 +85,9 @@ pub struct ScoreWeights {
 #[serde(deny_unknown_fields)]
 pub struct PlanWeights {
     pub target_below: f64,
+    pub max_place_m: f64,
     pub min_new_views: u8,
+    pub min_cover: f64,
     pub oblique_pitch_deg: f64,
 }
 

@@ -48,7 +48,10 @@ fn gap_cells(map: &QualityMap) -> Vec<&CellQuality> {
     map.cells
         .iter()
         .filter(|c| {
-            let p = to_utmk(LonLat { lon: c.at.lon, lat: c.at.lat });
+            let p = to_utmk(LonLat {
+                lon: c.at.lon,
+                lat: c.at.lat,
+            });
             let y = p.y - origin().y;
             y > GAP_Y.0 + 1.0 && y < GAP_Y.1 - 1.0
         })
@@ -62,7 +65,10 @@ fn geometry_stage_finds_missing_trigger_strip() {
     assert_eq!(cut.stages, vec![AnalysisStage::Geometry]);
 
     let below = Weights::v1().plan.target_below;
-    assert!(full.cells.iter().all(|c| c.score >= below), "a full survey needs no reshoot");
+    assert!(
+        full.cells.iter().all(|c| c.score >= below),
+        "a full survey needs no reshoot"
+    );
     let band = gap_cells(&cut);
     assert!(!band.is_empty());
     for c in &band {
@@ -77,9 +83,23 @@ fn geometry_stage_finds_missing_trigger_strip() {
         .expect("the gap needs a reshoot");
     let top = &request.targets[0];
     assert_eq!(top.reason, ReshootReason::Gap);
-    for x in [20.0, 100.0, 180.0] {
-        assert!(region_holds(top, x, 81.0), "the top target covers the gap at x = {x}");
+    assert!(in_gap(top), "the top target lies on the gap");
+    for x in [10.0, 60.0, 100.0, 140.0, 190.0] {
+        assert!(
+            request.targets.iter().any(|t| region_holds(t, x, 81.0)),
+            "a target covers the gap at x = {x}"
+        );
     }
+}
+
+/// Whether the target's centre lies in the band the missing line leaves unseen.
+fn in_gap(target: &world_api::reshoot::ReshootTarget) -> bool {
+    let c = to_utmk(LonLat {
+        lon: target.centroid.lon,
+        lat: target.centroid.lat,
+    });
+    let (x, y) = (c.x - origin().x, c.y - origin().y);
+    (0.0..=SITE_W).contains(&x) && y > GAP_Y.0 && y < GAP_Y.1
 }
 
 #[test]
@@ -94,20 +114,27 @@ fn low_confidence_images_not_counted() {
     let map = map_of(&set, None, None, &Flat);
     assert_eq!(map.counted, 72);
     assert_eq!(map.skipped.len(), 24);
-    assert!(map.skipped.iter().all(|s| s.reason == SkipReason::LowConfidence));
+    assert!(
+        map.skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::LowConfidence)
+    );
 
     for c in gap_cells(&map) {
         assert_eq!(c.views, 0);
         assert!(c.excluded_views > 0, "{c:?}");
         assert_eq!(c.reasons.first(), Some(&ReshootReason::Gap));
-        assert!(c.reasons.contains(&ReshootReason::Blur), "image confidence was the low one");
+        assert!(
+            c.reasons.contains(&ReshootReason::Blur),
+            "image confidence was the low one"
+        );
     }
 }
 
 #[test]
 fn stereo_angle_window_applied() {
-    // Two photos of the site's centre from 60 m up, 10 degrees either side of straight down
-    // (a 20 degree pair), and two more at 35 degrees either side (a 70 degree pair).
+    // Pairs of photos of the site's centre from 60 m up, either side of straight down: a 20, a 70
+    // and a 4 degree pair.
     let (cx, cy) = (100.0, 60.0);
     let off = |deg: f64| AGL * deg.to_radians().tan();
     let looking = |name: &str, seq: u32, dx: f64, deg: f64| {
@@ -137,7 +164,25 @@ fn stereo_angle_window_applied() {
     let centre = cell(&w, cx, cy);
     assert_eq!(centre.views, 2);
     assert!((centre.angle_spread_deg - 70.0).abs() < 0.5, "{centre:?}");
-    assert_eq!(centre.stereo_pairs_in_window, 0, "70 degrees is outside 8 to 60");
+    assert_eq!(
+        centre.stereo_pairs_in_window, 0,
+        "70 degrees is outside 8 to 60"
+    );
+    assert!(
+        !centre.reasons.contains(&ReshootReason::NarrowBaseline),
+        "too wide is not narrow"
+    );
+
+    let close = set(vec![
+        looking("e.jpg", 5, -off(2.0), 2.0),
+        looking("f.jpg", 6, off(2.0), 2.0),
+    ]);
+    let c = map_of(&close, None, None, &Flat);
+    let centre = cell(&c, cx, cy);
+    assert_eq!(
+        centre.stereo_pairs_in_window, 0,
+        "4 degrees is outside 8 to 60"
+    );
     assert!(centre.reasons.contains(&ReshootReason::NarrowBaseline));
 }
 
@@ -156,7 +201,10 @@ fn sfm_stage_flags_unregistered_images() {
         None,
         &Flat,
     );
-    assert_eq!(map.stages, vec![AnalysisStage::Geometry, AnalysisStage::PreviewSfm]);
+    assert_eq!(
+        map.stages,
+        vec![AnalysisStage::Geometry, AnalysisStage::PreviewSfm]
+    );
     let sfm = map.sfm.as_ref().unwrap();
     assert_eq!(sfm.registered, 72);
     let mut expected: Vec<String> = (0..24).map(|n| line_name(GAP_LINE, n)).collect();
@@ -205,7 +253,10 @@ fn predictor_scores_blend_into_cells() {
         score: 0.0,
     }];
     let blended = map_of(&set, None, Some(&predicted), &Flat);
-    assert_eq!(blended.stages, vec![AnalysisStage::Geometry, AnalysisStage::Predictor]);
+    assert_eq!(
+        blended.stages,
+        vec![AnalysisStage::Geometry, AnalysisStage::Predictor]
+    );
 
     let w = Weights::v1().score.predictor;
     let now = cell(&blended, 100.0, 40.0);
@@ -217,11 +268,18 @@ fn predictor_scores_blend_into_cells() {
     assert_eq!(untouched.score, other.score);
 
     let ignored = [CellPrediction {
-        at: GeoPoint { lat: low.at.lat, lon: low.at.lon },
+        at: GeoPoint {
+            lat: low.at.lat,
+            lon: low.at.lon,
+        },
         score: f64::NAN,
     }];
     let map = map_of(&set, None, Some(&ignored), &Flat);
-    assert_eq!(cell(&map, 100.0, 40.0).score, low.score, "a NaN score is no prediction");
+    assert_eq!(
+        cell(&map, 100.0, 40.0).score,
+        low.score,
+        "a NaN score is no prediction"
+    );
 }
 
 #[test]
@@ -238,7 +296,12 @@ fn selection_respects_every_budget() {
     slow.max_time_s = time / 2.0;
     let mut low = budget();
     low.alt_agl_m = (25.0, 40.0);
-    for (name, b) in [("images", tight), ("path", far), ("time", slow), ("altitude", low)] {
+    for (name, b) in [
+        ("images", tight),
+        ("path", far),
+        ("time", slow),
+        ("altitude", low),
+    ] {
         let request = plan_reshoot(&map, &Flat, &b, &header(), Weights::v1())
             .unwrap_or_else(|| panic!("{name}: something still fits"));
         let (images, path, time) = spend(&request);
@@ -246,11 +309,11 @@ fn selection_respects_every_budget() {
         assert!(path <= b.max_path_m + 1e-6, "{name}: {path} m");
         assert!(time <= b.max_time_s + 1e-6, "{name}: {time} s");
         for t in &request.targets {
-            let heights = t
-                .views
-                .iter()
-                .map(|v| v.position.h_ellipsoid_m)
-                .chain(t.strips.iter().flat_map(|s| [s.start.h_ellipsoid_m, s.end.h_ellipsoid_m]));
+            let heights = t.views.iter().map(|v| v.position.h_ellipsoid_m).chain(
+                t.strips
+                    .iter()
+                    .flat_map(|s| [s.start.h_ellipsoid_m, s.end.h_ellipsoid_m]),
+            );
             for h in heights {
                 let agl = h - GROUND_H;
                 assert!(
@@ -265,7 +328,10 @@ fn selection_respects_every_budget() {
 
     let mut none = budget();
     none.max_images = 1;
-    assert_eq!(plan_reshoot(&map, &Flat, &none, &header(), Weights::v1()), None);
+    assert_eq!(
+        plan_reshoot(&map, &Flat, &none, &header(), Weights::v1()),
+        None
+    );
 }
 
 #[test]
@@ -278,7 +344,12 @@ fn targets_get_three_views_in_angle_window() {
         assert_eq!(t.min_new_views, 3);
         assert_eq!(t.stereo_angle_deg, (8.0, 60.0));
         let seen = sightings(&shots(t), t.centroid, &header.basis.camera);
-        assert!(seen.len() >= 3, "{}: {} new views", t.id.as_str(), seen.len());
+        assert!(
+            seen.len() >= 3,
+            "{}: {} new views",
+            t.id.as_str(),
+            seen.len()
+        );
         let stereo = seen.iter().enumerate().any(|(i, a)| {
             seen[i + 1..].iter().any(|b| {
                 let angle = angle_deg(*a, *b);
@@ -315,6 +386,15 @@ fn same_input_same_request() {
 
     let parsed = world_api::reshoot::parse(&gcs).expect("G4-34 reads the request");
     assert_eq!(serde_json::to_vec(&parsed).unwrap(), gcs);
+
+    // The request a Windows build made; every other platform must make the same bytes.
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/missing_strip.request.json");
+    let pretty = serde_json::to_string_pretty(&parsed).unwrap() + "\n";
+    if std::env::var_os("CAPTURE_QUALITY_BLESS").is_some() {
+        std::fs::write(&golden, &pretty).unwrap();
+    }
+    assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
 }
 
 #[test]
@@ -334,7 +414,7 @@ fn missing_strip_tops_geometry_and_sfm_requests() {
     for map in [&geometry, &sfm] {
         let request = plan_reshoot(map, &Flat, &budget(), &header(), Weights::v1()).unwrap();
         assert_eq!(request.analysis, map.stages);
-        assert!(region_holds(&request.targets[0], 100.0, 81.0), "{:?}", map.stages);
+        assert!(in_gap(&request.targets[0]), "{:?}", map.stages);
         let (images, path, time) = spend(&request);
         let b = budget();
         assert!(images <= u64::from(b.max_images) && path <= b.max_path_m && time <= b.max_time_s);
@@ -360,7 +440,11 @@ fn unknown_ground_never_passes_and_is_never_planned() {
     assert_eq!(hole.views, 0);
     if let Some(request) = plan_reshoot(&map, &Holey, &budget(), &header(), Weights::v1()) {
         for t in &request.targets {
-            assert!(!region_holds(t, 100.0, 81.0), "{} covers unknown ground", t.id.as_str());
+            assert!(
+                !region_holds(t, 100.0, 81.0),
+                "{} covers unknown ground",
+                t.id.as_str()
+            );
         }
     }
 }

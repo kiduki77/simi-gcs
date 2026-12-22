@@ -18,8 +18,8 @@ use simi_geo::drone::{
 use simi_geo::{LonLat, Utmk, ValidPolygon, from_utmk, to_utmk};
 use world_api::CaptureTargets;
 use world_api::reshoot::{
-    GeoPoint3, ReshootBasis, ReshootBudget, ReshootCamera, ReshootExposure, ReshootRequest,
-    ReshootRequestId, RequestSource,
+    GeoPoint3, RequestSource, ReshootBasis, ReshootBudget, ReshootCamera, ReshootExposure,
+    ReshootRequest, ReshootRequestId,
 };
 
 pub const GROUND_H: f64 = 50.0;
@@ -110,7 +110,14 @@ pub fn calibration() -> CalibrationFile {
     }
 }
 
-pub fn record(name: &str, seq: u32, x: f64, y: f64, heading_deg: f64, pitch_deg: f64) -> CaptureRecord {
+pub fn record(
+    name: &str,
+    seq: u32,
+    x: f64,
+    y: f64,
+    heading_deg: f64,
+    pitch_deg: f64,
+) -> CaptureRecord {
     let p = lonlat(x, y);
     let (sy, cy) = (heading_deg.to_radians() / 2.0).sin_cos();
     CaptureRecord {
@@ -204,7 +211,9 @@ pub fn survey(skip: &[usize]) -> CaptureSet {
 
 pub fn header() -> RequestHeader {
     RequestHeader {
-        id: ReshootRequestId::from_uuid(uuid::Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef)),
+        id: ReshootRequestId::from_uuid(uuid::Uuid::from_u128(
+            0x0123_4567_89ab_4def_8123_4567_89ab_cdef,
+        )),
         world: None,
         capture: serde_json::from_value(serde_json::json!("site-a.capture-1")).unwrap(),
         round: 1,
@@ -392,7 +401,12 @@ pub fn sightings(shots: &[Shot], point: GeoPoint3, camera: &ReshootCamera) -> Ve
     shots
         .iter()
         .filter_map(|shot| {
-            let position = Geodetic::new(shot.position.lat, shot.position.lon, shot.position.h_ellipsoid_m).unwrap();
+            let position = Geodetic::new(
+                shot.position.lat,
+                shot.position.lon,
+                shot.position.h_ellipsoid_m,
+            )
+            .unwrap();
             let pose = camera_pose(&Platform {
                 vehicle: VehicleState {
                     position,
@@ -417,7 +431,10 @@ pub fn sightings(shots: &[Shot], point: GeoPoint3, camera: &ReshootCamera) -> Ve
 }
 
 pub fn angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos().to_degrees()
+    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
 }
 
 /// Photos, path and time as G4-34 counts them: a view is a 4 m pass along its heading with a
@@ -433,8 +450,14 @@ pub fn spend(request: &ReshootRequest) -> (u64, f64, f64) {
                 lat: v.position.lat,
             });
             let (s, co) = v.look.heading_deg.to_radians().sin_cos();
-            route.push(Utmk { x: c.x - 2.0 * s, y: c.y - 2.0 * co });
-            route.push(Utmk { x: c.x + 2.0 * s, y: c.y + 2.0 * co });
+            route.push(Utmk {
+                x: c.x - 2.0 * s,
+                y: c.y - 2.0 * co,
+            });
+            route.push(Utmk {
+                x: c.x + 2.0 * s,
+                y: c.y + 2.0 * co,
+            });
             images += 3;
         }
         for strip in &target.strips {
@@ -451,7 +474,10 @@ pub fn spend(request: &ReshootRequest) -> (u64, f64, f64) {
             route.push(b);
         }
     }
-    let path: f64 = route.windows(2).map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y)).sum();
+    let path: f64 = route
+        .windows(2)
+        .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
+        .sum();
     (images, path, path / 5.0)
 }
 
@@ -460,7 +486,10 @@ pub fn region_holds(target: &world_api::reshoot::ReshootTarget, x: f64, y: f64) 
     let ring: Vec<LonLat> = target
         .region
         .iter()
-        .map(|p| LonLat { lon: p.lon, lat: p.lat })
+        .map(|p| LonLat {
+            lon: p.lon,
+            lat: p.lat,
+        })
         .collect();
     ValidPolygon::from_ring(ring).unwrap().covers(at(x, y))
 }
