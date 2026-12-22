@@ -206,6 +206,15 @@ pub fn assemble(
         }),
     );
     let lineage = ops_records::lineage_routes(store.clone(), sortie_archives.context());
+    let patrol_runs = ops_records::patrol_routes(
+        store.clone(),
+        derived_cache.clone(),
+        ops_records::index::Archive::new(
+            host.system_check.var.join(ops_records::index::ARCHIVE_DIR),
+        ),
+        sortie_archives.context(),
+        Arc::new(records::RoutePatrols(store.clone())),
+    );
     let sortie_files = ops_records::files::Files::new(
         store.clone(),
         ops_records::index::Archive::new(
@@ -449,6 +458,7 @@ pub fn assemble(
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, sortie_queries)
         .nest(OPS_API, sortie_review)
+        .nest(OPS_API, patrol_runs)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))

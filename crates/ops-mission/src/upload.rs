@@ -521,6 +521,70 @@ pub async fn mission_at_arm(
         .await
 }
 
+/// One `uploaded` record of a patrol route, as the patrol runs read it (G6-16).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatrolUpload {
+    pub id: i64,
+    pub sysid: Sysid,
+    pub revision: u32,
+    /// Unix milliseconds.
+    pub finished_at_ms: i64,
+    /// Unix milliseconds at which the vehicle stopped holding it: the start of the vehicle's next
+    /// row that is not a failure leaving the mission untouched, or the clear that marked it,
+    /// whichever is earlier. `None` while it may still be on board.
+    pub until_ms: Option<i64>,
+    pub map: PatrolMap,
+}
+
+/// The `uploaded` records of `key` with a non-empty patrol map, newest first.
+pub async fn patrol_uploads(
+    store: &Store,
+    key: &MissionKey,
+) -> Result<Vec<PatrolUpload>, StoreError> {
+    let key = key.as_str().to_owned();
+    store
+        .read(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT u.id, u.sysid, u.revision, u.finished_at_ms, u.cleared_at_ms, \
+                 (SELECT n.started_at_ms FROM mission_uploads n \
+                  WHERE n.sysid = u.sysid AND n.id > u.id \
+                  AND NOT (n.outcome = 'failed' \
+                      AND json_extract(n.failure_json, '$.onboard') IS 'untouched') \
+                  ORDER BY n.id LIMIT 1), \
+                 json_extract(u.record_json, '$.patrol_map') \
+                 FROM mission_uploads u \
+                 WHERE u.library_key = ?1 AND u.outcome = 'uploaded' \
+                 AND u.finished_at_ms IS NOT NULL ORDER BY u.id DESC",
+            )?;
+            let mut rows = statement.query(params![key])?;
+            let mut uploads = Vec::new();
+            while let Some(row) = rows.next()? {
+                let Some(map) = row.get::<_, Option<String>>(6)? else {
+                    continue;
+                };
+                let map: PatrolMap = serde_json::from_str(&map).map_err(corrupt)?;
+                if map.entries.is_empty() {
+                    continue;
+                }
+                let sysid = Sysid::new(row.get(1)?).ok_or_else(|| {
+                    StoreError::Sqlite(rusqlite::Error::IntegralValueOutOfRange(1, 0))
+                })?;
+                let cleared: Option<i64> = row.get(4)?;
+                let next: Option<i64> = row.get(5)?;
+                uploads.push(PatrolUpload {
+                    id: row.get(0)?,
+                    sysid,
+                    revision: row.get(2)?,
+                    finished_at_ms: row.get(3)?,
+                    until_ms: [cleared, next].into_iter().flatten().min(),
+                    map,
+                });
+            }
+            Ok(uploads)
+        })
+        .await
+}
+
 fn corrupt(error: serde_json::Error) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
         0,

@@ -903,6 +903,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/patrols/{route_key}/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["patrol_compare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/patrols/{route_key}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["patrol_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/patrols/{route_key}/runs/{device_id}/{sortie_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["patrol_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/retrievals": {
         parameters: {
             query?: never;
@@ -2940,6 +2988,11 @@ export interface components {
             /** Format: int32 */
             recorded: number;
         };
+        ComparedPoint: {
+            a: components["schemas"]["PointSide"];
+            b: components["schemas"]["PointSide"];
+            point_id: string;
+        };
         /**
          * @description Repeats `off` or `keep_vehicle` to confirm it.
          * @enum {string}
@@ -4448,6 +4501,12 @@ export interface components {
              */
             next_before?: number | null;
         };
+        /** @description A point the vehicle should have reached in one lap and did not. */
+        MissedPoint: {
+            /** Format: int32 */
+            lap: number;
+            point_id: string;
+        };
         Mission: components["schemas"]["MissionSummary"] & {
             plan: components["schemas"]["MissionPlan"];
         };
@@ -5222,6 +5281,16 @@ export interface components {
             /** @enum {string} */
             kind: "yaw";
         };
+        /** @description Two runs of one route, point by point. */
+        PatrolCompare: {
+            a: components["schemas"]["PatrolRunSummary"];
+            a_photos: components["schemas"]["PhotoState"];
+            b: components["schemas"]["PatrolRunSummary"];
+            b_photos: components["schemas"]["PhotoState"];
+            /** @description Points of `a` in map order, then points only `b` plans. */
+            points: components["schemas"]["ComparedPoint"][];
+            route_key: string;
+        };
         /** @description A patrol route as one step of a plan. */
         PatrolIntent: {
             /** @description In flight order. Each lap flies them all. */
@@ -5269,10 +5338,88 @@ export interface components {
             id: components["schemas"]["PointId"];
             position: components["schemas"]["PlanPoint"];
         };
+        /** @description One run in depth. */
+        PatrolRun: {
+            /**
+             * Format: int32
+             * @description `null` for a loop flown until stopped.
+             */
+            laps_planned?: number | null;
+            missed: components["schemas"]["MissedPoint"][];
+            photos: components["schemas"]["PhotoState"];
+            route_key: string;
+            summary: components["schemas"]["PatrolRunSummary"];
+            /** @description Photos no visit's window holds, or that no GNSS-backed clock placed. */
+            unplaced_photos: components["schemas"]["PhotoRef"][];
+            visits: components["schemas"]["PointVisit"][];
+        };
+        /** @description A page of a route's runs, newest arm first. */
+        PatrolRunPage: {
+            next_cursor?: string | null;
+            runs: components["schemas"]["PatrolRunSummary"][];
+            /**
+             * Format: int32
+             * @description Candidates this page walked whose plan card could not be read.
+             */
+            unresolved: number;
+        };
+        /** @description One run in a route's list. */
+        PatrolRunSummary: {
+            /** Format: double */
+            duration_s: number;
+            /**
+             * Format: int32
+             * @description Missed (point, lap) pairs.
+             */
+            missed: number;
+            origin: components["schemas"]["RecordOrigin"];
+            /** Format: int32 */
+            revision: number;
+            sortie: components["schemas"]["SortieKeyRef"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the arm.
+             */
+            started_at_ms: number;
+            /** Format: int32 */
+            sysid: number;
+            /**
+             * Format: int64
+             * @description The upload record the plan card names.
+             */
+            upload_id: number;
+            verdict: components["schemas"]["RunVerdict"];
+            /**
+             * Format: int32
+             * @description Visited (point, lap) pairs.
+             */
+            visited: number;
+        };
         Pending: {
             land_here?: components["schemas"]["LandHereWait"] | null;
             pad_order?: components["schemas"]["PadOrderWait"] | null;
         };
+        /**
+         * @description The clock a photo's time came from.
+         * @enum {string}
+         */
+        PhotoClock: "gnss_pps" | "companion_ntp" | "system_time_anchor" | "exif_clock";
+        /** @description One held photo of the run. */
+        PhotoRef: {
+            clock?: components["schemas"]["PhotoClock"] | null;
+            path: string;
+            sha256: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds. `null` when nothing placed it in time.
+             */
+            taken_at_ms?: number | null;
+        };
+        /**
+         * @description Whether every photo of the run was read.
+         * @enum {string}
+         */
+        PhotoState: "complete" | "partial" | "unavailable";
         PhotoTrigger: {
             /** @enum {string} */
             kind: "off";
@@ -5448,6 +5595,31 @@ export interface components {
         };
         /** @description A patrol point's id, 1 to 64 characters. */
         PointId: string;
+        /** @description One side of a compared point. */
+        PointSide: {
+            /** @enum {string} */
+            state: "not_planned";
+        } | {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            missed_laps: number[];
+            /** @enum {string} */
+            state: "judged";
+            visits: components["schemas"]["PointVisit"][];
+        };
+        /** @description A point the vehicle reached in one lap. */
+        PointVisit: {
+            /** Format: int32 */
+            lap: number;
+            photos: components["schemas"]["PhotoRef"][];
+            point_id: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the first reach of the point's items in that lap.
+             */
+            reached_at_ms: number;
+        };
         /** @description WGS84 degrees. */
         Position: {
             /** Format: double */
@@ -6129,6 +6301,23 @@ export interface components {
          * @enum {string}
          */
         RouteCheck: "checked" | "no_plan" | "plan_unusable" | "plan_unavailable";
+        /** @description What the run's events let this GCS judge. */
+        RunVerdict: {
+            /** @enum {string} */
+            state: "judged";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        } | {
+            /** @enum {string} */
+            state: "events_missing";
+        } | {
+            /** @enum {string} */
+            state: "events_undated";
+        } | {
+            /** @enum {string} */
+            state: "laps_uncountable";
+        };
         /** @enum {string} */
         RunningPhase: "sending" | "queued" | "flying";
         /** @description What a push left on the vehicle, for the upload record, the verification and the response. */
@@ -10233,6 +10422,205 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patrol_compare: {
+        parameters: {
+            query?: {
+                /** @description `device_id/sortie_id`. */
+                a?: string;
+                /** @description `device_id/sortie_id`. */
+                b?: string;
+            };
+            header?: never;
+            path: {
+                route_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatrolCompare"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held, patrol_run_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid_route_key, invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patrol_runs: {
+        parameters: {
+            query?: {
+                /** @description 1 to 500. Default 50. */
+                limit?: number;
+                /** @description `next_cursor` of the page before. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                route_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatrolRunPage"];
+                };
+            };
+            /** @description invalid_query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid_route_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    patrol_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                route_key: string;
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatrolRun"];
+                };
+            };
+            /** @description sortie_not_held, patrol_run_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid_route_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
