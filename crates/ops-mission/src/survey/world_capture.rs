@@ -1,8 +1,8 @@
 //! World capture (spec MIS-34): one site photographed so Studio can rebuild it as a simulation
-//! world. A capture profile becomes passes: a nadir grid, and for the five-direction profile four
-//! oblique grids, one per camera heading. Each pass is a back-and-forth grid whose altitude keeps
-//! the target GSD, whose line spacing keeps the side overlap and whose photo distance keeps the
-//! front overlap.
+//! world. A capture profile becomes passes: a nadir grid, for the cross grid a second nadir grid
+//! across the first, and for the five-direction profile four oblique grids, one per camera
+//! heading. Each pass is a back-and-forth grid whose altitude keeps the target GSD, whose line
+//! spacing keeps the side overlap and whose photo distance keeps the front overlap.
 //!
 //! **Obliques.** An oblique pass flies its lines along the camera heading. The camera looks that
 //! way on every line: the gimbal faces ahead on the lines flown toward the heading and back on the
@@ -20,8 +20,8 @@
 //! the speed that spaces its photos as the front overlap needs, at most [`MAX_SPEED_MPS`].
 //!
 //! **Buildings.** The building ring profile ([`super::structure`]) flies rings and facade passes
-//! around buildings instead of grids. One intent flies either one grid profile or building rings
-//! for one or more buildings; combining them is G4-33.
+//! around buildings instead of grids. One intent combines any of the profiles
+//! ([`super::profiles`]).
 //!
 //! The plan's quality report ([`super::capture_quality`]) and the capture manifest
 //! ([`super::capture_manifest`]) come with the passes.
@@ -31,23 +31,22 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use ops_api::FixType;
+use ops_api::{AltitudeLimit, FixType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use simi_geo::{LonLat, Utmk, ValidPolygon, to_utmk};
+use simi_geo::{LonLat, Utmk, ValidPolygon};
 use simi_http::{AssistantClass, Audit, Auth, Role, RouteSpec, Routes};
 use utoipa::ToSchema;
-use world_api::CaptureTargets;
+use world_api::{CaptureTargets, ReshootRequestId};
 
-use super::capture_manifest::{CaptureManifest, intent_digest};
-use super::capture_quality::{self, CaptureQuality, Photo, QualityGrid};
-use super::structure::{self, StructureCapture};
-use super::{MAX_PHOTOS, area_polygon, issue, out_of_range, plan_point, positive};
+use super::capture_manifest::{CaptureManifest, SortieOf};
+use super::profiles::{CaptureBattery, CaptureSegment, SortieSplit, compose};
+use super::structure::StructureCapture;
+use super::{MAX_PHOTOS, area_polygon, issue, out_of_range, positive};
 use crate::buildings::BuildingData;
-use crate::http::blocking;
 use crate::plan::{
-    AltitudeFrame, MissionIntent, MissionItem, PhotoTrigger, PlanAltitude, PlanPoint, PlanStep,
-    StepRef, SurveyCamera,
+    MissionIntent, MissionItem, PhotoTrigger, PlanAltitude, PlanPoint, PlanStep, StepRef,
+    SurveyCamera,
 };
 use crate::terrain::{Elevation, Terrain, TerrainRefusal};
 use crate::terrain_follow::{DEFAULT_CLEARANCE_RATIO, DEFAULT_MAX_SPACING_M, FollowConfig};
@@ -70,7 +69,8 @@ const LINE_COUNT_EPS: f64 = 1e-9;
 pub struct WorldCaptureIntent {
     /// The site's polygon ring as drawn, not closed.
     pub site: Vec<PlanPoint>,
-    /// One grid profile, or one building ring profile per building. Combinations come with G4-33.
+    /// Flown in the order nadir, cross grid, five-direction oblique, building rings, revisit,
+    /// whatever order they are listed in.
     pub profiles: Vec<CaptureProfile>,
     pub altitude: AltitudeMode,
     pub camera: SurveyCamera,
@@ -80,6 +80,9 @@ pub struct WorldCaptureIntent {
     /// Ground check points marked on the site, recorded with the sortie for Studio's accuracy
     /// report.
     pub ground_checks: Vec<PlanPoint>,
+    /// The battery that splits the capture into sorties. Left out, one sortie flies it all.
+    #[serde(default)]
+    pub battery: Option<CaptureBattery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -87,6 +90,8 @@ pub struct WorldCaptureIntent {
 pub enum CaptureProfile {
     /// One nadir grid.
     Nadir(GridSpec),
+    /// Two nadir grids, the second's lines across the first's.
+    CrossGrid(GridSpec),
     /// The nadir grid and four oblique grids, the camera `pitch_deg` below the horizon and facing
     /// each of `headings` (degrees clockwise from true north).
     FiveDirOblique {
@@ -96,6 +101,8 @@ pub enum CaptureProfile {
     },
     /// Rings around one building at several heights, and facade passes on chosen walls (MIS-39).
     BuildingOrbit(StructureCapture),
+    /// The views of a reshoot request the operator approved (G4-34).
+    QualityGuidedRevisit { request: ReshootRequestId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -142,6 +149,10 @@ pub struct WorldCaptureStep {
     pub intent: WorldCaptureIntent,
     /// `null` until planned; passes planned for another intent are stale.
     pub path: Option<CapturePath>,
+    /// The sortie of the path this step flies, from 0. A sortie the path does not have is not
+    /// planned.
+    #[serde(default)]
+    pub sortie: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -149,9 +160,13 @@ pub struct WorldCaptureStep {
 pub struct CapturePath {
     /// The intent the planner was given.
     pub planned_for: WorldCaptureIntent,
-    /// In flight order.
+    /// In flight order, every sortie's.
     pub passes: Vec<CapturePass>,
     pub manifest: CaptureManifest,
+    /// The passes of each profile, in flight order.
+    pub segments: Vec<CaptureSegment>,
+    /// The passes each flight takes, in flight order. One when the intent names no battery.
+    pub sorties: Vec<SortieSplit>,
 }
 
 /// One grid of one camera direction.
@@ -211,9 +226,13 @@ pub struct CaptureLine {
 }
 
 impl WorldCaptureStep {
-    /// The planned passes, if they were planned for the intent as it is now.
+    /// The passes of this step's sortie, if they were planned for the intent as it is now.
     pub fn current_passes(&self) -> Option<&[CapturePass]> {
-        self.current_path().map(|path| path.passes.as_slice())
+        let path = self.current_path()?;
+        let sortie = path.sorties.get(usize::try_from(self.sortie).ok()?)?;
+        let first = usize::try_from(sortie.first_pass).ok()?;
+        let count = usize::try_from(sortie.passes).ok()?;
+        path.passes.get(first..first.checked_add(count)?)
     }
 
     pub fn current_path(&self) -> Option<&CapturePath> {
@@ -248,21 +267,26 @@ pub enum WorldCaptureResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PlannedWorldCapture {
-    /// Ready to put in a plan as `MissionIntent::WorldCapture`. Its manifest carries the quality
-    /// report.
+    /// Ready to put in a plan as `MissionIntent::WorldCapture`, flying the first sortie. Each
+    /// other sortie is the same step with its `sortie`. Its manifest carries the quality report.
     pub step: WorldCaptureStep,
     /// Where each photo is taken, every pass in flight order.
     pub photos: Vec<PlanPoint>,
-    /// The home a `fixed` altitude is above. `null` when following the terrain, and for
-    /// building rings, which fly above sea level.
+    /// The home a `fixed` altitude is above. `null` when following the terrain, and when only
+    /// building rings fly, above sea level.
     pub home: Option<PlanPoint>,
+    /// What upload will ask about: `above_altitude_limit` per profile, with an approval number,
+    /// or `altitude_limit_unknown`.
+    pub issues: Vec<PlanIssue>,
 }
 
-/// What world capture plans over: the terrain, and the buildings kept on this PC.
+/// What world capture plans over: the terrain, the buildings kept on this PC, and the altitude
+/// limit (spec C-9).
 #[derive(Clone)]
 pub struct CaptureWorld {
     pub terrain: Terrain,
     pub buildings: Arc<dyn BuildingData>,
+    pub limit: Arc<dyn AltitudeLimit>,
 }
 
 /// The ground band one photo counts, along the camera's heading from the vehicle: from `near_m`
@@ -349,28 +373,8 @@ pub(crate) struct PassPhoto {
     pub line: Option<usize>,
 }
 
-/// The intent's profiles: one grid, or building rings only.
-enum Profiles<'a> {
-    Grid(&'a CaptureProfile),
-    Buildings(Vec<&'a StructureCapture>),
-}
-
-fn profiles(intent: &WorldCaptureIntent) -> Result<Profiles<'_>, PlanIssue> {
-    let buildings = structure::structures(&intent.profiles);
-    match intent.profiles.as_slice() {
-        [profile] if buildings.is_empty() => Ok(Profiles::Grid(profile)),
-        profiles if !profiles.is_empty() && buildings.len() == profiles.len() => {
-            Ok(Profiles::Buildings(buildings))
-        }
-        profiles => Err(issue(
-            PlanIssueCode::CaptureProfilesUnsupported,
-            json!({ "count": profiles.len() }),
-        )),
-    }
-}
-
 /// Every check of the intent that needs no terrain and no profile.
-fn check_intent(intent: &WorldCaptureIntent) -> Result<ValidPolygon, PlanIssue> {
+pub(crate) fn check_intent(intent: &WorldCaptureIntent) -> Result<ValidPolygon, PlanIssue> {
     let polygon = area_polygon(&intent.site, None)?;
     check_camera(&intent.camera)?;
     check_targets(&intent.targets)?;
@@ -396,17 +400,13 @@ fn check_intent(intent: &WorldCaptureIntent) -> Result<ValidPolygon, PlanIssue> 
     Ok(polygon)
 }
 
-/// Every check of a grid intent that needs no terrain, then the passes.
-pub(crate) fn plan_passes(
+/// The passes of one grid profile over the checked site, and every check of them that needs no
+/// terrain. A profile that flies no grid has none.
+pub(crate) fn grid_passes(
     intent: &WorldCaptureIntent,
-) -> Result<(ValidPolygon, Vec<PassPlan>), PlanIssue> {
-    let polygon = check_intent(intent)?;
-    let Profiles::Grid(profile) = profiles(intent)? else {
-        return Err(issue(
-            PlanIssueCode::CaptureProfilesUnsupported,
-            json!({ "count": intent.profiles.len() }),
-        ));
-    };
+    polygon: &ValidPolygon,
+    profile: &CaptureProfile,
+) -> Result<Vec<PassPlan>, PlanIssue> {
     let camera = &intent.camera;
     let targets = &intent.targets;
     let nadir_alt = altitude_for_gsd(camera, targets.gsd_m_per_px);
@@ -424,11 +424,12 @@ pub(crate) fn plan_passes(
             finite("angle_deg", grid.angle_deg)?;
             vec![nadir(grid.angle_deg)]
         }
-        CaptureProfile::BuildingOrbit(_) => {
-            return Err(issue(
-                PlanIssueCode::CaptureProfilesUnsupported,
-                json!({ "count": intent.profiles.len() }),
-            ));
+        CaptureProfile::CrossGrid(grid) => {
+            finite("angle_deg", grid.angle_deg)?;
+            vec![nadir(grid.angle_deg), nadir(grid.angle_deg + 90.0)]
+        }
+        CaptureProfile::BuildingOrbit(_) | CaptureProfile::QualityGuidedRevisit { .. } => {
+            return Ok(Vec::new());
         }
         CaptureProfile::FiveDirOblique {
             grid,
@@ -478,7 +479,7 @@ pub(crate) fn plan_passes(
             }
         };
         let (lines, offsets) = pass_lines(
-            &polygon,
+            polygon,
             axis_deg,
             band,
             line_spacing_m,
@@ -514,7 +515,7 @@ pub(crate) fn plan_passes(
             json!({ "count": photos, "max": MAX_PHOTOS }),
         ));
     }
-    Ok((polygon, passes))
+    Ok(passes)
 }
 
 fn check_camera(camera: &SurveyCamera) -> Result<(), PlanIssue> {
@@ -571,7 +572,7 @@ fn finite(field: &str, value: f64) -> Result<f64, PlanIssue> {
     }
 }
 
-fn lonlat(p: PlanPoint) -> LonLat {
+pub(crate) fn lonlat(p: PlanPoint) -> LonLat {
     LonLat {
         lon: p.lon_deg,
         lat: p.lat_deg,
@@ -764,168 +765,6 @@ pub(crate) async fn grounds(terrain: &Terrain, points: Vec<Utmk>) -> Result<Vec<
         .collect()
 }
 
-/// Plans the passes, judges their photos against the ground or the walls, and builds the step a
-/// plan stores.
-pub async fn plan_world_capture(
-    world: &CaptureWorld,
-    request: WorldCaptureRequest,
-) -> Result<PlannedWorldCapture, PlanIssue> {
-    check_intent(&request.intent)?;
-    if let Profiles::Buildings(captures) = profiles(&request.intent)? {
-        let intent = &request.intent;
-        let planned =
-            structure::plan_structures(&world.terrain, world.buildings.as_ref(), intent, &captures)
-                .await?;
-        return Ok(planned_step(
-            intent.clone(),
-            planned.passes,
-            planned.photos,
-            planned.quality,
-            None,
-        ));
-    }
-    let terrain = &world.terrain;
-    let intent = request.intent;
-    let planned = {
-        let intent = intent.clone();
-        blocking(move || {
-            plan_passes(&intent).map(|(polygon, passes)| {
-                let photos: Vec<Vec<PassPhoto>> = passes.iter().map(pass_photos).collect();
-                let grid = QualityGrid::over(&polygon);
-                (polygon, passes, photos, grid)
-            })
-        })
-        .await?
-    };
-    let (polygon, passes, photos, grid) = planned;
-    let first = passes
-        .first()
-        .and_then(|pass| pass.lines.first())
-        .map(|line| line.from)
-        .unwrap_or_else(|| polygon.plane()[0]);
-    let home = match intent.altitude {
-        AltitudeMode::Fixed => Some(request.home.map_or(first, |home| to_utmk(lonlat(home)))),
-        AltitudeMode::TerrainFollow(_) => None,
-    };
-    let follows = matches!(intent.altitude, AltitudeMode::TerrainFollow(_));
-    let flat: Vec<&PassPhoto> = photos.iter().flatten().collect();
-    let mut needed: Vec<Utmk> = grid.points().collect();
-    needed.extend(home);
-    if follows {
-        needed.extend(flat.iter().map(|photo| photo.at));
-    }
-    let heights = grounds(terrain, needed).await?;
-    let (sample_heights, rest) = heights.split_at(grid.len());
-    let (home_ground, photo_grounds) = match home {
-        Some(_) => (Some(rest[0]), &rest[1..]),
-        None => (None, rest),
-    };
-    let mut quality_photos = Vec::with_capacity(flat.len());
-    let mut photo_at = 0;
-    for (pass, pass_photos) in passes.iter().zip(&photos) {
-        for photo in pass_photos {
-            let ground = match home_ground {
-                Some(home) => home,
-                None => photo_grounds[photo_at],
-            };
-            photo_at += 1;
-            quality_photos.push(Photo {
-                at: photo.at,
-                amsl_m: ground + pass.alt_m,
-                heading_deg: photo.camera_heading_deg,
-                pitch_deg: photo.pitch_deg,
-            });
-        }
-    }
-    let quality: CaptureQuality = {
-        let grid = grid.with_ground(sample_heights.to_vec());
-        let camera = intent.camera.clone();
-        let targets = intent.targets;
-        let overlaps: Vec<(f64, f64)> = passes
-            .iter()
-            .zip(&photos)
-            .map(|(pass, photos)| capture_quality::pass_overlap(pass, photos))
-            .collect();
-        blocking(move || {
-            capture_quality::assess(&grid, &quality_photos, &camera, &targets, &overlaps)
-        })
-        .await
-    };
-
-    let frame = match intent.altitude {
-        AltitudeMode::Fixed => AltitudeFrame::Relative,
-        AltitudeMode::TerrainFollow(_) => AltitudeFrame::Terrain,
-    };
-    let plan_passes: Vec<CapturePass> = passes
-        .iter()
-        .map(|pass| CapturePass {
-            view: pass.view,
-            alt: PlanAltitude {
-                m: pass.alt_m,
-                frame,
-            },
-            gimbal_pitch_deg: pass.pitch_deg,
-            photo: match intent.trigger {
-                CaptureTrigger::Distance { .. } => PhotoTrigger::Distance {
-                    m: pass.photo_distance_m,
-                },
-                CaptureTrigger::Time { s } => PhotoTrigger::Time { s },
-            },
-            speed_mps: pass.speed_mps,
-            line_spacing_m: pass.line_spacing_m,
-            lines: pass
-                .lines
-                .iter()
-                .map(|line| CaptureLine {
-                    from: plan_point(line.from),
-                    to: plan_point(line.to),
-                    gimbal_yaw_deg: line.gimbal_yaw_deg,
-                    nose_deg: None,
-                })
-                .collect(),
-        })
-        .collect();
-    Ok(planned_step(
-        intent,
-        plan_passes,
-        flat.iter().map(|photo| plan_point(photo.at)).collect(),
-        quality,
-        home.map(plan_point),
-    ))
-}
-
-/// The plan step for the passes, with the manifest that carries their report.
-fn planned_step(
-    intent: WorldCaptureIntent,
-    passes: Vec<CapturePass>,
-    photos: Vec<PlanPoint>,
-    quality: CaptureQuality,
-    home: Option<PlanPoint>,
-) -> PlannedWorldCapture {
-    let manifest = CaptureManifest {
-        intent_digest: intent_digest(&intent),
-        camera: intent.camera.clone(),
-        trigger: intent.trigger,
-        exposure: intent.exposure,
-        expected_photos: quality.expected_photos,
-        ground_checks: intent.ground_checks.clone(),
-        rtk_expected: true,
-        quality,
-    };
-    PlannedWorldCapture {
-        photos,
-        home,
-        step: WorldCaptureStep {
-            path: Some(CapturePath {
-                planned_for: intent.clone(),
-                passes,
-                manifest,
-            }),
-            intent,
-        },
-    }
-}
-
 /// The steps of a flight that are world captures planned for their intent, in flight order.
 fn captures<'a>(
     order: &'a [(StepRef, &'a PlanStep)],
@@ -938,11 +777,21 @@ fn captures<'a>(
     })
 }
 
-/// The manifests a flight carries, one per world capture it flies, in flight order.
+/// The manifests a flight carries, one per world capture it flies, in flight order, each naming
+/// the sortie flown.
 pub(crate) fn manifests(order: &[(StepRef, &PlanStep)]) -> Vec<CaptureManifest> {
     captures(order)
-        .filter_map(|capture| capture.current_path())
-        .map(|path| path.manifest.clone())
+        .filter_map(|capture| {
+            capture.current_passes()?;
+            let path = capture.current_path()?;
+            Some(CaptureManifest {
+                sortie: Some(SortieOf {
+                    index: capture.sortie,
+                    count: u32::try_from(path.sorties.len()).unwrap_or(u32::MAX),
+                }),
+                ..path.manifest.clone()
+            })
+        })
         .collect()
 }
 
@@ -1016,9 +865,10 @@ pub fn routes(world: CaptureWorld) -> Routes {
         .with_state(world)
 }
 
-/// Plans a world capture of one site: its passes, its photo points, the quality report, and the
-/// plan step that flies them with its capture manifest. Building rings are judged against the
-/// buildings kept on this PC. Reshoots do not come in here (G4-34).
+/// Plans a world capture of one site from its profiles together: its passes, its photo points,
+/// the quality report, the sorties, and the plan step that flies them with its capture manifest.
+/// Building rings are judged against the buildings kept on this PC. A revisit flies only an
+/// approved reshoot (G4-34).
 #[utoipa::path(
     post,
     path = "/missions/world-capture",
@@ -1029,7 +879,7 @@ async fn world_capture(
     State(world): State<CaptureWorld>,
     Json(body): Json<WorldCaptureRequest>,
 ) -> Json<WorldCaptureResult> {
-    Json(match plan_world_capture(&world, body).await {
+    Json(match compose(&world, body).await {
         Ok(planned) => WorldCaptureResult::Planned(Box::new(planned)),
         Err(issue) => WorldCaptureResult::Rejected {
             issues: vec![issue],

@@ -9,6 +9,10 @@
 //! consecutive photos on a line, side overlap from the distance between lines, each against the
 //! band a photo counts. `Roof` and `Facade` come with structure capture ([`super::structure`]):
 //! walls are sampled ring by ring, and a wall sample counts a photo only from in front of it.
+//!
+//! **Profiles.** A capture that combines profiles ([`super::profiles`]) is judged on the photos of
+//! every profile together, each place photographed once counted once. Each surface names how much
+//! each profile's photos saw of it.
 
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -19,6 +23,7 @@ use utoipa::ToSchema;
 use world_api::CaptureTargets;
 
 use super::plan_point;
+use super::profiles::ProfileTag;
 use super::world_capture::{PassPhoto, PassPlan};
 use crate::plan::{PlanPoint, SurveyCamera};
 
@@ -80,6 +85,19 @@ pub struct SurfaceStat {
     pub side_overlap: f64,
     /// The fewest photos that see one sample.
     pub min_views: u32,
+    /// Every profile the capture flies, in flight order, and what its photos saw of this surface.
+    pub profiles: Vec<ProfileViews>,
+}
+
+/// What one profile's photos saw of one surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileViews {
+    pub profile: ProfileTag,
+    /// The surface's samples at least one of its photos sees.
+    pub samples_seen: u32,
+    /// Its photos' sightings of the surface's samples, summed.
+    pub views: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -99,6 +117,7 @@ pub(crate) struct Photo {
     pub heading_deg: f64,
     /// −90 looks down.
     pub pitch_deg: f64,
+    pub profile: ProfileTag,
 }
 
 /// The ground samples inside the site: cell centres of a square grid over its bounding box.
@@ -269,6 +288,47 @@ pub(crate) fn spread(values: &[f64]) -> Option<(f64, f64, f64)> {
     }
 }
 
+/// The samples' sightings by every profile's photos together, and each profile's part.
+pub(crate) struct Seen {
+    pub views: Vec<u32>,
+    pub finest: Vec<f64>,
+    pub profiles: Vec<ProfileViews>,
+}
+
+/// `count` gives each of `len` samples' sightings by some photos and the finest GSD they give it.
+/// It runs once on each profile's photos of `photos`, and the sightings add up.
+pub(crate) fn seen_by(
+    len: usize,
+    photos: &[Photo],
+    profiles: &[ProfileTag],
+    count: impl Fn(&[Photo]) -> (Vec<u32>, Vec<f64>),
+) -> Seen {
+    let mut seen = Seen {
+        views: vec![0; len],
+        finest: vec![f64::INFINITY; len],
+        profiles: Vec::with_capacity(profiles.len()),
+    };
+    for &profile in profiles {
+        let own: Vec<Photo> = photos
+            .iter()
+            .filter(|photo| photo.profile == profile)
+            .copied()
+            .collect();
+        let (views, finest) = count(&own);
+        for (i, (v, f)) in views.iter().zip(&finest).enumerate() {
+            seen.views[i] += v;
+            seen.finest[i] = seen.finest[i].min(*f);
+        }
+        seen.profiles.push(ProfileViews {
+            profile,
+            samples_seen: u32::try_from(views.iter().filter(|v| **v > 0).count())
+                .unwrap_or(u32::MAX),
+            views: views.iter().map(|v| u64::from(*v)).sum(),
+        });
+    }
+    seen
+}
+
 /// How many photos see each sample of the grid's ground, and the finest GSD each gets.
 pub(crate) fn views(grid: &QualityGrid, photos: &[Photo], lens: &Lens) -> (Vec<u32>, Vec<f64>) {
     let range_max = lens.range_max;
@@ -308,16 +368,22 @@ pub(crate) fn views(grid: &QualityGrid, photos: &[Photo], lens: &Lens) -> (Vec<u
     (views, finest)
 }
 
-/// The report of `photos` over the grid's ground. `overlaps` are the passes' front and side
-/// overlaps.
+/// The report of `photos` over the grid's ground. `overlaps` are the grid passes' front and side
+/// overlaps, `profiles` every profile the capture flies.
 pub(crate) fn assess(
     grid: &QualityGrid,
     photos: &[Photo],
     camera: &SurveyCamera,
     targets: &CaptureTargets,
     overlaps: &[(f64, f64)],
+    profiles: &[ProfileTag],
 ) -> CaptureQuality {
-    let (views, finest) = views(grid, photos, &Lens::new(camera, targets));
+    let lens = Lens::new(camera, targets);
+    let Seen {
+        views,
+        finest,
+        profiles,
+    } = seen_by(grid.len(), photos, profiles, |own| views(grid, own, &lens));
     let gsd_m_per_px = spread(&finest);
     let lowest = |pick: fn(&(f64, f64)) -> f64| {
         overlaps
@@ -344,6 +410,7 @@ pub(crate) fn assess(
             front_overlap,
             side_overlap,
             min_views,
+            profiles,
         }],
         gaps,
         expected_photos: u32::try_from(photos.len()).unwrap_or(u32::MAX),
