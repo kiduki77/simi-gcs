@@ -27,6 +27,7 @@ from config_push import (  # noqa: F401  gcs_exe is a fixture
     AGENT,
     SYSID,
     _answers,
+    _drone_on_ground,
     _free_port,
     gcs_exe,
 )
@@ -159,6 +160,9 @@ def test_ota_refused_armed_then_reaches_the_root(name, sitl, gcs_exe, tmp_path):
         assert _software_jobs(stack) == jobs_before, "an armed start sends nothing"
 
         vehicle.gcs_armed.clear()
+        # The agent refuses a start unless its recorder's snapshot is under 5 s old. That snapshot
+        # still holds the last heartbeat of an earlier scenario until this one's reaches it.
+        _wait(lambda: _drone_on_ground(stack), "the container's recorder hears the vehicle disarmed")
         started: dict = {}
 
         def accepted() -> bool:
