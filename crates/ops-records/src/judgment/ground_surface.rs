@@ -528,7 +528,8 @@ pub fn terrain_bbox(materials: &[SortieMaterial], hfov_deg: f64) -> Option<[f64;
 fn median_v_acc(material: &SortieMaterial) -> Option<f64> {
     let values: Vec<f64> = material
         .shutters
-        .as_deref()?
+        .as_deref()
+        .ok()?
         .iter()
         .filter_map(|s| s.gnss.and_then(|g| g.v_acc_m))
         .collect();

@@ -281,7 +281,7 @@ impl PrincipalAxisGrid {
 
     /// GDAL order `(x0, a, b, y0, d, e)` of the affine transform of a window starting at
     /// (`r0`, `c0`): x = x0 + a col + b row, y = y0 + d col + e row.
-    fn geotransform(&self, r0: usize, c0: usize) -> [f64; 6] {
+    pub(super) fn geotransform(&self, r0: usize, c0: usize) -> [f64; 6] {
         let (c, s, res) = (
             self.angle_rad.cos(),
             self.angle_rad.sin(),

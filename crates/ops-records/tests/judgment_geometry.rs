@@ -4,10 +4,10 @@
 use ops_records::judgment::geometry::{
     CameraMount, CameraPose, CaptureCamera, CapturePlan, GimbalAttitude, GimbalFrame, GroupRefusal,
     GroupUnit, LocalMetricFrame, PlanIntent, PlanLines, PlanStep, PlanUnavailable, Polygon,
-    PrincipalAxisGrid, Region, ReinspectionLayout, SortieAttempt, camera_axes, camera_pointing,
-    euler_zyx, footprint_bound, footprint_offsets, grid_along, ground_offset, group_refusal,
-    judgment_extent, merge_plan_lines, nadir_footprint_size_m, photo_reach_m, pixel_ray,
-    plan_lines, planned_shutters, principal_angle, span_strip,
+    PrincipalAxisGrid, Region, RegistrySource, ReinspectionLayout, SortieAttempt, camera_axes,
+    camera_pointing, euler_zyx, footprint_bound, footprint_offsets, grid_along, ground_offset,
+    group_refusal, judgment_extent, merge_plan_lines, nadir_footprint_size_m, photo_reach_m,
+    pixel_ray, plan_lines, planned_shutters, principal_angle, span_strip,
 };
 use ops_records::judgment::vocabulary::{CameraPointing, Georeferencing};
 use serde_json::Value;
@@ -143,6 +143,8 @@ fn camera(value: &Value) -> Option<CaptureCamera> {
         } else {
             CameraMount::Gimbal
         },
+        source: RegistrySource::Registry,
+        vfov_assumed: false,
     })
 }
 
