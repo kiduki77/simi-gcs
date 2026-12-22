@@ -1980,7 +1980,10 @@ export interface components {
         };
         /** @description What a vehicle's video card AI chip shows (DEP-17): the same verdict as its resource. */
         AiChip: {
-            /** @description AI is not off by the operator, the vehicle, or for want of a model. */
+            /**
+             * @description AI is switched on: neither the operator nor the vehicle turned it off. A vehicle with no
+             *     model is on, with `status` `ai_off`.
+             */
             enabled: boolean;
             model_id?: string | null;
             status: components["schemas"]["FleetAiStatus"];
