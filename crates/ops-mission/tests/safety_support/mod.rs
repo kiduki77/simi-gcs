@@ -196,6 +196,8 @@ pub enum ReadFault {
     Hang,
     /// Answers after this long.
     Delay(Duration),
+    /// No answer, known after this long: a try the link gave up on.
+    LateNoResponse(Duration),
     Link(ops_api::LinkUnavailable),
 }
 
@@ -774,6 +776,10 @@ impl SafetyReader for FakeVehicle {
                 Some(ReadFault::Delay(by)) => {
                     tokio::time::sleep(by).await;
                     self.lock().reading(&name).ok_or(ParamError::NoResponse)
+                }
+                Some(ReadFault::LateNoResponse(by)) => {
+                    tokio::time::sleep(by).await;
+                    Err(ParamError::NoResponse)
                 }
                 None => self.lock().reading(&name).ok_or(ParamError::NoResponse),
             };

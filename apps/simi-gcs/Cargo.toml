@@ -49,6 +49,7 @@ sim-api = { path = "../../crates/sim-api", features = ["client"] }
 simi-geo = { path = "../../crates/simi-geo" }
 simi-http = { path = "../../crates/simi-http" }
 simi-identity = { path = "../../crates/simi-identity" }
+simi-mavlink = { path = "../../crates/simi-mavlink" }
 simi-secrets = { path = "../../crates/simi-secrets" }
 simi-store = { path = "../../crates/simi-store" }
 subtle = "2.6.1"
@@ -69,7 +70,6 @@ zeroize = "1"
 cli-sandbox = { path = "../../crates/cli-sandbox" }
 ed25519-dalek = "3"
 record-api = { path = "../../crates/record-api" }
-simi-mavlink = { path = "../../crates/simi-mavlink" }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.29"

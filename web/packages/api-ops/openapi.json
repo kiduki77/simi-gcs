@@ -3913,6 +3913,427 @@
         ],
         "type": "string"
       },
+      "Endurance": {
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/EnduranceBasis",
+            "description": "The weaker grade of the battery capacity and the hover current."
+          },
+          "flight_s": {
+            "description": "Takeoff to touchdown.",
+            "format": "double",
+            "type": "number"
+          },
+          "reserve_pct": {
+            "description": "Battery left at touchdown, percent of its capacity. Below 0 when it runs out first.",
+            "format": "double",
+            "type": "number"
+          },
+          "vehicle_speed": {
+            "$ref": "#/components/schemas/EnduranceVehicleSpeed"
+          }
+        },
+        "required": [
+          "flight_s",
+          "reserve_pct",
+          "basis",
+          "vehicle_speed"
+        ],
+        "type": "object"
+      },
+      "EnduranceBasis": {
+        "description": "An evidence grade of a design value, weakest first.",
+        "enum": [
+          "estimated",
+          "datasheet",
+          "log_calibrated",
+          "test_verified"
+        ],
+        "type": "string"
+      },
+      "EnduranceNotJudged": {
+        "description": "Why there is no estimate.",
+        "oneOf": [
+          {
+            "description": "The vehicle has no linked design.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "no_design"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "battery_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "More than one battery: the design does not say how they are connected.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "battery_arrangement_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "capacity_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "hover_current_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The mission does not start with a takeoff from a position.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "no_takeoff"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An item's altitude is above sea level or the ground, not above home.",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "enum": [
+                  "altitude_not_relative"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "command": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "enum": [
+                  "command_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "command",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Holds or loops until stopped.",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "enum": [
+                  "endless"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The items run out with the vehicle in the air.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "never_lands"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The wind is as fast as the vehicle across or against the leg to this item.",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "enum": [
+                  "wind_exceeds_speed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Jumps make the flight longer than the walk follows.",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "too_long"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EnduranceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "firmware": {
+            "$ref": "#/components/schemas/MissionFirmware"
+          },
+          "lane": {
+            "description": "`null` for a plan without lanes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "launch": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/MissionPlan"
+          },
+          "sysid": {
+            "description": "The vehicle whose design is used, 1 to 250.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EnduranceWind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "plan",
+          "firmware",
+          "launch",
+          "sysid"
+        ],
+        "type": "object"
+      },
+      "EnduranceResult": {
+        "oneOf": [
+          {
+            "properties": {
+              "endurance": {
+                "$ref": "#/components/schemas/Endurance"
+              },
+              "outcome": {
+                "enum": [
+                  "estimated"
+                ],
+                "type": "string"
+              },
+              "reserve_floor_pct": {
+                "description": "The plan's battery reserve, or 20 when it sets none.",
+                "format": "double",
+                "type": "number"
+              },
+              "warning": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/EnduranceWarning"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "endurance",
+              "reserve_floor_pct",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EnduranceNotJudged"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "not_judged"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "description": "The lane does not expand.",
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EnduranceSpeedSource": {
+        "enum": [
+          "design",
+          "firmware_default"
+        ],
+        "type": "string"
+      },
+      "EnduranceVehicleSpeed": {
+        "description": "The speed legs fly at until the mission changes it.",
+        "properties": {
+          "mps": {
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EnduranceSpeedSource"
+          }
+        },
+        "required": [
+          "mps",
+          "source"
+        ],
+        "type": "object"
+      },
+      "EnduranceWarning": {
+        "enum": [
+          "exhausted",
+          "below_reserve"
+        ],
+        "type": "string"
+      },
+      "EnduranceWind": {
+        "description": "A steady wind over the whole flight.",
+        "properties": {
+          "from_deg": {
+            "description": "0 to under 360, clockwise from true north, where the wind comes from.",
+            "format": "double",
+            "type": "number"
+          },
+          "speed_mps": {
+            "description": "0 to 30.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "speed_mps",
+          "from_deg"
+        ],
+        "type": "object"
+      },
       "ErrorEnvelope": {
         "description": "The body of every error response.",
         "properties": {
@@ -19739,6 +20160,64 @@
           }
         ],
         "summary": "Saves a new mission as revision 1. A plan that does not pass the plan check is not stored."
+      }
+    },
+    "/api/ops/v1/missions/endurance": {
+      "post": {
+        "operationId": "estimate_endurance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnduranceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnduranceResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`unprocessable_entity`: a sysid outside 1 to 250 or a wind out of range"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`service_unavailable`: the linked design could not be read"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Estimates one lane's flight time and landing battery for the vehicle's linked design. A plan\nthat does not expand, and an estimate that cannot be made, are 200s that say so."
       }
     },
     "/api/ops/v1/missions/firmware-support": {

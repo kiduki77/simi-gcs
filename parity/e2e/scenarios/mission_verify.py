@@ -84,7 +84,9 @@ def _plans(name: str, lat: float, lon: float) -> list[dict]:
         area = [at(100.0, 0.0), at(100.0, 60.0), at(160.0, 60.0), at(160.0, 0.0)]
         geometry = {"area": area, "alt": _alt(40.0), "line_spacing_m": 30.0, "angle_deg": 0.0}
         survey = {"kind": "survey", "geometry": geometry,
-                  "capture": {"photo": {"kind": "distance", "m": 10.0}, "video": True},
+                  # The px4 stack has no companion, so the capture gate (spec C-2) refuses a
+                  # survey that photographs or films. Restoring them waits for px4-companion.
+                  "capture": {"photo": {"kind": "off"}, "video": False},
                   "path": {"planned_for": geometry,
                            "waypoints": [at(110.0, 10.0), at(150.0, 10.0), at(150.0, 50.0), at(110.0, 50.0)]},
                   "basis": None}
