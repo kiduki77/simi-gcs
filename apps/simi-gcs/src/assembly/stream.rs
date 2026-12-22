@@ -2329,6 +2329,10 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
                 derived_cache: &cache,
+                capability_facts: &crate::assembly::models::registry_facts(
+                    registry.clone(),
+                    agent.clone(),
+                ),
             },
             dir.path(),
             AllowedHosts::new(&[]),
