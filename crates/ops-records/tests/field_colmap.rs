@@ -345,6 +345,11 @@ async fn cpu_only_analysis_completes_within_budget() {
     );
     assert_eq!(read.extracted, 120, "every photo has keypoints");
     assert_eq!(read.pose_priors, 120, "every photo has its pose prior");
+    assert!(
+        read.keypoints_mean >= 1000.0,
+        "the rendered ground gives SIFT features: {} a photo",
+        read.keypoints_mean
+    );
     let images: HashSet<String> = s1.images().into_iter().collect();
     assert!(
         read.registered.iter().all(|name| images.contains(name)),
