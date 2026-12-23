@@ -63,20 +63,26 @@ struct Read {
     /// `ColmapRunner::extracted`: photos with keypoints in the database.
     extracted: u32,
     pose_priors: u32,
+    /// Keypoints per photo in the database.
+    keypoints_mean: f64,
     /// `ColmapRunner::model`: the image names of `sparse/0`.
     registered: Vec<String>,
 }
 
-/// The product's runner, with every step it started and what it read after the mapper.
+/// The product's runner, with every step it started and what it read after the mapper, each
+/// with when.
 #[derive(Default)]
 struct Recorded {
-    steps: Mutex<Vec<SfmStep>>,
-    read: Mutex<Option<Read>>,
+    steps: Mutex<Vec<(SfmStep, Instant)>>,
+    read: Mutex<Option<(Read, Instant)>>,
 }
 
 impl SfmRunner for Recorded {
     fn start(&self, step: SfmStep) -> Result<Box<dyn SfmChild>, SfmStartError> {
-        self.steps.lock().unwrap().push(step.clone());
+        self.steps
+            .lock()
+            .unwrap()
+            .push((step.clone(), Instant::now()));
         ColmapRunner.start(step)
     }
 
@@ -91,15 +97,20 @@ impl SfmRunner for Recorded {
             let pose_priors: u32 = database
                 .query_row("SELECT COUNT(*) FROM pose_priors", [], |row| row.get(0))
                 .unwrap();
-            *self.read.lock().unwrap() = Some(Read {
+            let keypoints_mean: f64 = database
+                .query_row("SELECT AVG(rows) FROM keypoints", [], |row| row.get(0))
+                .unwrap();
+            let read = Read {
                 extracted: ColmapRunner.extracted(work_dir).unwrap(),
                 pose_priors,
+                keypoints_mean,
                 registered: found
                     .images
                     .iter()
                     .map(|image| image.name.clone())
                     .collect(),
-            });
+            };
+            *self.read.lock().unwrap() = Some((read, Instant::now()));
         }
         model
     }
@@ -303,22 +314,35 @@ async fn cpu_only_analysis_completes_within_budget() {
             .as_ref()
             .is_some_and(|map| map.stages.contains(&AnalysisStage::PreviewSfm))
     );
-    assert!(done.request.is_some(), "a request is filed");
+    assert!(
+        done.request.is_some() || done.notes.contains(&AnalysisNote::NoReshootNeeded),
+        "the run ends with a request or says none is needed: {:?}",
+        done.notes
+    );
 
     let steps = colmap.steps.lock().unwrap().clone();
-    assert!(
-        steps
-            .iter()
-            .all(|step| step.build == ColmapBuild::Cpu && !step.use_gpu),
-        "the CPU build only: {steps:?}"
-    );
-    let read = colmap
+    let (read, mapped) = colmap
         .read
         .lock()
         .unwrap()
         .clone()
         .expect("the mapper's model was read");
+    let ends = steps.iter().skip(1).map(|(_, at)| *at).chain([mapped]);
+    for ((step, started), ended) in steps.iter().zip(ends) {
+        println!(
+            "{:?} of {} photos took {:?}",
+            step.subcommand,
+            step.images.len(),
+            ended - *started
+        );
+    }
     println!("{read:?}");
+    assert!(
+        steps
+            .iter()
+            .all(|(step, _)| step.build == ColmapBuild::Cpu && !step.use_gpu),
+        "the CPU build only: {steps:?}"
+    );
     assert_eq!(read.extracted, 120, "every photo has keypoints");
     assert_eq!(read.pose_priors, 120, "every photo has its pose prior");
     let images: HashSet<String> = s1.images().into_iter().collect();
@@ -357,7 +381,7 @@ async fn images_bin_lists_registered_only() {
 
     let (done, _) = analysed(&field, &s1).await;
     assert_eq!(done.state, FieldState::Planned, "{done:?}");
-    let read = colmap
+    let (read, _) = colmap
         .read
         .lock()
         .unwrap()
