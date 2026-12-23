@@ -295,6 +295,11 @@ pub fn assemble(
         },
     );
     let uploads = ops_mission::upload::http::routes(upload_api.clone());
+    let reinspections = reinspect::routes(reinspect::ReinspectParts::new(
+        store.clone(),
+        library.clone(),
+        judgments.clone(),
+    ));
     let reshoots = reshoot::routes(reshoot::ReshootParts {
         store: store.clone(),
         library: library.clone(),
@@ -484,6 +489,7 @@ pub fn assemble(
         .nest(OPS_API, sortie_queries)
         .nest(OPS_API, sortie_review)
         .nest(OPS_API, ops_records::judgment_routes(judgments.clone()))
+        .nest(OPS_API, reinspections)
         .nest(OPS_API, patrol_runs)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))

@@ -14111,6 +14111,78 @@
         ],
         "type": "string"
       },
+      "ReinspectionAnswer": {
+        "properties": {
+          "created": {
+            "description": "`false` when an earlier request for the same judgment made the mission.",
+            "type": "boolean"
+          },
+          "mission": {
+            "$ref": "#/components/schemas/ReinspectionMission"
+          }
+        },
+        "required": [
+          "created",
+          "mission"
+        ],
+        "type": "object"
+      },
+      "ReinspectionMission": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/MissionKey"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "revision",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ReinspectionRequest": {
+        "description": "`POST /sorties/{device_id}/{sortie_id}/reinspection-mission` body.",
+        "properties": {
+          "folder": {
+            "description": "The library folder; absent is the top level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input_key": {
+            "description": "The `input_key` of the judgment the operator read.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "name": {
+            "description": "The mission name. The server names it after the sortie when it is absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vehicles": {
+            "format": "int32",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_key",
+          "vehicles"
+        ],
+        "type": "object"
+      },
       "RejectBody": {
         "additionalProperties": false,
         "properties": {
@@ -26513,6 +26585,97 @@
           },
           "503": {
             "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/reinspection-mission": {
+      "post": {
+        "operationId": "reinspection_mission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReinspectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReinspectionAnswer"
+                }
+              }
+            },
+            "description": "an earlier request for the same judgment made the mission"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReinspectionAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "409": {
+            "description": "judgment_changed, judgment_pending, judgment_failed, judgment_incomplete, reinspection_plan_unavailable, reinspect_root_instead"
+          },
+          "422": {
+            "description": "invalid_sortie_key, invalid_vehicle_count, nothing_to_reinspect, invalid_mission, invalid_mission_name, invalid_folder"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable, storage_unavailable"
           },
           "5XX": {
             "content": {
