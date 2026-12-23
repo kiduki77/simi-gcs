@@ -4,6 +4,7 @@ use simi_http::{ApiError, DomainError, Params};
 use simi_store::StoreError;
 
 use crate::cards::{CardState, StaleReason};
+use crate::report::{ReportUnavailable, SortieRefusal};
 use crate::settings::ProviderId;
 use crate::voice::{TextRejection, VoiceMissing, WavRejection};
 
@@ -64,6 +65,12 @@ pub enum AssistantError {
     SpeechVoiceMissing(VoiceMissing),
     /// The voice failed or ran past its deadline.
     SpeechSynthesisFailed,
+    /// A flight report could not read the sortie.
+    FlightReportUnavailable(ReportUnavailable),
+    /// The sortie view refused the report's read; its status and code pass on.
+    SortieRefused(SortieRefusal),
+    /// A read of the report answered 403.
+    Forbidden,
 }
 
 impl AssistantError {
@@ -107,6 +114,9 @@ impl DomainError for AssistantError {
             AssistantError::SpeechTextInvalid(_) => "speech_text_invalid",
             AssistantError::SpeechVoiceMissing(_) => "speech_voice_missing",
             AssistantError::SpeechSynthesisFailed => "speech_synthesis_failed",
+            AssistantError::FlightReportUnavailable(_) => "flight_report_unavailable",
+            AssistantError::SortieRefused(refusal) => refusal.code(),
+            AssistantError::Forbidden => "forbidden",
         }
     }
 
@@ -124,7 +134,9 @@ impl DomainError for AssistantError {
             | AssistantError::SpeechModelMissing
             | AssistantError::SpeechModelFailed
             | AssistantError::SpeechVoiceMissing(_)
-            | AssistantError::SpeechSynthesisFailed => StatusCode::SERVICE_UNAVAILABLE,
+            | AssistantError::SpeechSynthesisFailed
+            | AssistantError::FlightReportUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            AssistantError::SortieRefused(refusal) => refusal.status(),
             AssistantError::RateLimited(_) | AssistantError::SpeechBusy => {
                 StatusCode::TOO_MANY_REQUESTS
             }
@@ -137,7 +149,8 @@ impl DomainError for AssistantError {
             AssistantError::InvalidProviderKey => StatusCode::UNPROCESSABLE_ENTITY,
             AssistantError::LocalOnly
             | AssistantError::BrowserRefused
-            | AssistantError::ImageConsentRequired => StatusCode::FORBIDDEN,
+            | AssistantError::ImageConsentRequired
+            | AssistantError::Forbidden => StatusCode::FORBIDDEN,
             AssistantError::SessionEnded => StatusCode::UNAUTHORIZED,
             AssistantError::Storage | AssistantError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -171,6 +184,9 @@ impl DomainError for AssistantError {
                 params.insert("reason".to_owned(), reason.as_str().into());
             }
             AssistantError::SpeechVoiceMissing(reason) => {
+                params.insert("reason".to_owned(), reason.as_str().into());
+            }
+            AssistantError::FlightReportUnavailable(reason) => {
                 params.insert("reason".to_owned(), reason.as_str().into());
             }
             _ => {}
