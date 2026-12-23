@@ -1262,14 +1262,14 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 #### G4-30 경유점 템플릿
 - **기능.** MIS-45
-- **의존.** G4-02, G4-17
+- **의존.** G4-02 (G4-17 뒤라는 순서는 화면 보류 동안 풀었다. 기술 의존은 앞의 단위뿐이다. 2026-12-23)
 - **만든다.** 표 `mission_templates(key, name, steps_json, anchor, revision, updated_by, updated_at)`. `MissionTemplate { steps: Vec<PlanStep>, anchor: PlanPoint }`. 넣기는 기준점 차이만큼 위치를 옮긴 보통 명령으로 풀려 계획 검사를 그대로 지난다. `/api/ops/v1/mission-templates`(`GET`, `POST`, `PATCH /{key}`에 `base_revision`, `DELETE /{key}`), `POST /mission-templates/{key}/instantiate`(`{ anchor }` → `Vec<PlanStep>`).
 - **검증.** `instantiate_moves_positions_by_anchor`, `template_patch_conflicts`.
 - **끝.** 저장한 동작 묶음이 다른 현장의 계획에 기준점만 바꿔 들어간다.
 
 #### G4-31 여러 기체 4D 충돌 회피
 - **기능.** MIS-46
-- **의존.** G4-03, G4-17
+- **의존.** G4-03 (G4-17 뒤라는 순서는 화면 보류 동안 풀었다. 기술 의존은 앞의 단위뿐이다. 2026-12-23)
 - **만든다.** `ops-mission/src/separation_4d.rs`. `Timeline { lane, samples: Vec<(t_s, PlanPoint, alt_m)> }`(속도와 머무는 시간, 상수 가속 모델), `conflicts_4d(&[Timeline], min_h_m, min_v_m) -> Vec<Conflict4d { lanes, t_s, distance_m }>`, `suggest(&[Timeline]) -> Vec<Suggestion { StartDelay { lane, s } | AltitudeLayer { lane, alt_m } }>`. G4-03 구간 이격과 시간 이격 예외는 그대로 두고 그 뒤에 더한다. `POST /api/ops/v1/missions/separation-4d`.
 - **검증.** 계산. `crossing_paths_conflict_only_when_simultaneous`, `start_delay_clears_conflict`.
 - **끝.** 공간으로 겹치지만 시간으로 떨어진 두 구간이 충돌로 나오지 않는다.
