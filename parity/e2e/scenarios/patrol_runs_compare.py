@@ -175,9 +175,12 @@ def fly(gcs: Gcs, stack, obs, sysid: int, sortie: str, seqs: dict[str, list[int]
 
 
 def judged_runs(gcs: Gcs, key: str) -> list[dict] | None:
+    """The runs of the shelf's sorties, once both list and are derived. The companion's recorder logs
+    its own sortie of each arm, which flew the patrol's upload too and lists as a run once the landing
+    retrieval holds it, sooner or later than these: it is left out."""
     status, page = gcs.call("GET", f"/api/ops/v1/patrols/{key}/runs")
     assert status == 200, page
-    runs = page["runs"]
+    runs = [run for run in page["runs"] if run["sortie"]["sortie_id"] in SORTIES]
     if len(runs) < len(SORTIES) or any(run["verdict"]["state"] == "not_ready" for run in runs):
         return None
     return runs
