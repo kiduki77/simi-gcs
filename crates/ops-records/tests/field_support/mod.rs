@@ -1197,6 +1197,8 @@ pub struct Kept {
     pub machine: Arc<FakeMachine>,
     pub sink: Arc<FakeSink>,
     pub runner: Arc<FakeRunner>,
+    /// The COLMAP steps run on this instead of `runner` when set.
+    pub sfm: Option<Arc<dyn SfmRunner>>,
     pub predictor: Arc<FakePredictor>,
     pub settings: Arc<Mutex<FieldAnalysisSettings>>,
     pub registered: Arc<Mutex<Vec<u8>>>,
@@ -1253,6 +1255,23 @@ pub async fn field_with_install(
     gpu: Option<GpuInfo>,
     change: impl FnOnce(&mut ColmapInstall),
 ) -> Field {
+    field_built(gpu, change, None).await
+}
+
+/// [`field_with_install`] whose COLMAP steps run on `sfm`, a real COLMAP, instead of the fake.
+pub async fn field_with_runner(
+    gpu: Option<GpuInfo>,
+    change: impl FnOnce(&mut ColmapInstall),
+    sfm: Arc<dyn SfmRunner>,
+) -> Field {
+    field_built(gpu, change, Some(sfm)).await
+}
+
+async fn field_built(
+    gpu: Option<GpuInfo>,
+    change: impl FnOnce(&mut ColmapInstall),
+    sfm: Option<Arc<dyn SfmRunner>>,
+) -> Field {
     let freeze = freeze();
     let dir = TempDir::new().unwrap();
     let store = Store::open(&dir.path().join("gcs.db")).unwrap();
@@ -1275,6 +1294,7 @@ pub async fn field_with_install(
             archive: archive.root().to_owned(),
             poses: Mutex::default(),
         }),
+        sfm,
         store,
         archive,
         fleet: FieldFleet::new(),
@@ -1337,7 +1357,10 @@ async fn open(kept: Kept) -> Field {
         ground: Arc::new(Ground),
         machine: kept.machine.clone(),
         sink: kept.sink.clone(),
-        runner: kept.runner.clone(),
+        runner: match &kept.sfm {
+            Some(sfm) => Arc::clone(sfm),
+            None => kept.runner.clone(),
+        },
         predictor: Some(kept.predictor.clone()),
         colmap: kept.colmap.clone(),
         work_root: kept.dir.path().join("field-analysis"),

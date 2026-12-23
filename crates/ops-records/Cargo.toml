@@ -44,6 +44,8 @@ world-api = { path = "../world-api" }
 [dev-dependencies]
 base64 = "0.22"
 http-body-util = "0.1.5"
+# Rendered photos for the pinned COLMAP test (field_colmap.rs). MIT OR Apache-2.0, no dependencies.
+jpeg-encoder = "0.7.1"
 simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util", "time"] }
