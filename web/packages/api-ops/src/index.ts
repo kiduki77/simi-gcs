@@ -1248,6 +1248,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/field-analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest analysis that includes the sortie. */
+        get: operations["field_analysis"];
+        put?: never;
+        /**
+         * Analyses the sortie with the ones `also` names. A new set answers 202, the same set queued or
+         *     running answers 200 with it. While the guard blocks it runs throttled and is audited.
+         */
+        post: operations["start_field_analysis"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/files/{name}/ticket": {
         parameters: {
             query?: never;
@@ -2171,6 +2192,18 @@ export interface components {
             /** @enum {string} */
             kind: "terrain_follow";
         });
+        /** @description One analysed sortie, at the generation its capture records came from. */
+        AnalysedSortie: {
+            device_id: string;
+            /** Format: int64 */
+            generation: number;
+            sortie_id: string;
+        };
+        /**
+         * @description Every shortcut an analysis took. Closed.
+         * @enum {string}
+         */
+        AnalysisNote: "over_budget_geometry_only" | "over_budget_narrowed" | "sfm_timed_out" | "sfm_over_memory" | "sfm_failed" | "sfm_no_model" | "colmap_missing" | "colmap_mismatch" | "colmap_schema_unknown" | "predictor_unavailable" | "cuda_unavailable" | "predictor_skipped_throttled" | "too_many_photos_for_preview" | "terrain_partial" | "no_reshoot_needed" | "nothing_fits_budget";
         /** @enum {string} */
         AnalysisStage: "geometry" | "preview_sfm" | "predictor";
         Ancestor: {
@@ -2760,6 +2793,73 @@ export interface components {
             /** Format: double */
             s: number;
         };
+        CellQuality: {
+            /**
+             * Format: double
+             * @description The widest angle between two views, degrees.
+             */
+            angle_spread_deg: number;
+            at: components["schemas"]["ReshootGeoPoint"];
+            /** Format: int32 */
+            col: number;
+            /**
+             * Format: double
+             * @description Median depth uncertainty of those points from their baseline to depth ratio, metres.
+             */
+            depth_uncertainty_m?: number | null;
+            /**
+             * Format: int32
+             * @description Photos left out for low confidence that would have seen it.
+             */
+            excluded_views: number;
+            /**
+             * Format: double
+             * @description Above the ellipsoid. `null` where the ground model has no data: such a cell scores 0
+             *     and cannot be planned.
+             */
+            ground_h_m?: number | null;
+            /**
+             * Format: double
+             * @description The finest view, metres per pixel.
+             */
+            gsd_m_per_px?: number | null;
+            /**
+             * Format: double
+             * @description The smallest angle between a view and the ground normal, degrees.
+             */
+            incidence_deg?: number | null;
+            /** Format: double */
+            predicted?: number | null;
+            /** @description Why the cell falls short, the most important first. */
+            reasons: components["schemas"]["ReshootReason"][];
+            /**
+             * Format: double
+             * @description Mean reprojection error of the sparse points near the cell.
+             */
+            reproj_px?: number | null;
+            /** Format: int32 */
+            row: number;
+            /**
+             * Format: double
+             * @description 0 (unusable) to 1 (meets every target).
+             */
+            score: number;
+            /**
+             * Format: int32
+             * @description View pairs whose angle lies in the targets' stereo window.
+             */
+            stereo_pairs_in_window: number;
+            /**
+             * Format: int32
+             * @description Sparse points near the cell.
+             */
+            track_count?: number | null;
+            /**
+             * Format: int32
+             * @description Counted photos that see the cell centre.
+             */
+            views: number;
+        };
         /** @description One channel of the sortie, thinned to at most `max_points` samples. */
         ChannelAnswer: {
             series: components["schemas"]["ChannelSeries"];
@@ -2969,6 +3069,8 @@ export interface components {
              */
             ground_m?: number | null;
         };
+        /** @enum {string} */
+        ColmapBuild: "cuda" | "cpu";
         /** @description The vehicle accepted the command. */
         CommandAccepted: {
             adjusted?: components["schemas"]["Adjustment"] | null;
@@ -3750,6 +3852,65 @@ export interface components {
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
+        FieldAnalysis: {
+            /** @description The sysids that deferred or throttled it last. */
+            blockers: number[];
+            /** Format: int32 */
+            budget_s: number;
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            finished_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            machine: components["schemas"]["MachineKind"];
+            mode: components["schemas"]["FieldMode"];
+            notes: components["schemas"]["AnalysisNote"][];
+            quality_map?: components["schemas"]["QualityMap"] | null;
+            reason?: components["schemas"]["FieldReason"] | null;
+            request?: components["schemas"]["FieldRequest"] | null;
+            sorties: components["schemas"]["AnalysedSortie"][];
+            stages: components["schemas"]["StageRecord"][];
+            state: components["schemas"]["FieldState"];
+            trigger: components["schemas"]["FieldTrigger"];
+        };
+        /** @enum {string} */
+        FieldMode: "full" | "throttled";
+        /** @description Why an analysis is `not_analysable`. */
+        FieldReason: {
+            /** @enum {string} */
+            kind: "no_photos";
+        } | {
+            /** @enum {string} */
+            kind: "capture_records_unavailable";
+        } | {
+            /** @enum {string} */
+            kind: "site_unknown";
+        } | {
+            /** @enum {string} */
+            kind: "deferred_expired";
+        } | {
+            device_id: string;
+            /** Format: int64 */
+            job_id?: number | null;
+            /** @enum {string} */
+            kind: "photos_unavailable";
+            reason: components["schemas"]["PhotoLoss"];
+            sortie_id: string;
+        };
+        FieldRequest: {
+            id: components["schemas"]["ReshootRequestId"];
+            intake: components["schemas"]["IntakeState"];
+            refusal?: string | null;
+            /** Format: int32 */
+            round: number;
+            /** Format: int32 */
+            targets: number;
+        };
+        /** @enum {string} */
+        FieldState: "retrieving_photos" | "queued" | "deferred" | "geometry" | "preview_sfm" | "predictor" | "planned" | "not_analysable" | "interrupted" | "abandoned";
+        /** @enum {string} */
+        FieldTrigger: "auto" | "manual";
         FileProblem: {
             path: string;
             problem: components["schemas"]["FileProblemKind"];
@@ -4385,6 +4546,11 @@ export interface components {
             status: components["schemas"]["ReshootStatus"];
         };
         /**
+         * @description What reshoot intake answered for the analysis's request.
+         * @enum {string}
+         */
+        IntakeState: "pending" | "received" | "planned" | "approved" | "rejected" | "refused";
+        /**
          * @description Whether an issue stops the plan. Each code has one severity.
          * @enum {string}
          */
@@ -4723,6 +4889,8 @@ export interface components {
              */
             pitch_deg: number;
         };
+        /** @enum {string} */
+        MachineKind: "gpu" | "cpu";
         /** @description A sortie's map track at its held generation. */
         MapTrack: {
             /** @description `[lat, lon]` of the first located sample. */
@@ -5700,6 +5868,10 @@ export interface components {
          * @enum {string}
          */
         PhotoClock: "gnss_pps" | "companion_ntp" | "system_time_anchor" | "exif_clock";
+        /** @description Why the photos of one sortie of the run are not there. */
+        PhotoLoss: "not_chosen" | "storage_insufficient" | "cancelled" | "not_on_vehicle" | "wait_expired" | {
+            retrieval: components["schemas"]["RetrievalReason"];
+        };
         /** @description One held photo of the run. */
         PhotoRef: {
             clock?: components["schemas"]["PhotoClock"] | null;
@@ -6068,6 +6240,45 @@ export interface components {
             points: unknown[];
             /** Format: int32 */
             version: number;
+        };
+        /**
+         * @description Square cells on the UTM-K plane (EPSG:5179). `QualityGridSpec` in OpenAPI, apart from the
+         *     mission planner's `GridSpec`.
+         */
+        QualityGridSpec: {
+            /** Format: double */
+            cell_m: number;
+            /** Format: int32 */
+            cols: number;
+            /**
+             * Format: double
+             * @description The south-west corner of cell (0, 0), UTM-K metres.
+             */
+            origin_x: number;
+            /** Format: double */
+            origin_y: number;
+            /** Format: int32 */
+            rows: number;
+        };
+        QualityMap: {
+            /** @description The cells whose centre lies in the site, row-major from the south-west. */
+            cells: components["schemas"]["CellQuality"][];
+            /**
+             * Format: int32
+             * @description Photos the map counts.
+             */
+            counted: number;
+            grid: components["schemas"]["QualityGridSpec"];
+            sfm?: components["schemas"]["SfmSummary"] | null;
+            skipped: components["schemas"]["SkippedImage"][];
+            /** @description The stages that ran, in order. */
+            stages: components["schemas"]["AnalysisStage"][];
+            targets: components["schemas"]["CaptureTargets"];
+            /**
+             * Format: int32
+             * @description The `weights@N.toml` version the scores come from.
+             */
+            weights: number;
         };
         RallyPoint: {
             /**
@@ -6649,7 +6860,7 @@ export interface components {
          * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
          * @enum {string}
          */
-        RetrievalTrigger: "manual" | "landing";
+        RetrievalTrigger: "manual" | "landing" | "field_analysis";
         ReturnTarget: {
             at: components["schemas"]["PlanPoint"];
             kind: components["schemas"]["TargetKind"];
@@ -6960,6 +7171,18 @@ export interface components {
         Severity: "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug";
         /** @enum {string} */
         SeverityName: "critical" | "warning";
+        SfmSummary: {
+            /**
+             * Format: double
+             * @description The residual RMS of the sparse model fitted to the recorded positions, metres. `null`
+             *     when it could not be fitted, and then no sparse point is placed in a cell.
+             */
+            alignment_rms_m?: number | null;
+            /** Format: int32 */
+            registered: number;
+            /** @description Photos registration was given and did not register, by name. */
+            unregistered: string[];
+        };
         /** @description sha256 of a file's bytes, lowercase hex on the wire. */
         Sha256: string;
         ShapeImport: {
@@ -6992,6 +7215,12 @@ export interface components {
         SimEvent: {
             code: string;
             message: string;
+        };
+        /** @enum {string} */
+        SkipReason: "low_confidence" | "no_position" | "no_attitude" | "no_gimbal" | "no_calibration";
+        SkippedImage: {
+            name: string;
+            reason: components["schemas"]["SkipReason"];
         };
         /** @description Where a step sits in the plan. */
         SlotRef: {
@@ -7197,6 +7426,11 @@ export interface components {
             /** Format: int32 */
             sysid?: number | null;
         };
+        /** @description A sortie a `POST` names besides the one in its path. */
+        SortieRef: {
+            device_id: string;
+            sortie_id: string;
+        };
         /** @description One release attempt, as stored. */
         SortieRelease: {
             /** Format: int64 */
@@ -7334,6 +7568,28 @@ export interface components {
             issues: components["schemas"]["PlanIssue"][];
             /** @enum {string} */
             outcome: "rejected";
+        };
+        /** @description A stage that produced evidence. */
+        StageRecord: {
+            build?: components["schemas"]["ColmapBuild"] | null;
+            /** Format: int64 */
+            elapsed_ms: number;
+            /** Format: int32 */
+            long_edge_px?: number | null;
+            /** Format: int64 */
+            peak_ram_bytes?: number | null;
+            /**
+             * Format: int64
+             * @description `null` where the driver reports no per-process use (WDDM), never 0 for unknown.
+             */
+            peak_vram_bytes?: number | null;
+            /** Format: int32 */
+            photos: number;
+            stage: components["schemas"]["AnalysisStage"];
+        };
+        /** @description `POST /sorties/{device_id}/{sortie_id}/field-analysis`. */
+        StartFieldAnalysis: {
+            also?: components["schemas"]["SortieRef"][];
         };
         /** @description `POST /vehicles/{sysid}/retrievals`. No `files` means every file the vehicle lists. */
         StartRetrieval: {
@@ -12122,6 +12378,133 @@ export interface operations {
             };
             /** @description records_unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    field_analysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldAnalysis"];
+                };
+            };
+            /** @description sortie_not_held or field_analysis_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_field_analysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartFieldAnalysis"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldAnalysis"];
+                };
+            };
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldAnalysis"];
+                };
+            };
+            /** @description too_many_sorties or bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not_world_capture, plan_unknown or photos_not_held */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description different_captures or no_original_capture */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

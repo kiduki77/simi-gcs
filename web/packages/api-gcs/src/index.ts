@@ -84,6 +84,20 @@ export interface components {
             /** Format: int32 */
             sysid: number;
         };
+        /** @description One analysed sortie, at the generation its capture records came from. */
+        AnalysedSortie: {
+            device_id: string;
+            /** Format: int64 */
+            generation: number;
+            sortie_id: string;
+        };
+        /**
+         * @description Every shortcut an analysis took. Closed.
+         * @enum {string}
+         */
+        AnalysisNote: "over_budget_geometry_only" | "over_budget_narrowed" | "sfm_timed_out" | "sfm_over_memory" | "sfm_failed" | "sfm_no_model" | "colmap_missing" | "colmap_mismatch" | "colmap_schema_unknown" | "predictor_unavailable" | "cuda_unavailable" | "predictor_skipped_throttled" | "too_many_photos_for_preview" | "terrain_partial" | "no_reshoot_needed" | "nothing_fits_budget";
+        /** @enum {string} */
+        AnalysisStage: "geometry" | "preview_sfm" | "predictor";
         /** @description What the stream sends of a running check. */
         ArchiveCheckProgress: {
             /** Format: int64 */
@@ -432,6 +446,17 @@ export interface components {
         };
         /** @enum {string} */
         FetchStatus: "complete" | "partial";
+        /** @description The `records` `field_analysis_progress` frame: one per state change of an analysis. */
+        FieldAnalysisProgress: {
+            /** Format: int64 */
+            id: number;
+            notes: components["schemas"]["AnalysisNote"][];
+            sorties: components["schemas"]["AnalysedSortie"][];
+            stage?: components["schemas"]["AnalysisStage"] | null;
+            state: components["schemas"]["FieldState"];
+        };
+        /** @enum {string} */
+        FieldState: "retrieving_photos" | "queued" | "deferred" | "geometry" | "preview_sfm" | "predictor" | "planned" | "not_analysable" | "interrupted" | "abandoned";
         /**
          * @description Where the filler is, for `GET /archive/cache` and the stream.
          * @enum {string}
@@ -1454,6 +1479,11 @@ export interface components {
             data: components["schemas"]["CacheFill"];
             /** @enum {string} */
             type: "cache_fill";
+        } | {
+            /** @description A field analysis whose state changed, and every one this process moved on connect. */
+            data: components["schemas"]["FieldAnalysisProgress"];
+            /** @enum {string} */
+            type: "field_analysis_progress";
         };
         RehearsalFenceBreach: {
             at: components["schemas"]["GeoPoint"];
@@ -1614,7 +1644,7 @@ export interface components {
          * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
          * @enum {string}
          */
-        RetrievalTrigger: "manual" | "landing";
+        RetrievalTrigger: "manual" | "landing" | "field_analysis";
         /** @description A rollout's standing, derived from its jobs every time it is read. */
         RolloutStatus: {
             /** @enum {string} */
