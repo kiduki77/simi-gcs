@@ -16,6 +16,7 @@ mod mcp;
 mod period;
 mod prose;
 mod provider;
+mod report;
 mod routes;
 mod settings;
 pub mod shell;
@@ -49,6 +50,12 @@ pub use provider::{
     BoxFuture, INSTRUCTIONS, ImageMediaType, Message, Provider, ProviderAnswer, ProviderFailure,
     ProviderRequest, ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, TurnImage,
     VEHICLE_RULE,
+};
+pub use report::{
+    AreaVerdict, EventSource, FlightReport, FlightReportRequest, JudgedReport, REPORT_ASK,
+    REPORT_READ_MAX, REPORT_READ_TIMEOUT, ReportArea, ReportCheck, ReportEvent, ReportEvents,
+    ReportGrade, ReportJudgment, ReportNotFlown, ReportSortie, ReportSummary, ReportVerdict,
+    SummaryUnavailable,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
