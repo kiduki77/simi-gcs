@@ -60,6 +60,13 @@ pub const GROUP_PHOTO_LIMIT: usize = 8000;
 pub const GROUP_EXTENT_LIMIT_M: f64 = 5000.0;
 /// The largest gap between two members that still chains them (old `sortie_group_reach.py`).
 pub const GROUP_CHAIN_M: f64 = 500.0;
+/// Sorties of one upload a sortie's own judgment reads as its battery-resume chain, earliest
+/// first. A sortie later than these is judged alone (old `MAX_GROUP_SORTIES`). A group reads one
+/// more than [`GROUP_MAX`], so that a longer chain is refused instead of cut.
+pub const RESUME_CHAIN_MAX: usize = 6;
+/// Newest sorties a retrieval scans for the ones that flew at the same time (old
+/// `CONCURRENT_SCAN`).
+pub const CONCURRENT_SCAN: usize = 60;
 /// Reinspection flights read for a root sortie, and the newest of them judged (old 50/20).
 pub const REFLIGHTS_READ: usize = 50;
 pub const REFLIGHTS_JUDGED: usize = 20;
@@ -301,6 +308,8 @@ struct Inner {
     queue: Mutex<Queue>,
     /// The newest index stamp a wake has queued.
     mark: Mutex<i64>,
+    /// The newest index stamp at start. Only sorties indexed above it form a concurrent group.
+    start_mark: i64,
     wake: Notify,
     /// Closed by [`Judgments::stop`]: nothing is stored after.
     gate: RwLock<bool>,
@@ -313,6 +322,31 @@ struct Inner {
 struct Queue {
     keys: VecDeque<SortieKey>,
     queued: HashSet<SortieKey>,
+    /// Indexed sorties whose concurrent group is prefetched once `keys` is empty, so that the
+    /// sorties of one formation retrieved one after another make one group.
+    groups: BTreeSet<SortieKey>,
+}
+
+/// What the prefetch task does next.
+enum Work {
+    Sortie(SortieKey),
+    Groups,
+}
+
+/// A group request after its checks.
+enum GroupPlan {
+    Refused(GroupRefusal),
+    Stored(Answer),
+    Compute(Snapshot, Vec<Read>),
+}
+
+/// A neighbour of a sortie in its vehicle's arm order, against the sortie's upload.
+enum Sibling {
+    Same(Box<Member>, bool),
+    Other,
+    /// Its upload could not be read now.
+    Unknown,
+    Gone,
 }
 
 /// One computation of one input key, joined by every request for it.
@@ -435,30 +469,39 @@ impl Kind {
 #[derive(Clone)]
 struct Snapshot {
     kind: Kind,
-    /// One per plan unit, in unit order.
-    units: Vec<Member>,
+    /// The sortie the answer is for: the one asked, or the first of a group's first unit.
+    judged: SortieKey,
+    /// One battery-resume chain per plan unit, earlier sortie first, in unit order.
+    units: Vec<Vec<Member>>,
     /// The reinspection flights it is judged with, newest first.
     flights: Vec<Member>,
     flights_total: usize,
     sources_key: String,
+    /// The judged sortie's vehicle has RTK in the registry (sortie judgments only).
+    rtk_registered: bool,
     /// A port could not answer now.
     transient: bool,
     input_key: String,
 }
 
 impl Snapshot {
-    fn members(&self) -> impl Iterator<Item = &Member> {
-        self.units.iter().chain(&self.flights)
+    fn unit_members(&self) -> impl Iterator<Item = &Member> {
+        self.units.iter().flatten()
     }
 
+    fn members(&self) -> impl Iterator<Item = &Member> {
+        self.unit_members().chain(&self.flights)
+    }
+
+    /// What the ready message names: the sortie asked, or every sortie of the group's units.
     fn sorties(&self) -> Vec<SortieKeyRef> {
-        self.units
-            .iter()
-            .map(|member| SortieKeyRef {
-                device_id: member.held.row.key.device.as_str().to_owned(),
-                sortie_id: member.held.row.key.sortie.as_str().to_owned(),
-            })
-            .collect()
+        match self.kind {
+            Kind::Sortie => vec![key_ref(&self.judged)],
+            Kind::Group => self
+                .unit_members()
+                .map(|member| key_ref(&member.held.row.key))
+                .collect(),
+        }
     }
 }
 
@@ -529,6 +572,7 @@ impl Judgments {
             ready,
             queue: Mutex::default(),
             mark: Mutex::new(newest.unwrap_or(i64::MIN)),
+            start_mark: newest.unwrap_or(i64::MIN),
             wake: Notify::new(),
             gate: RwLock::new(true),
             stopping: watch::channel(false).0,
@@ -561,7 +605,8 @@ impl Judgments {
 
     /// What one wake does, without asking the guard: forgets every stored judgment whose members
     /// are no longer held or are stamped differently, then queues for prefetch each held sortie
-    /// indexed above the high-water mark, with its root. Returns once the forgetting committed.
+    /// indexed above the high-water mark, with its root and its concurrent group. Returns once
+    /// the forgetting committed.
     pub async fn reconcile(&self) -> Result<(), StoreError> {
         self.forget().await?;
         let stamps = self.inner.parts.ports.index.read(index::stamps).await?;
@@ -580,6 +625,7 @@ impl Judgments {
         };
         for key in fresh {
             let root = self.inner.parts.ports.reflights.root_of(&key).await;
+            lock(&self.inner.queue).groups.insert(key.clone());
             self.enqueue(key);
             if let Ok(Some(root)) = root {
                 self.enqueue(root);
@@ -609,6 +655,23 @@ impl Judgments {
         &self,
         sorties: &[SortieKeyRef],
     ) -> Result<GroupJudgmentAnswer, RecordsError> {
+        let (plan, members) = self.group_plan(sorties).await?;
+        Ok(match plan {
+            GroupPlan::Refused(refusal) => GroupJudgmentAnswer::Refused { refusal, members },
+            GroupPlan::Stored(answer) => answer.group(members),
+            GroupPlan::Compute(snapshot, reads) => self
+                .answer(snapshot, Some(reads), self.inner.parts.answer_wait)
+                .await?
+                .group(members),
+        })
+    }
+
+    /// A group request through its checks in order: refused, stored for its current inputs, or
+    /// gathered for computing.
+    async fn group_plan(
+        &self,
+        sorties: &[SortieKeyRef],
+    ) -> Result<(GroupPlan, Vec<GroupMemberNote>), RecordsError> {
         if sorties.len() > GROUP_MAX_KEYS {
             return Err(RecordsError::SortieKeysTooMany {
                 limit: GROUP_MAX_KEYS,
@@ -630,8 +693,11 @@ impl Judgments {
             chosen.insert(key);
         }
         let chosen: Vec<SortieKey> = chosen.into_iter().collect();
-        let refused = |refusal, members| Ok(GroupJudgmentAnswer::Refused { refusal, members });
-        let bare: Vec<GroupMemberNote> = chosen.iter().map(|key| note(key, Vec::new())).collect();
+        let refused = |refusal, members| Ok((GroupPlan::Refused(refusal), members));
+        let bare: Vec<GroupMemberNote> = chosen
+            .iter()
+            .map(|key| note(key, Vec::new(), Vec::new()))
+            .collect();
         if chosen.len() < GROUP_MIN {
             return refused(GroupRefusal::GroupTooSmall { minimum: GROUP_MIN }, bare);
         }
@@ -646,38 +712,67 @@ impl Judgments {
             );
         }
 
-        let mut units = Vec::new();
+        let mut originals = Vec::new();
         let mut flights = Vec::new();
         let mut transient = false;
         for key in &chosen {
-            let for_sortie = |error| RecordsError::ForSortie {
-                device_id: key.device.as_str().to_owned(),
-                sortie_id: key.sortie.as_str().to_owned(),
-                error: Box::new(error),
-            };
-            let (member, port_failed) = self.member(key).await.map_err(for_sortie)?;
+            let (member, port_failed) = self
+                .member(key)
+                .await
+                .map_err(|error| for_sortie(key, error))?;
             transient |= port_failed;
             if member.root.is_some() {
                 flights.push(member);
             } else {
-                units.push(member);
+                originals.push(member);
             }
         }
-        if units.is_empty() {
+        if originals.is_empty() {
             return refused(GroupRefusal::GroupTooSmall { minimum: GROUP_MIN }, bare);
         }
+        let mut units: Vec<Vec<Member>> = Vec::new();
+        let mut seen = HashSet::new();
+        for member in originals {
+            if seen.contains(&member.held.row.key) {
+                continue;
+            }
+            let key = member.held.row.key.clone();
+            let (chain, chain_transient) = self
+                .resume_chain(member, GROUP_MAX + 1)
+                .await
+                .map_err(|error| for_sortie(&key, error))?;
+            transient |= chain_transient;
+            let fresh: Vec<Member> = chain
+                .into_iter()
+                .filter(|member| seen.insert(member.held.row.key.clone()))
+                .collect();
+            if !fresh.is_empty() {
+                units.push(fresh);
+            }
+        }
         units.sort_by(|a, b| {
-            (a.held.row.armed_at_ms, &a.held.row.key)
-                .cmp(&(b.held.row.armed_at_ms, &b.held.row.key))
+            (a[0].held.row.armed_at_ms, &a[0].held.row.key)
+                .cmp(&(b[0].held.row.armed_at_ms, &b[0].held.row.key))
         });
         flights.sort_by(|a, b| {
             (b.held.row.armed_at_ms, &b.held.row.key)
                 .cmp(&(a.held.row.armed_at_ms, &a.held.row.key))
         });
         let members = self.notes(&units, &chosen).await;
+        let count: usize = units.iter().map(Vec::len).sum();
+        if count > GROUP_MAX {
+            return refused(
+                GroupRefusal::GroupTooLarge {
+                    limit: GROUP_MAX,
+                    count,
+                },
+                members,
+            );
+        }
         let names = |member: &Member| vec![key_ref(&member.held.row.key)];
         if let Some(member) = units
             .iter()
+            .flatten()
             .chain(&flights)
             .find(|member| member.archived_plan().is_none())
         {
@@ -690,6 +785,7 @@ impl Judgments {
         }
         if let Some(member) = units
             .iter()
+            .flatten()
             .chain(&flights)
             .find(|member| member.camera().is_none())
         {
@@ -703,21 +799,15 @@ impl Judgments {
 
         let sources_key = self.inner.parts.ports.terrain.sources_key().await;
         let flights_total = flights.len();
-        let snapshot = self.snapshot(
-            Kind::Group,
-            units,
-            flights,
-            flights_total,
-            sources_key,
-            transient,
-        );
+        let snapshot = self.snapshot(None, units, flights, flights_total, sources_key, transient);
         if let Some(answer) = self.stored(&snapshot.input_key).await? {
-            return Ok(answer.group(members));
+            return Ok((GroupPlan::Stored(answer), members));
         }
         let reads = read_materials(&snapshot)
             .await
             .ok_or(RecordsError::RecordsUnavailable)?;
-        let unit_reads = &reads[..snapshot.units.len()];
+        let unit_members: Vec<&Member> = snapshot.unit_members().collect();
+        let unit_reads = &reads[..unit_members.len()];
         let photos: usize = reads
             .iter()
             .map(|read| read.material.shutters().len())
@@ -731,20 +821,23 @@ impl Judgments {
                 members,
             );
         }
-        if let Some(refusal) = group_shape(&snapshot.units, unit_reads) {
+        if let Some(refusal) = group_shape(&unit_members, unit_reads) {
             return refused(refusal, members);
         }
         let group_units: Vec<GroupUnit> = snapshot
             .units
             .iter()
-            .map(|member| GroupUnit {
-                plan: member.plan().map(|plan| plan.plan),
-                camera: member.camera(),
+            .map(|chain| GroupUnit {
+                plan: chain[0].plan().map(|plan| plan.plan),
+                camera: chain[0].camera(),
             })
             .collect();
         let frame = judgment_frame(&unit_reads[0].material);
         if let Some((refusal, index)) = group_refusal(&group_units, frame) {
-            let sorties = names(&snapshot.units[index]);
+            let sorties = snapshot.units[index]
+                .iter()
+                .map(|member| key_ref(&member.held.row.key))
+                .collect();
             let refusal = match refusal {
                 GeometryRefusal::GroupMemberWithoutPlan => {
                     GroupRefusal::GroupMemberWithoutPlan { sorties }
@@ -758,10 +851,7 @@ impl Judgments {
             };
             return refused(refusal, members);
         }
-        let answer = self
-            .answer(snapshot, Some(reads), self.inner.parts.answer_wait)
-            .await?;
-        Ok(answer.group(members))
+        Ok((GroupPlan::Compute(snapshot, reads), members))
     }
 
     /// Stops the prefetch task. A running computation is not stored after this returns.
@@ -914,6 +1004,8 @@ impl Judgments {
     async fn sortie_snapshot(&self, key: &SortieKey) -> Result<Snapshot, RecordsError> {
         let ports = &self.inner.parts.ports;
         let (member, mut transient) = self.member(key).await?;
+        let (chain, chain_transient) = self.resume_chain(member, RESUME_CHAIN_MAX).await?;
+        transient |= chain_transient;
         let mut flights = Vec::new();
         let mut flights_total = 0;
         match ports.reflights.flights_of(key).await {
@@ -938,8 +1030,8 @@ impl Judgments {
         }
         let sources_key = ports.terrain.sources_key().await;
         Ok(self.snapshot(
-            Kind::Sortie,
-            vec![member],
+            Some(key.clone()),
+            vec![chain],
             flights,
             flights_total,
             sources_key,
@@ -947,36 +1039,140 @@ impl Judgments {
         ))
     }
 
+    /// The battery-resume chain `member` belongs to: the held sorties of its vehicle that flew
+    /// the same upload, in arm order, at most `limit` from the first of them. Battery resume flies
+    /// one upload on, so they are neighbours in the vehicle's arm order. A sortie later than
+    /// `limit` of them, or one without a known upload, is a chain of one.
+    async fn resume_chain(
+        &self,
+        member: Member,
+        limit: usize,
+    ) -> Result<(Vec<Member>, bool), RecordsError> {
+        let (Some(upload), Some(sysid), Some(armed)) = (
+            member.upload_id(),
+            member.held.row.sysid,
+            member.held.row.armed_at_ms,
+        ) else {
+            return Ok((vec![member], false));
+        };
+        let key = member.held.row.key.clone();
+        let (before, after) = self
+            .inner
+            .parts
+            .ports
+            .index
+            .read(move |conn| resume_neighbours(conn, &key, sysid, armed, limit))
+            .await
+            .map_err(|error| unavailable(&error))?;
+        let mut transient = false;
+        let mut earlier = Vec::new();
+        for neighbour in &before {
+            match self.sibling(neighbour, upload).await? {
+                Sibling::Same(sibling, port_failed) => {
+                    transient |= port_failed;
+                    earlier.push(*sibling);
+                }
+                Sibling::Gone => {}
+                Sibling::Other => break,
+                Sibling::Unknown => {
+                    transient = true;
+                    break;
+                }
+            }
+        }
+        if earlier.len() >= limit {
+            return Ok((vec![member], transient));
+        }
+        earlier.reverse();
+        let mut chain = earlier;
+        chain.push(member);
+        for neighbour in &after {
+            if chain.len() >= limit {
+                break;
+            }
+            match self.sibling(neighbour, upload).await? {
+                Sibling::Same(sibling, port_failed) => {
+                    transient |= port_failed;
+                    chain.push(*sibling);
+                }
+                Sibling::Gone => {}
+                Sibling::Other => break,
+                Sibling::Unknown => {
+                    transient = true;
+                    break;
+                }
+            }
+        }
+        Ok((chain, transient))
+    }
+
+    async fn sibling(&self, key: &SortieKey, upload: i64) -> Result<Sibling, RecordsError> {
+        match self.member(key).await {
+            Ok((member, port_failed)) if member.upload_id() == Some(upload) => {
+                Ok(Sibling::Same(Box::new(member), port_failed))
+            }
+            Ok((member, _)) if member.transient() => Ok(Sibling::Unknown),
+            Ok(_) => Ok(Sibling::Other),
+            Err(RecordsError::SortieNotHeld) => Ok(Sibling::Gone),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A sortie's snapshot when `judged` names it, else a group's, judged for its first unit's
+    /// first sortie.
     fn snapshot(
         &self,
-        kind: Kind,
-        units: Vec<Member>,
+        judged: Option<SortieKey>,
+        units: Vec<Vec<Member>>,
         flights: Vec<Member>,
         flights_total: usize,
         sources_key: String,
         transient: bool,
     ) -> Snapshot {
         let parts = &self.inner.parts;
-        let mut members: Vec<serde_json::Value> = units.iter().map(Member::key_fields).collect();
+        let (kind, judged) = match judged {
+            Some(judged) => (Kind::Sortie, judged),
+            None => (Kind::Group, units[0][0].held.row.key.clone()),
+        };
+        let rtk_registered = kind == Kind::Sortie
+            && units
+                .iter()
+                .flatten()
+                .find(|member| member.held.row.key == judged)
+                .and_then(|member| member.held.row.sysid)
+                .is_some_and(|sysid| (parts.rtk_registered)(sysid));
+        let mut chains: Vec<serde_json::Value> = units
+            .iter()
+            .map(|chain| chain.iter().map(Member::key_fields).collect())
+            .collect();
         if kind == Kind::Group {
-            members.sort_by_key(ToString::to_string);
+            chains.sort_by_key(ToString::to_string);
         }
         let fields = serde_json::json!({
             "engine": parts.engine.version(),
             "planner": parts.ports.planner.version(),
             "kind": kind.as_str(),
-            "members": members,
+            "judged": format!("{}/{}", judged.device.as_str(), judged.sortie.as_str()),
+            "units": chains,
             "flights": flights.iter().map(Member::key_fields).collect::<Vec<_>>(),
             "flights_total": flights_total,
             "sources": sources_key,
+            "rtk_registered": rtk_registered,
         });
-        let transient = transient || units.iter().chain(&flights).any(Member::transient);
+        let transient = transient
+            || units
+                .iter()
+                .flatten()
+                .chain(&flights)
+                .any(Member::transient);
         Snapshot {
             kind,
+            judged,
             units,
             flights,
             flights_total,
             sources_key,
+            rtk_registered,
             transient,
             input_key: fingerprint(&fields),
         }
@@ -1188,7 +1384,10 @@ impl Judgments {
     async fn inputs(&self, snapshot: &Snapshot, reads: Vec<Read>) -> (JudgmentInputs, bool) {
         let ports = &self.inner.parts.ports;
         let mut reads = reads.into_iter();
-        let unit_reads: Vec<Read> = reads.by_ref().take(snapshot.units.len()).collect();
+        let unit_reads: Vec<Read> = reads
+            .by_ref()
+            .take(snapshot.unit_members().count())
+            .collect();
         let flight_reads: Vec<Read> = reads.collect();
         let ground = read_ground(
             &ports.terrain,
@@ -1215,38 +1414,38 @@ impl Judgments {
             })));
         }
         let world_capture = unit_reads.iter().any(|read| read.world_capture);
+        let mut unit_reads = unit_reads.into_iter();
         let units: Vec<PlanUnit> = snapshot
             .units
             .iter()
-            .zip(unit_reads)
-            .map(|(member, read)| PlanUnit {
-                sorties: vec![SortieFlight {
-                    sortie: member.sortie(),
-                    material: read.material,
-                }],
-                plan: member.plan(),
-                camera: member.camera(),
+            .map(|chain| {
+                let reads: Vec<Read> = unit_reads.by_ref().take(chain.len()).collect();
+                PlanUnit {
+                    sorties: chain
+                        .iter()
+                        .zip(reads)
+                        .map(|(member, read)| SortieFlight {
+                            sortie: member.sortie(),
+                            material: read.material,
+                        })
+                        .collect(),
+                    plan: chain[0].plan(),
+                    camera: chain[0].camera(),
+                }
             })
             .collect();
-        let first = &snapshot.units[0];
-        let rtk_registered = snapshot.kind == Kind::Sortie
-            && first
-                .held
-                .row
-                .sysid
-                .is_some_and(|sysid| (self.inner.parts.rtk_registered)(sysid));
         let reflights = (snapshot.flights_total > 0 || !flights.is_empty()).then(|| Reflights {
             total: snapshot.flights_total.max(flights.len()),
             flights,
         });
         let inputs = JudgmentInputs {
-            sortie: first.sortie(),
+            sortie: sortie_ref(&snapshot.judged),
             units,
             grouped: snapshot.kind == Kind::Group,
             ground: ground.surface(),
             reinspection_layout: None,
             georeferencing: None,
-            rtk_registered,
+            rtk_registered: snapshot.rtk_registered,
             reflights,
             world_capture,
         };
@@ -1351,22 +1550,33 @@ impl Judgments {
         }
     }
 
-    /// Notes of the group's plan units: who of each sortie's reinspection flights the request left
-    /// out.
-    async fn notes(&self, units: &[Member], chosen: &[SortieKey]) -> Vec<GroupMemberNote> {
-        let mut notes = Vec::with_capacity(units.len());
-        for member in units {
-            let key = &member.held.row.key;
-            let outside = match self.inner.parts.ports.reflights.flights_of(key).await {
-                Ok(found) => found
-                    .judged
-                    .iter()
-                    .filter(|flight| !chosen.contains(flight))
-                    .map(|flight| flight.sortie.as_str().to_owned())
-                    .collect(),
-                Err(PortFailed) => Vec::new(),
-            };
-            notes.push(note(key, outside));
+    /// Notes of the chosen sorties of the group's units: the resume siblings the server added
+    /// to each, and which of its reinspection flights the request left out.
+    async fn notes(&self, units: &[Vec<Member>], chosen: &[SortieKey]) -> Vec<GroupMemberNote> {
+        let mut notes = Vec::new();
+        for chain in units {
+            let expanded: Vec<String> = chain
+                .iter()
+                .map(|member| &member.held.row.key)
+                .filter(|key| !chosen.contains(key))
+                .map(|key| key.sortie.as_str().to_owned())
+                .collect();
+            for member in chain
+                .iter()
+                .filter(|member| chosen.contains(&member.held.row.key))
+            {
+                let key = &member.held.row.key;
+                let outside = match self.inner.parts.ports.reflights.flights_of(key).await {
+                    Ok(found) => found
+                        .judged
+                        .iter()
+                        .filter(|flight| !chosen.contains(flight))
+                        .map(|flight| flight.sortie.as_str().to_owned())
+                        .collect(),
+                    Err(PortFailed) => Vec::new(),
+                };
+                notes.push(note(key, expanded.clone(), outside));
+            }
         }
         notes
     }
@@ -1378,8 +1588,14 @@ impl Judgments {
             if *stopping.borrow() {
                 return;
             }
-            let next = lock(&self.inner.queue).keys.front().cloned();
-            let Some(next) = next else {
+            let work = {
+                let queue = lock(&self.inner.queue);
+                match queue.keys.front() {
+                    Some(next) => Some(Work::Sortie(next.clone())),
+                    None => (!queue.groups.is_empty()).then_some(Work::Groups),
+                }
+            };
+            let Some(work) = work else {
                 tokio::select! {
                     () = self.inner.wake.notified() => {}
                     _ = stopping.changed() => {}
@@ -1395,14 +1611,77 @@ impl Judgments {
                 }
                 continue;
             }
-            {
-                let mut queue = lock(&self.inner.queue);
-                queue.keys.pop_front();
-                queue.queued.remove(&next);
+            match work {
+                Work::Sortie(next) => {
+                    {
+                        let mut queue = lock(&self.inner.queue);
+                        queue.keys.pop_front();
+                        queue.queued.remove(&next);
+                    }
+                    tokio::select! {
+                        () = self.prefetch_one(&next) => {}
+                        _ = stopping.changed() => return,
+                    }
+                }
+                Work::Groups => {
+                    let fresh = std::mem::take(&mut lock(&self.inner.queue).groups);
+                    tokio::select! {
+                        () = self.prefetch_groups(&fresh) => {}
+                        _ = stopping.changed() => return,
+                    }
+                }
             }
-            tokio::select! {
-                () = self.prefetch_one(&next) => {}
-                _ = stopping.changed() => return,
+        }
+    }
+
+    /// The old `concurrent_group_refs`: each sortie's group is the sorties among the
+    /// [`CONCURRENT_SCAN`] newest whose armed windows overlap its own, a formation that flew
+    /// together. Only sorties indexed since start count, as a start queues no backlog. Each
+    /// distinct group of two or more is judged once; a refused one is skipped.
+    async fn prefetch_groups(&self, fresh: &BTreeSet<SortieKey>) {
+        let start_mark = self.inner.start_mark;
+        let recent = self
+            .inner
+            .parts
+            .ports
+            .index
+            .read(move |conn| recent_windows(conn, start_mark))
+            .await;
+        let recent = match recent {
+            Ok(recent) => recent,
+            Err(error) => {
+                tracing::warn!(%error, "concurrent groups not prefetched");
+                return;
+            }
+        };
+        let mut groups = BTreeSet::new();
+        for key in fresh {
+            let Some((_, armed, disarmed)) = recent.iter().find(|(held, ..)| held == key) else {
+                continue;
+            };
+            let together: Vec<SortieKey> = recent
+                .iter()
+                .filter(|(_, a, d)| a < disarmed && armed < d)
+                .map(|(held, ..)| held.clone())
+                .collect();
+            if together.len() >= GROUP_MIN {
+                groups.insert(together);
+            }
+        }
+        for together in groups {
+            let refs: Vec<SortieKeyRef> = together.iter().map(key_ref).collect();
+            match self.group_plan(&refs).await {
+                Ok((GroupPlan::Compute(snapshot, reads), _)) => {
+                    if let Ok(job) = self.job(snapshot, Some(reads)) {
+                        let mut done = job.done.subscribe();
+                        let _ = done.wait_for(Option::is_some).await;
+                    }
+                }
+                Ok((GroupPlan::Stored(_), _)) => {}
+                Ok((GroupPlan::Refused(refusal), _)) => {
+                    tracing::info!(?refusal, "a concurrent group is not prefetched");
+                }
+                Err(error) => tracing::warn!(?error, "a concurrent group is not prefetched"),
             }
         }
     }
@@ -1447,13 +1726,101 @@ fn key_ref(key: &SortieKey) -> SortieKeyRef {
     }
 }
 
-fn note(key: &SortieKey, outside: Vec<String>) -> GroupMemberNote {
+fn note(key: &SortieKey, expanded: Vec<String>, outside: Vec<String>) -> GroupMemberNote {
     GroupMemberNote {
         device_id: key.device.as_str().to_owned(),
         sortie_id: key.sortie.as_str().to_owned(),
-        expanded_sortie_ids: Vec::new(),
+        expanded_sortie_ids: expanded,
         reinspection_flights_not_in_group: outside,
     }
+}
+
+fn for_sortie(key: &SortieKey, error: RecordsError) -> RecordsError {
+    RecordsError::ForSortie {
+        device_id: key.device.as_str().to_owned(),
+        sortie_id: key.sortie.as_str().to_owned(),
+        error: Box::new(error),
+    }
+}
+
+/// The sorties of `key`'s vehicle on its device next to it in arm order (ties by sortie id):
+/// up to `limit` before it, newest first, and `limit - 1` after it, oldest first.
+fn resume_neighbours(
+    conn: &simi_store::rusqlite::Connection,
+    key: &SortieKey,
+    sysid: Sysid,
+    armed_at_ms: i64,
+    limit: usize,
+) -> Result<(Vec<SortieKey>, Vec<SortieKey>), StoreError> {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let side = |sql: &str, limit: i64| -> Result<Vec<SortieKey>, StoreError> {
+        let mut statement = conn.prepare(sql)?;
+        let ids = statement.query_map(
+            params![
+                key.device.as_str(),
+                sysid.get(),
+                armed_at_ms,
+                key.sortie.as_str(),
+                limit
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut keys = Vec::new();
+        for id in ids {
+            if let Some(sortie) = SortieId::parse(&id?) {
+                keys.push(SortieKey {
+                    device: key.device.clone(),
+                    sortie,
+                });
+            }
+        }
+        Ok(keys)
+    };
+    let before = side(
+        "SELECT sortie_id FROM sorties
+         WHERE device_id = ?1 AND sysid = ?2 AND (armed_at_ms, sortie_id) < (?3, ?4)
+         ORDER BY armed_at_ms DESC, sortie_id DESC LIMIT ?5",
+        limit,
+    )?;
+    let after = side(
+        "SELECT sortie_id FROM sorties
+         WHERE device_id = ?1 AND sysid = ?2 AND (armed_at_ms, sortie_id) > (?3, ?4)
+         ORDER BY armed_at_ms, sortie_id LIMIT ?5",
+        limit.saturating_sub(1),
+    )?;
+    Ok((before, after))
+}
+
+/// The armed windows of the [`CONCURRENT_SCAN`] newest held sorties indexed above `mark`, by
+/// arm time.
+fn recent_windows(
+    conn: &simi_store::rusqlite::Connection,
+    mark: i64,
+) -> Result<Vec<(SortieKey, i64, i64)>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT device_id, sortie_id, armed_at_ms, disarmed_at_ms FROM sorties
+         WHERE indexed_at_ms > ?1 AND armed_at_ms IS NOT NULL AND disarmed_at_ms IS NOT NULL
+         ORDER BY armed_at_ms DESC, device_id DESC, sortie_id DESC LIMIT ?2",
+    )?;
+    let rows = statement.query_map(
+        params![mark, i64::try_from(CONCURRENT_SCAN).unwrap_or(i64::MAX)],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        },
+    )?;
+    let mut windows = Vec::new();
+    for row in rows {
+        let (device, sortie, armed, disarmed) = row?;
+        if let Some((device, sortie)) = DeviceId::parse(&device).zip(SortieId::parse(&sortie)) {
+            windows.push((SortieKey { device, sortie }, armed, disarmed));
+        }
+    }
+    Ok(windows)
 }
 
 /// Every member's material, read on a blocking thread, units first.
@@ -1595,7 +1962,7 @@ const M_PER_DEG_LAT: f64 = 111_320.0;
 
 /// The old `_refuse_shape`: path boxes chained by [`GROUP_CHAIN_M`] into one, and the whole
 /// diagonal inside [`GROUP_EXTENT_LIMIT_M`].
-fn group_shape(units: &[Member], reads: &[Read]) -> Option<GroupRefusal> {
+fn group_shape(units: &[&Member], reads: &[Read]) -> Option<GroupRefusal> {
     let boxes: Vec<Option<Bounds>> = reads
         .iter()
         .map(|read| Bounds::of(&read.material))

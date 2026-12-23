@@ -138,6 +138,21 @@ impl Member {
         self.cameras().and_then(capture_camera)
     }
 
+    /// The upload an own sortie flew its plan from. Battery-resume sorties share it.
+    pub(crate) fn upload_id(&self) -> Option<i64> {
+        match &self.source {
+            Source::Own {
+                upload:
+                    FlownUpload {
+                        plan: FlownPlanAnswer::Flown(_),
+                        upload_id,
+                    },
+                ..
+            } => *upload_id,
+            Source::Own { .. } | Source::Imported(_) => None,
+        }
+    }
+
     /// A live port could not answer: an answer that read it is not stored.
     pub(crate) fn transient(&self) -> bool {
         matches!(
