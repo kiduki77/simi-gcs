@@ -8,8 +8,11 @@
 //!
 //! Cost is counted the way G4-34 counts it (`ops-mission/src/reshoot/judge.rs`): a view is a
 //! [`VIEW_LINE_M`] pass with a photo every [`TRIGGER_M`], a strip one photo every `spacing_m`, and
-//! the path runs through every pass end in request order at [`PLANNING_SPEED_MPS`]. The altitude
-//! ceiling is G4-34's to judge.
+//! the path runs through every pass end in request order at [`PLANNING_SPEED_MPS`]. Heights are
+//! held to the budget's range where G4-34 measures them, at every pass end: a view or a strip
+//! flies its planned height above the highest ground under its pass, and is left out when the
+//! lowest ground falls more than the range's ceiling below it. The altitude limit is G4-34's to
+//! judge.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -433,24 +436,40 @@ impl Planner<'_> {
             .collect()
     }
 
+    /// The height of a view pass through `at` along `heading_deg`, the way a strip gets its own:
+    /// `agl` over the highest ground under the pass, or `None` when the lowest ground then lies
+    /// more than the budget's ceiling below it.
+    fn view_height(&self, at: Vec2, heading_deg: f64) -> Option<f64> {
+        let (s, co) = heading_deg.to_radians().sin_cos();
+        let half = VIEW_LINE_M / 2.0;
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for d in [-half, 0.0, half] {
+            let g = self.ground_at([at[0] + d * s, at[1] + d * co])?;
+            (low, high) = (low.min(g), high.max(g));
+        }
+        let h = high + self.agl;
+        (h - low <= self.max_agl + 1e-6).then_some(h)
+    }
+
     /// A nadir view over the centre and four obliques looking at it from each side.
     fn local_grid(&self, place: &Place) -> Option<Candidate> {
         let c = place.centre;
         let ch = place.centroid.h_ellipsoid_m;
         let pitch = self.weights.plan.oblique_pitch_deg;
         let offset = self.agl / pitch.to_radians().abs().tan();
+        let nadir = self.view_height(c, 0.0)?;
         let mut views = vec![ViewRequest {
-            position: geo_point3(from_utmk(Utmk { x: c[0], y: c[1] }), ch + self.agl),
+            position: geo_point3(from_utmk(Utmk { x: c[0], y: c[1] }), nadir),
             look: Look {
                 heading_deg: 0.0,
                 pitch_deg: -90.0,
             },
-            gsd_m_per_px: round(self.agl / self.camera.intr.fx(), 6),
+            gsd_m_per_px: round((nadir - ch) / self.camera.intr.fx(), 6),
         }];
         for heading in LOOK_HEADINGS_DEG {
             let (s, co) = heading.to_radians().sin_cos();
             let at = [c[0] - offset * s, c[1] - offset * co];
-            let h = self.ground_at(at)? + self.agl;
+            let h = self.view_height(at, heading)?;
             let drop = h - ch;
             let pitch = (-drop.atan2(offset).to_degrees())
                 .clamp(*GIMBAL_PITCH_DEG.start(), *GIMBAL_PITCH_DEG.end());
