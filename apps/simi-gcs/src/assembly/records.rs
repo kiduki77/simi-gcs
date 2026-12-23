@@ -2,7 +2,7 @@
 //! `ops-records` reaches through its ports, over the paired agent's signed client and put in the
 //! index's terms.
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,12 +16,15 @@ use fleet_agent::sorties::{
 };
 use fleet_agent::{AgentError, FleetAgent, PairedAgent};
 use fleet_registry::Payloads;
-use fleet_registry::Registry;
+use fleet_registry::{Registry, Tristate};
+use ops_api::lineage::{self, LineageNode};
 use ops_api::{AnchorFeed, ClockAnchor, Sysid, VehicleOrigin, VehicleStates};
 use ops_mission::library::MissionKey;
 use ops_mission::patrol::PatrolLap;
+use ops_mission::plan::PlanPoint;
 use ops_mission::safety::FirmwareName;
-use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm, patrol_uploads};
+use ops_mission::survey::{AreaSurvey, SurveyPattern, plan_area_survey};
+use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm, patrol_uploads, uploads_of};
 use ops_records::archive_io::{
     ArchiveParts, ArchiveSigner, ArchivedCamera, ContextPort, Firmware, FlownPlan, FlownPlanAnswer,
     FlownUpload, MissionItem, PlanSource, STAGING_DIR, SortieArchives, TransferLimits,
@@ -32,10 +35,19 @@ use ops_records::cache::{
 };
 use ops_records::capture_join::AnchorLog;
 use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
-use ops_records::clearance::ClearanceStep;
+use ops_records::clearance::{ClearanceStep, SortieTerrain};
 use ops_records::delete::{DeletionParts, Deletions, ReleaseReaders};
 use ops_records::field_analysis::FieldAnalyses;
-use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
+use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId, SortieKey};
+use ops_records::judgment::inputs::{
+    FleetAnswer, FleetFlight, FleetPiece, FleetRequest, FleetZone, ReinspectionPlanner,
+    ReshootFlight,
+};
+use ops_records::judgment::service::{
+    JudgmentParts, JudgmentPlanner, JudgmentPorts, Judgments, PortFailed, REFLIGHTS_JUDGED,
+    REFLIGHTS_READ, ReflightKeys, ReflightsPort,
+};
+use ops_records::judgment::vocabulary::ReinspectionPlanReason;
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
     OfferedSortie, OfferedSorties, RejectedOffer,
@@ -54,6 +66,7 @@ use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::{Delivery, Fleet, LogYield, VehicleEvent, VehicleEventKind};
 use simi_http::BoxFuture;
 use simi_identity::{GcsIdentity, RecordDomain};
+use simi_store::lineage::NodeKey;
 use simi_store::{Store, StoreError};
 use tokio::sync::{broadcast, mpsc};
 
@@ -186,11 +199,7 @@ pub async fn sortie_archives(
     SortieArchives::open(ArchiveParts {
         retrievals: retrievals.clone(),
         signer: Arc::new(GcsSigner(identity)),
-        context: Arc::new(GcsContext {
-            payloads: Payloads::new(registry.clone(), Arc::new(catalog.clone())),
-            catalog: catalog.clone(),
-            uploads: store.clone(),
-        }),
+        context: sortie_context(store, registry, catalog),
         staging: var.join(STAGING_DIR),
         software_version: env!("CARGO_PKG_VERSION").to_owned(),
         limits: TransferLimits::default(),
@@ -198,6 +207,20 @@ pub async fn sortie_archives(
         hooks: None,
     })
     .await
+}
+
+/// What this GCS knows of its own vehicles' sorties, from the registry's mounts and the mission
+/// uploads in `store`.
+pub fn sortie_context(
+    store: &Store,
+    registry: &Registry,
+    catalog: &Catalog,
+) -> Arc<dyn ContextPort> {
+    Arc::new(GcsContext {
+        payloads: Payloads::new(registry.clone(), Arc::new(catalog.clone())),
+        catalog: catalog.clone(),
+        uploads: store.clone(),
+    })
 }
 
 /// The GCS key as the archive signs with it.
@@ -376,6 +399,329 @@ impl PatrolUploads for RoutePatrols {
                     .collect(),
             )
         })
+    }
+}
+
+/// The capture judgment service over the archive, the derived cache and this GCS's mission
+/// records. Its prefetch waits while the background guard blocks.
+pub async fn start_judgments(
+    store: &Store,
+    var: &Path,
+    registry: &Registry,
+    catalog: &Catalog,
+    ops: &Ops,
+    cache: &SortieCache,
+    terrain: Arc<dyn SortieTerrain>,
+) -> Result<Judgments, StoreError> {
+    let mut parts = JudgmentParts::new(JudgmentPorts {
+        index: store.clone(),
+        cache: cache.clone(),
+        archive: Archive::new(var.join(ARCHIVE_DIR)),
+        context: sortie_context(store, registry, catalog),
+        terrain,
+        reflights: Arc::new(GcsReflights(store.clone())),
+        planner: Arc::new(ReshootPlanner),
+        guard: ops.guard.clone(),
+        registered: registered(registry),
+    });
+    let roster = registry.subscribe();
+    parts.rtk_registered = Arc::new(move |sysid| {
+        roster
+            .borrow()
+            .get(&sysid)
+            .is_some_and(|vehicle| vehicle.hardware.rtk == Tristate::Yes)
+    });
+    Judgments::start(parts).await
+}
+
+/// Both wakes, the filler's first.
+pub fn chained(
+    first: Arc<dyn Fn() + Send + Sync>,
+    second: Arc<dyn Fn() + Send + Sync>,
+) -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(move || {
+        first();
+        second();
+    })
+}
+
+/// Reinspection flights as `gcs.db` holds them (design G6-09 §5): the root of a flight through
+/// the `reinspects` edge on revision 1 of the mission key it flew, and the flights of a root
+/// through the uploads of each mission key that edge names, at any revision.
+pub struct GcsReflights(pub Store);
+
+impl GcsReflights {
+    /// The mission key the held sortie flew, as its upload records tell it.
+    async fn flown_key(&self, flight: &SortieKey) -> Result<Option<String>, PortFailed> {
+        let wanted = flight.clone();
+        let row = self
+            .0
+            .read(move |conn| index::get(conn, &wanted))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "the sortie index is unreadable");
+                PortFailed
+            })?;
+        let Some((sysid, armed_at_ms)) =
+            row.and_then(|held| held.row.sysid.zip(held.row.armed_at_ms))
+        else {
+            return Ok(None);
+        };
+        match mission_at_arm(&self.0, sysid, armed_at_ms).await {
+            Ok(MissionAtArm::Uploaded(held)) => Ok(Some(held.library_key)),
+            Ok(MissionAtArm::NoUpload | MissionAtArm::Unknown) => Ok(None),
+            Err(error) => {
+                tracing::warn!(%error, "the mission uploads are unreadable");
+                Err(PortFailed)
+            }
+        }
+    }
+}
+
+fn sortie_node(key: &SortieKey) -> Option<NodeKey> {
+    let sortie = lineage::Sortie::new(key.device.as_str(), key.sortie.as_str())?;
+    NodeKey::parse(&LineageNode::Sortie(sortie).key())
+}
+
+fn revision_node(key: &str, revision: u32) -> Option<NodeKey> {
+    let revision = lineage::MissionRevision::new(key, NonZeroU32::new(revision)?)?;
+    NodeKey::parse(&LineageNode::MissionRevision(revision).key())
+}
+
+/// The sortie a `sortie:<device>.<sortie>` node names.
+fn node_sortie(node: &str) -> Option<SortieKey> {
+    let (kind, id) = node.split_once(':')?;
+    let (device, sortie) = id.split_once('.')?;
+    (kind == "sortie").then_some(())?;
+    Some(SortieKey {
+        device: DeviceId::parse(device)?,
+        sortie: SortieId::parse(sortie)?,
+    })
+}
+
+/// The mission key of a `mission_revision:<key>.<revision>` node.
+fn node_mission_key(node: &str) -> Option<&str> {
+    let (kind, id) = node.split_once(':')?;
+    (kind == "mission_revision").then_some(())?;
+    id.split_once('.').map(|(key, _)| key)
+}
+
+const REINSPECTS: &str = "reinspects";
+
+impl ReflightsPort for GcsReflights {
+    fn root_of(&self, flight: &SortieKey) -> BoxFuture<'_, Result<Option<SortieKey>, PortFailed>> {
+        let flight = flight.clone();
+        Box::pin(async move {
+            let Some(key) = self.flown_key(&flight).await? else {
+                return Ok(None);
+            };
+            let Some(first) = revision_node(&key, 1) else {
+                return Ok(None);
+            };
+            let edges = self
+                .0
+                .read(move |conn| simi_store::lineage::ancestors(conn, &[(first.clone(), 0)], 0))
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the lineage is unreadable");
+                    PortFailed
+                })?;
+            Ok(edges
+                .iter()
+                .filter(|edge| edge.relation == REINSPECTS)
+                .find_map(|edge| node_sortie(&edge.parent)))
+        })
+    }
+
+    fn flights_of(&self, root: &SortieKey) -> BoxFuture<'_, Result<ReflightKeys, PortFailed>> {
+        let root = root.clone();
+        Box::pin(async move {
+            let Some(node) = sortie_node(&root) else {
+                return Ok(ReflightKeys::default());
+            };
+            let found = self
+                .0
+                .read(move |conn| {
+                    let mut keys = Vec::new();
+                    for edge in simi_store::lineage::children(conn, &node, REFLIGHTS_READ)? {
+                        let key = node_mission_key(&edge.child).and_then(MissionKey::parse);
+                        if edge.relation == REINSPECTS
+                            && let Some(key) = key
+                            && !keys.contains(&key)
+                        {
+                            keys.push(key);
+                        }
+                    }
+                    let mut windows = Vec::new();
+                    for key in &keys {
+                        windows.extend(uploads_of(conn, key)?);
+                    }
+                    let mut flights: Vec<(i64, SortieKey)> = index::rows(conn)?
+                        .into_iter()
+                        .filter(|row| row.key != root)
+                        .filter_map(|row| {
+                            let (sysid, armed) = row.sysid.zip(row.armed_at_ms)?;
+                            windows
+                                .iter()
+                                .any(|window| {
+                                    window.sysid == sysid
+                                        && window.finished_at_ms <= armed
+                                        && window.until_ms.is_none_or(|until| armed < until)
+                                })
+                                .then_some((armed, row.key))
+                        })
+                        .collect();
+                    flights.sort_by(|a, b| b.cmp(a));
+                    flights.truncate(REFLIGHTS_READ);
+                    Ok::<_, StoreError>(flights)
+                })
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the reinspection flights are unreadable");
+                    PortFailed
+                })?;
+            Ok(ReflightKeys {
+                total: found.len(),
+                judged: found
+                    .into_iter()
+                    .take(REFLIGHTS_JUDGED)
+                    .map(|(_, key)| key)
+                    .collect(),
+            })
+        })
+    }
+}
+
+/// The reshoot route of one vehicle: the survey planner's lines over each zone, nearest zone
+/// first from home, flown at the cruise speed from home and back. Several vehicles sharing the
+/// zones are not planned here: multi-vehicle reinspection is a follow-up (design G6-09 §8).
+pub struct ReshootPlanner;
+
+/// The cruise, climb and descent speeds the old multirotor estimate assumes.
+const CRUISE_M_S: f64 = 10.0;
+const CLIMB_M_S: f64 = 3.0;
+const DESCENT_M_S: f64 = 1.5;
+
+/// The survey lines over a `(lon, lat)` ring, as `(lon, lat)` points in flight order.
+fn reshoot_lines(
+    ring: &[(f64, f64)],
+    altitude_m: f64,
+    line_spacing_m: f64,
+    angle_deg: f64,
+    photo_distance_m: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let planned = plan_area_survey(&AreaSurvey {
+        survey_id: "reshoot".to_owned(),
+        area: ring
+            .iter()
+            .map(|&(lon, lat)| PlanPoint {
+                lat_deg: lat,
+                lon_deg: lon,
+            })
+            .collect(),
+        angle_deg,
+        pattern: SurveyPattern::Spacing {
+            alt_m: altitude_m,
+            line_spacing_m,
+            photo_distance_m: Some(photo_distance_m),
+        },
+    })
+    .ok()?;
+    let points: Vec<(f64, f64)> = planned
+        .lines
+        .segments
+        .iter()
+        .flat_map(|segment| segment.points.iter().map(|p| (p.lon_deg, p.lat_deg)))
+        .collect();
+    (!points.is_empty()).then_some(points)
+}
+
+/// Metres between two `(lon, lat)` points on the local plane.
+fn ground_m(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let scale = 111_320.0 * ((a.1 + b.1) / 2.0).to_radians().cos();
+    ((b.0 - a.0) * scale).hypot((b.1 - a.1) * 111_320.0)
+}
+
+fn route_minutes(path: &[(f64, f64)], altitude_m: f64, speed_m_s: f64) -> f64 {
+    let length: f64 = path.windows(2).map(|leg| ground_m(leg[0], leg[1])).sum();
+    (length / speed_m_s + altitude_m / CLIMB_M_S + altitude_m / DESCENT_M_S) / 60.0
+}
+
+impl ReinspectionPlanner for ReshootPlanner {
+    fn route_minutes(&self, ring: &[(f64, f64)], flight: &ReshootFlight) -> Option<f64> {
+        let lines = reshoot_lines(
+            ring,
+            flight.altitude_m,
+            flight.line_spacing_m,
+            flight.angle_deg,
+            flight.photo_distance_m,
+        )?;
+        let path: Vec<(f64, f64)> = std::iter::once(flight.home)
+            .chain(lines)
+            .chain(std::iter::once(flight.home))
+            .collect();
+        let speed = flight.speed_m_s.unwrap_or(CRUISE_M_S);
+        Some(route_minutes(&path, flight.altitude_m, speed))
+    }
+
+    fn plan_fleet(&self, request: &FleetRequest<'_>) -> FleetAnswer {
+        let ([home], false) = (request.homes.as_slice(), request.zones.is_empty()) else {
+            return FleetAnswer::Rejected(ReinspectionPlanReason::PlannerRejected);
+        };
+        let mut left: Vec<(&FleetZone, Vec<(f64, f64)>)> = Vec::new();
+        for zone in &request.zones {
+            let Some(lines) = reshoot_lines(
+                &zone.ring,
+                zone.altitude_m,
+                zone.line_spacing_m,
+                zone.angle_deg,
+                zone.photo_distance_m,
+            ) else {
+                return FleetAnswer::Rejected(ReinspectionPlanReason::PlannerRejected);
+            };
+            left.push((zone, lines));
+        }
+        let mut at = *home;
+        let mut path = vec![*home];
+        let mut pieces = Vec::with_capacity(left.len());
+        let mut altitude_m: f64 = 0.0;
+        while !left.is_empty() {
+            let nearest = (0..left.len())
+                .min_by(|&a, &b| ground_m(at, left[a].1[0]).total_cmp(&ground_m(at, left[b].1[0])))
+                .unwrap_or(0);
+            let (zone, lines) = left.remove(nearest);
+            let (entry, exit) = (lines[0], lines[lines.len() - 1]);
+            path.extend(&lines);
+            at = exit;
+            altitude_m = altitude_m.max(zone.altitude_m);
+            pieces.push(FleetPiece {
+                number: zone.number,
+                ring: zone.ring.clone(),
+                entry,
+                exit,
+                approach: true,
+                depart: true,
+                altitude_m: zone.altitude_m,
+            });
+        }
+        path.push(*home);
+        let speed_m_s = request.speed_m_s.unwrap_or(CRUISE_M_S);
+        FleetAnswer::Planned(vec![FleetFlight {
+            vehicle: 0,
+            layer_m: None,
+            pieces,
+            minutes: route_minutes(&path, altitude_m, speed_m_s),
+            return_to: None,
+            speed_m_s,
+            launch_rank: 1,
+            landing_rank: 1,
+        }])
+    }
+}
+
+impl JudgmentPlanner for ReshootPlanner {
+    fn version(&self) -> String {
+        "reshoot-one-vehicle/1".to_owned()
     }
 }
 
@@ -1700,5 +2046,103 @@ mod tests {
         assert_eq!(items[1]["param2"], 2.0);
         assert!(items[1]["param4"].is_null(), "leave as is: {card}");
         assert_eq!(items[1]["x"], 375_010_000);
+    }
+
+    fn held_sortie(sortie: &str, sysid: u8, armed_at_ms: i64) -> index::IndexedSortie {
+        index::IndexedSortie {
+            row: index::SortieIndexRow {
+                key: index::SortieKey {
+                    device: DeviceId::parse(DEVICE).unwrap(),
+                    sortie: SortieId::parse(sortie).unwrap(),
+                },
+                generation: NonZeroU64::MIN,
+                origin: ops_records::RecordOrigin::Real,
+                sysid: Some(Sysid::new(sysid).unwrap()),
+                armed_at_ms: Some(armed_at_ms),
+                disarmed_at_ms: Some(armed_at_ms + 600_000),
+                end: EndReason::Disarm,
+                holding: index::Holding::All,
+                archive: index::ArchiveState::Ok,
+            },
+            files: Vec::new(),
+        }
+    }
+
+    /// Design G6-09 S7b: the edge sits on revision 1 of the mission key, the operator saved
+    /// revision 2, and the flight of revision 2 still finds its root and is found from it.
+    #[tokio::test]
+    async fn a_reflight_of_an_edited_revision_attaches_to_its_root() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[
+                simi_http::MIGRATIONS,
+                catalog::MIGRATIONS,
+                fleet_registry::MIGRATIONS,
+                ops_mission::MIGRATIONS,
+                ops_records::MIGRATIONS,
+                simi_store::lineage::MIGRATIONS,
+            ])
+            .await
+            .unwrap();
+        let root_armed = 1_765_188_900_000;
+        let uploaded = root_armed + 3_600_000;
+        let root = held_sortie(SORTIE, 3, root_armed);
+        let before = held_sortie("4-20261208T104500Z", 4, uploaded - 60_000);
+        let flight = held_sortie("4-20261208T111500Z", 4, uploaded + 60_000);
+        let (root_key, flight_key) = (root.row.key.clone(), flight.row.key.clone());
+        let edge = (
+            revision_node(KEY, 1).unwrap(),
+            sortie_node(&root_key).unwrap(),
+        );
+        let wire = json!([
+            {"seq": 0, "frame": 0, "command": 16, "current": 0, "autocontinue": 1,
+             "param1": 0.0, "param2": 0.0, "param3": 0.0, "param4": 0.0,
+             "x": 375_000_000, "y": 1_274_400_000, "z": 100.0},
+        ]);
+        store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO mission_uploads (sysid, library_key, revision, actor, \
+                     started_at_ms, finished_at_ms, outcome, record_json, wire_json) \
+                     VALUES (4, ?1, 2, 'operator', ?2, ?3, 'uploaded', ?4, ?5)",
+                    simi_store::rusqlite::params![
+                        KEY,
+                        uploaded - 2_000,
+                        uploaded,
+                        json!({"firmware": "ardupilot"}).to_string(),
+                        wire.to_string(),
+                    ],
+                )?;
+                for sortie in [&root, &before, &flight] {
+                    index::put(tx, sortie, 0)?;
+                }
+                simi_store::lineage::link(tx, &edge.0, &edge.1, REINSPECTS, 0)?;
+                Ok::<_, index::PutError>(())
+            })
+            .await
+            .unwrap();
+
+        let reflights = GcsReflights(store);
+        assert_eq!(
+            reflights.root_of(&flight_key).await,
+            Ok(Some(root_key.clone())),
+            "a flight of revision 2 reaches the root through the edge on revision 1"
+        );
+        assert_eq!(
+            reflights.root_of(&root_key).await,
+            Ok(None),
+            "the root flew no reinspection mission"
+        );
+        assert_eq!(
+            reflights.flights_of(&root_key).await,
+            Ok(ReflightKeys {
+                judged: vec![flight_key],
+                total: 1,
+            }),
+            "the root's flights are found by key at any revision; the sortie armed before the \
+             upload is not one"
+        );
     }
 }

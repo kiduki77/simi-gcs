@@ -181,6 +181,10 @@ pub(super) enum Bracket<'a> {
 }
 
 impl Channel {
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
     /// `(key, values)` on the shutter's clock, in key order.
     fn keyed(&self, at: Clock) -> (i128, Keyed<'_>) {
         let (at, key): (i128, fn(&Sample) -> Option<i128>) = match at {

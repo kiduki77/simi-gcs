@@ -13,6 +13,7 @@ mod geoid;
 mod samples;
 mod table;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use catalog_api::{CameraSpec, PartDetail, PartSpec, Shutter};
@@ -266,7 +267,7 @@ fn pitch_below_deg(q: [f64; 4]) -> f64 {
     down.clamp(-1.0, 1.0).asin().to_degrees()
 }
 
-fn multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     let [aw, ax, ay, az] = a;
     let [bw, bx, by, bz] = b;
     [
@@ -410,6 +411,15 @@ fn score_f32(score: f64) -> f32 {
     }
 }
 
+/// The clock a shutter stamp counts on, `None` when no channel shares it.
+fn clock_of(stamp: &ShutterStamp) -> Option<Clock> {
+    match stamp.domain {
+        Domain::FcBoot => u64::try_from(stamp.t_ns).ok().map(Clock::Fc),
+        Domain::GpsUtc | Domain::CompanionRealtime => Some(Clock::Utc(stamp.t_ns)),
+        Domain::Other => None,
+    }
+}
+
 /// One record before its `seq` is known.
 fn record(
     input: &JoinInput,
@@ -445,11 +455,7 @@ fn record(
         .or(photo_exif.taken_utc_ns);
     let time = capture_time(timing, stamp, camera_clock, &mut reasons);
 
-    let clock = stamp.and_then(|stamp| match stamp.domain {
-        Domain::FcBoot => u64::try_from(stamp.t_ns).ok().map(Clock::Fc),
-        Domain::GpsUtc | Domain::CompanionRealtime => Some(Clock::Utc(stamp.t_ns)),
-        Domain::Other => None,
-    });
+    let clock = stamp.and_then(clock_of);
     let pose = pose(samples, clock, &mut reasons);
 
     let camera_ref = match camera {
@@ -652,6 +658,47 @@ pub fn join(input: &JoinInput) -> Result<CaptureSet, JoinError> {
         records,
         calibrations,
     })
+}
+
+/// Where the channels place one shutter of the log, as [`join`] places a photo's shutter.
+#[derive(Debug, Clone)]
+pub(crate) struct PlacedShutter {
+    pub time: Option<CaptureTime>,
+    pub position: Option<MeasuredPosition>,
+    pub alt_rel_m: Option<f64>,
+    pub attitude: Option<MeasuredAttitude>,
+    /// The GNSS quality sample at or before the shutter, no older than [`GNSS_STALE_NS`].
+    pub gnss: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Every shutter of the log by its number, placed with the clock anchors and channels [`join`]
+/// reads, and whether the sortie holds gimbal samples. Blocking; run it on a blocking thread.
+pub(crate) fn place_shutters(
+    input: &JoinInput,
+) -> Result<(BTreeMap<u32, PlacedShutter>, bool), JoinError> {
+    let files = SortieFiles::read(&input.dir, &input.sortie)?;
+    let samples = Samples::read(&input.dir, &input.sortie, files.epoch)?;
+    let timing = Timing::new(&files, input.sortie.row.armed_at_ms, &input.anchors);
+    let placed = files
+        .shutters
+        .iter()
+        .map(|(seq, stamp)| {
+            let mut reasons = Reasons::default();
+            let time = capture_time(&timing, Some(stamp), None, &mut reasons);
+            let clock = clock_of(stamp);
+            let pose = pose(&samples, clock, &mut reasons);
+            let gnss = clock.and_then(|at| samples.gnss.latest(at, GNSS_STALE_NS).cloned());
+            let shutter = PlacedShutter {
+                time,
+                position: pose.position,
+                alt_rel_m: pose.alt_rel_m,
+                attitude: pose.attitude,
+                gnss,
+            };
+            (*seq, shutter)
+        })
+        .collect();
+    Ok((placed, !samples.gimbal.is_empty()))
 }
 
 /// Numbers the records in their order, and refuses lines that would pass `captures.jsonl`'s

@@ -182,6 +182,7 @@ impl<'a> Judging<'a> {
     fn answer(self) -> SortieJudgment {
         let geometry = self.geometry;
         let inputs = self.inputs;
+        let profile_unsupported = inputs.world_capture || oblique(self.lines);
         let ledger = build_ledger(
             geometry,
             self.lines,
@@ -190,6 +191,7 @@ impl<'a> Judging<'a> {
             self.rugged,
             Profile::PublicSurvey.required(),
             None,
+            profile_unsupported,
         );
         let (zoned, found) = ledger.areas();
         let missing = missing_shutters(geometry, self.lines);
@@ -214,13 +216,13 @@ impl<'a> Judging<'a> {
         let rtk_unused = inputs.rtk_registered && material.gnss_rtk_fixed_share == Some(0.0);
         let sortie_wide = sortie_findings(
             geometry,
-            self.lines,
             camera_known,
             (blur.reason, blur.needs),
             missing.len(),
             self.rugged,
             &self.available,
             rtk_unused,
+            profile_unsupported,
         );
         let cell_m2 = zoned.ledger().grid().cell_m2();
         let remaining: Option<BTreeMap<usize, u64>> = closure.as_ref().map(|c| {
@@ -395,6 +397,7 @@ impl<'a> Judging<'a> {
             georeferencing: Some(original.georeferencing),
             rtk_registered: false,
             reflights: None,
+            world_capture: false,
         };
         let geometry = compute_geometry(&inputs, true);
         let lines = match &geometry.lines {
@@ -462,6 +465,7 @@ impl<'a> Judging<'a> {
             self.rugged,
             required,
             Some(&counts),
+            oblique(Some(lines)),
         );
         let (zoned, _) = ledger.areas();
         let covered = zoned.passed_or_warned();
@@ -921,9 +925,13 @@ fn blur_not_run(
     }
 }
 
+fn oblique(lines: Option<&PlanLines>) -> bool {
+    lines.is_some_and(|l| l.oblique() == Some(true))
+}
+
 fn why_not_run(
     geometry: &CaptureGeometry,
-    lines: Option<&PlanLines>,
+    profile_unsupported: bool,
     camera: Option<&CaptureCamera>,
     capabilities: &[CapabilityReading],
 ) -> HashMap<Metric, NotRun> {
@@ -936,8 +944,7 @@ fn why_not_run(
         reason,
         needs: None,
     };
-    let oblique = lines.is_some_and(|l| l.oblique() == Some(true));
-    let geometric = if oblique {
+    let geometric = if profile_unsupported {
         plain(UnjudgedReason::ProfileNotSupported)
     } else if geometry.ground.is_none() {
         needing(UnjudgedReason::TerrainUnknown, &[Capability::Terrain])
@@ -950,7 +957,7 @@ fn why_not_run(
         plain(UnjudgedReason::CheckNotRun)
     };
     let single = geometry.extent.as_ref().is_some_and(|e| e.single_line);
-    let course = if oblique {
+    let course = if profile_unsupported {
         plain(UnjudgedReason::ProfileNotSupported)
     } else if geometry.ground.is_none() {
         needing(UnjudgedReason::TerrainUnknown, &[Capability::Terrain])
@@ -1007,6 +1014,10 @@ fn why_not_run(
 
 /// Every layer the judgment measures into the ledger, closed on the required checks. `counts`
 /// replaces the observation counts (a reinspection flight counts the original photos too).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every layer the ledger closes on reads one of them"
+)]
 pub(crate) fn build_ledger(
     geometry: &CaptureGeometry,
     lines: Option<&PlanLines>,
@@ -1015,6 +1026,7 @@ pub(crate) fn build_ledger(
     rugged: bool,
     required: &[Metric],
     counts: Option<&super::ground_photos::CellCounts>,
+    profile_unsupported: bool,
 ) -> ClosedLedger {
     let grid = &geometry.grid;
     let inside = &geometry.inside;
@@ -1113,7 +1125,7 @@ pub(crate) fn build_ledger(
     }
     ledger.close(
         required,
-        &why_not_run(geometry, lines, camera, capabilities),
+        &why_not_run(geometry, profile_unsupported, camera, capabilities),
     )
 }
 

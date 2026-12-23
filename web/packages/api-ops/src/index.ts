@@ -1262,6 +1262,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/judgments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["group_judgment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/tracks": {
         parameters: {
             query?: never;
@@ -1378,6 +1394,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["sortie_inefficiency"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/judgment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["sortie_judgment"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4481,6 +4513,87 @@ export interface components {
              * @description North-south post spacing. `None` when the source has no one spacing, as a world package.
              */
             resolution_m?: number | null;
+        };
+        /** @description `POST /sorties/judgments`. */
+        GroupJudgmentAnswer: {
+            /** Format: int64 */
+            computed_at_ms: number;
+            input_key: string;
+            judgment: Record<string, unknown>;
+            members: components["schemas"]["GroupMemberNote"][];
+            /** @enum {string} */
+            state: "judged";
+        } | {
+            input_key: string;
+            members: components["schemas"]["GroupMemberNote"][];
+            /** Format: int64 */
+            started_at_ms: number;
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            /** Format: int64 */
+            failed_at_ms: number;
+            input_key: string;
+            members: components["schemas"]["GroupMemberNote"][];
+            retried: boolean;
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            members: components["schemas"]["GroupMemberNote"][];
+            refusal: components["schemas"]["GroupRefusal"];
+            /** @enum {string} */
+            state: "refused";
+        };
+        /** @description `POST /sorties/judgments` body. */
+        GroupJudgmentRequest: {
+            sorties: components["schemas"]["SortieKeyRef"][];
+        };
+        /** @description One chosen sortie of a group request, filled per request. */
+        GroupMemberNote: {
+            device_id: string;
+            /** @description The battery-resume siblings judged with it. */
+            expanded_sortie_ids: string[];
+            reinspection_flights_not_in_group: string[];
+            sortie_id: string;
+        };
+        /** @description Why a group is not judged together, in check order: the first failing check answers. */
+        GroupRefusal: {
+            /** @enum {string} */
+            kind: "group_too_small";
+            minimum: number;
+        } | {
+            count: number;
+            /** @enum {string} */
+            kind: "group_too_large";
+            limit: number;
+        } | {
+            /** @enum {string} */
+            kind: "group_member_without_plan";
+            sorties: components["schemas"]["SortieKeyRef"][];
+        } | {
+            /** @enum {string} */
+            kind: "group_member_without_camera";
+            sorties: components["schemas"]["SortieKeyRef"][];
+        } | {
+            count: number;
+            /** @enum {string} */
+            kind: "group_too_many_photos";
+            limit: number;
+        } | {
+            /** @enum {string} */
+            kind: "group_not_connected";
+            sorties: components["schemas"]["SortieKeyRef"][];
+        } | {
+            /** Format: double */
+            extent_m: number;
+            /** @enum {string} */
+            kind: "group_too_wide";
+            /** Format: double */
+            limit_m: number;
+        } | {
+            /** @enum {string} */
+            kind: "group_oblique_mixed_with_nadir";
+            sorties: components["schemas"]["SortieKeyRef"][];
         };
         /** @description Observed values. */
         HealthReading: {
@@ -7598,6 +7711,28 @@ export interface components {
             outcome: components["schemas"]["ImportOutcome"];
             refusal?: components["schemas"]["ImportRefusal"] | null;
             sortie_id: string;
+        };
+        /** @description `GET /sorties/{device_id}/{sortie_id}/judgment`. */
+        SortieJudgmentAnswer: {
+            /** Format: int64 */
+            computed_at_ms: number;
+            input_key: string;
+            judgment: Record<string, unknown>;
+            /** @enum {string} */
+            state: "judged";
+        } | {
+            input_key: string;
+            /** Format: int64 */
+            started_at_ms: number;
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            /** Format: int64 */
+            failed_at_ms: number;
+            input_key: string;
+            retried: boolean;
+            /** @enum {string} */
+            state: "failed";
         };
         /** @description A sortie key as a request names it. It may not parse. */
         SortieKeyRef: {
@@ -12702,6 +12837,68 @@ export interface operations {
             };
         };
     };
+    group_judgment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupJudgmentRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupJudgmentAnswer"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sortie_keys_too_many, invalid_sortie_key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     sortie_tracks: {
         parameters: {
             query?: {
@@ -13215,6 +13412,67 @@ export interface operations {
             };
             /** @description sortie_not_held */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sortie_judgment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SortieJudgmentAnswer"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid_sortie_key */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

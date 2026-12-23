@@ -844,6 +844,14 @@ export interface components {
             wave: number;
             word?: string | null;
         };
+        /** @description One finished computation, once, for the stream message `sortie_judgment_ready`. */
+        JudgmentReady: {
+            input_key: string;
+            sorties: components["schemas"]["SortieKeyRef"][];
+            state: components["schemas"]["JudgmentReadyState"];
+        };
+        /** @enum {string} */
+        JudgmentReadyState: "judged" | "failed";
         /**
          * @description The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or
          *     less (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.
@@ -1484,6 +1492,11 @@ export interface components {
             data: components["schemas"]["FieldAnalysisProgress"];
             /** @enum {string} */
             type: "field_analysis_progress";
+        } | {
+            /** @description A capture judgment finished, once per computation. */
+            data: components["schemas"]["JudgmentReady"];
+            /** @enum {string} */
+            type: "sortie_judgment_ready";
         };
         RehearsalFenceBreach: {
             at: components["schemas"]["GeoPoint"];
@@ -1768,6 +1781,11 @@ export interface components {
             sortie_id: string;
             /** Format: int32 */
             sysid?: number | null;
+        };
+        /** @description A sortie key as a request names it. It may not parse. */
+        SortieKeyRef: {
+            device_id: string;
+            sortie_id: string;
         };
         /** @enum {string} */
         SourceKind: "companion" | "mavlink";

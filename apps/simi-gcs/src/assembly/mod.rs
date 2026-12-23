@@ -139,6 +139,8 @@ pub struct Domains<'a> {
     pub inbox: &'a platform::inbox::Inbox,
     /// Derived sortie data: the map tracks the sortie queries read.
     pub derived_cache: &'a ops_records::cache::SortieCache,
+    /// The capture judgments of sorties and sortie groups.
+    pub judgments: &'a ops_records::judgment::service::Judgments,
     /// Each paired companion's capabilities, asked by the mission upload gate.
     pub capability_facts: &'a Arc<models::RegistryFacts>,
     /// The kept V-World layers, the reshoot handles and the field analyser.
@@ -194,6 +196,7 @@ pub fn assemble(
         basemap,
         inbox,
         derived_cache,
+        judgments,
         capability_facts,
         field,
     } = *domains;
@@ -343,6 +346,10 @@ pub fn assemble(
                     deletions: deletions.book(),
                     archive_check: archive_checks.subscribe(),
                     cache_fill: sortie_cache.progress(),
+                    judgment_ready: {
+                        let judgments = judgments.clone();
+                        Arc::new(move || judgments.ready())
+                    },
                     deploy: deploy.subscribe(),
                     vehicle_ai: ai_control.vehicle_ai.clone(),
                     rehearsals: rehearsals.subscribe(),
@@ -472,6 +479,7 @@ pub fn assemble(
         .nest(OPS_API, ops_records::sortie_routes(sorties))
         .nest(OPS_API, sortie_queries)
         .nest(OPS_API, sortie_review)
+        .nest(OPS_API, ops_records::judgment_routes(judgments.clone()))
         .nest(OPS_API, patrol_runs)
         .nest(OPS_API, ops_records::retrieval_routes(retrievals.clone()))
         .nest(OPS_API, ops_records::release_routes(retrievals.clone()))

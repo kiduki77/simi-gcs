@@ -3583,6 +3583,7 @@ dependencies = [
  "jpeg-encoder",
  "kamadak-exif",
  "ops-api",
+ "rayon",
  "record-api",
  "serde",
  "serde_json",
