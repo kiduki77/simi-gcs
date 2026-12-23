@@ -244,7 +244,8 @@ def gps(epoch_ns: int, fc: int) -> dict:
 
 def sortie_files(track: Track, planned: dict, home_ground_m: float) -> tuple[dict, dict, Logged]:
     """The sortie's files by path with their roles, its manifest, and what was logged. The FC clock
-    started 1000 s before the arm."""
+    started a minute before the arm. The join's time sigma is 21 ms plus 100 ppm of the FC clock, and a
+    time error past 0.5 m scores a photo below `min_overall`: at 5 m/s that is from about 790 s on."""
     fixes = track.flown()
     times = [f.t_ns for f in fixes]
     local = Local(fixes[0].lat, fixes[0].lon)
@@ -261,7 +262,7 @@ def sortie_files(track: Track, planned: dict, home_ground_m: float) -> tuple[dic
             if min(lines, key=lambda line: line_offset(local, line, local.point(p))) is not cut]
     assert 0 < len(kept) < len(shutters), "the cut line had photos, and the others keep theirs"
 
-    start_fc = 1_000 * S
+    start_fc = 60 * S
     epoch_ns = track.armed_ns - start_fc
     end_fc = track.disarmed_ns - epoch_ns
     q_level = [1.0, 0.0, 0.0, 0.0]
