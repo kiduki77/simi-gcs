@@ -51,6 +51,15 @@
           }
         ]
       },
+      "AreaVerdict": {
+        "enum": [
+          "pass",
+          "warn",
+          "cannot_judge",
+          "reshoot"
+        ],
+        "type": "string"
+      },
       "AssistantCard": {
         "properties": {
           "basis": {
@@ -314,6 +323,13 @@
           "params"
         ],
         "type": "object"
+      },
+      "EventSource": {
+        "enum": [
+          "vehicle",
+          "gcs"
+        ],
+        "type": "string"
       },
       "EvidenceGuess": {
         "description": "A guess with the cards it rests on.",
@@ -716,12 +732,285 @@
           }
         ]
       },
+      "FlightReport": {
+        "properties": {
+          "events": {
+            "$ref": "#/components/schemas/ReportEvents"
+          },
+          "evidence": {
+            "description": "The rows the summary was asked from: the sections, serialized.",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRow"
+            },
+            "type": "array"
+          },
+          "generated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/ReportJudgment"
+          },
+          "sortie": {
+            "$ref": "#/components/schemas/ReportSortie"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ReportSummary"
+          }
+        },
+        "required": [
+          "generated_at_ms",
+          "sortie",
+          "events",
+          "judgment",
+          "summary",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "FlightReportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "$ref": "#/components/schemas/ScreenRef"
+          },
+          "sortie_id": {
+            "$ref": "#/components/schemas/ScreenRef"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
+        ],
+        "type": "object"
+      },
       "ImageMediaType": {
         "enum": [
           "png",
           "jpeg"
         ],
         "type": "string"
+      },
+      "JudgedHeader": {
+        "description": "The judgment's header fields, copied as they are.",
+        "properties": {
+          "area_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blocked_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "camera_source": {
+            "type": "string"
+          },
+          "cannot_judge_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "excluded_photo_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_sortie_ids": {
+            "description": "More than one when the judgment covers a resume chain; its totals are then the chain's.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "judged_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "judged_grade": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportGrade"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missed_shutter_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "not_flown_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pass_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photo_issue_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photo_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reinspection_flight_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining_reshoot_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remaining_reshoot_area_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reshoot_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reshoot_area_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reshoot_est_flight_min_total": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "root_device_id": {
+            "type": "string"
+          },
+          "root_sortie_id": {
+            "type": "string"
+          },
+          "shutter_seq_gap_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shutters_planned": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target_gsd_cm": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "usable_photo_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/ReportVerdict"
+          },
+          "warn_area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "root_device_id",
+          "root_sortie_id",
+          "group_sortie_ids",
+          "verdict",
+          "blocked_capabilities",
+          "camera_source",
+          "photo_total",
+          "usable_photo_total",
+          "excluded_photo_total",
+          "photo_issue_total",
+          "judged_area_m2",
+          "pass_area_m2",
+          "warn_area_m2",
+          "cannot_judge_area_m2",
+          "reshoot_area_m2",
+          "not_flown_area_m2",
+          "area_total",
+          "reshoot_area_total",
+          "reinspection_flight_total"
+        ],
+        "type": "object"
+      },
+      "JudgedReport": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/JudgedHeader"
+          },
+          {
+            "properties": {
+              "areas": {
+                "items": {
+                  "$ref": "#/components/schemas/ReportArea"
+                },
+                "type": "array"
+              },
+              "checks": {
+                "items": {
+                  "$ref": "#/components/schemas/ReportCheck"
+                },
+                "type": "array"
+              },
+              "computed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "not_flown": {
+                "items": {
+                  "$ref": "#/components/schemas/ReportNotFlown"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "computed_at_ms",
+              "areas",
+              "not_flown",
+              "checks"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "MissionName": {
         "description": "A mission name: 1 to 60 characters, no control character.",
@@ -901,6 +1190,481 @@
           }
         ]
       },
+      "ReportArea": {
+        "description": "The cost fields are set only on a reshoot area.",
+        "properties": {
+          "area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "closed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "est_batteries": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "est_flight_min": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evidence_id": {
+            "type": "string"
+          },
+          "finding_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "metric": {
+            "description": "The lead finding's metric.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "missed_shutter_total": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remaining_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/AreaVerdict"
+          }
+        },
+        "required": [
+          "sortie_id",
+          "evidence_id",
+          "verdict",
+          "area_m2",
+          "finding_total"
+        ],
+        "type": "object"
+      },
+      "ReportCheck": {
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "The row's `reason`, or the input it is missing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "check",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ReportEvent": {
+        "description": "A vehicle event, or a GCS event by its kind alone.",
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "severity": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/EventSource"
+          }
+        },
+        "required": [
+          "at_ms",
+          "source",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ReportEvents": {
+        "oneOf": [
+          {
+            "description": "Over 40 listable events, the 40 of the highest tiers, earliest first within a tier.",
+            "properties": {
+              "events": {
+                "description": "In time order.",
+                "items": {
+                  "$ref": "#/components/schemas/ReportEvent"
+                },
+                "type": "array"
+              },
+              "left_out_total": {
+                "description": "Listable events not kept.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "routine_total": {
+                "description": "`fc.command_seen`, captures and every other unlisted name.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "listed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "events",
+              "routine_total",
+              "left_out_total",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sortie's files are not derived yet.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ReportGrade": {
+        "enum": [
+          "pass",
+          "warn",
+          "reshoot"
+        ],
+        "type": "string"
+      },
+      "ReportJudgment": {
+        "description": "Only a `judged` answer for the asked sortie whose fields parse is `judged`.",
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JudgedReport"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "judged"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "started_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "started_at_ms",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "failed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "failed_at_ms",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`tool_missing`, `timeout`, `bad_response`, or the judgment route's own error code.",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ReportNotFlown": {
+        "properties": {
+          "area_m2": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evidence_id": {
+            "type": "string"
+          },
+          "line_first": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "line_last": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "area_m2",
+          "line_first",
+          "line_last"
+        ],
+        "type": "object"
+      },
+      "ReportSortie": {
+        "description": "The view's `sortie`, its enums as their words.",
+        "properties": {
+          "archive_state": {
+            "type": "string"
+          },
+          "armed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "disarmed_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "end_reason": {
+            "type": "string"
+          },
+          "flight_s": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "holding": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "origin",
+          "end_reason",
+          "holding",
+          "archive_state"
+        ],
+        "type": "object"
+      },
+      "ReportSummary": {
+        "description": "A summary that did not come never fails the report.",
+        "oneOf": [
+          {
+            "properties": {
+              "answered_by": {
+                "$ref": "#/components/schemas/AnsweredBy"
+              },
+              "dropped": {
+                "items": {
+                  "$ref": "#/components/schemas/DroppedPart"
+                },
+                "type": "array"
+              },
+              "facts": {
+                "items": {
+                  "$ref": "#/components/schemas/FactCard"
+                },
+                "type": "array"
+              },
+              "guesses": {
+                "items": {
+                  "$ref": "#/components/schemas/EvidenceGuess"
+                },
+                "type": "array"
+              },
+              "next_checks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reply": {
+                "description": "Plain text, shown verbatim and never rendered as Markdown or HTML.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "written"
+                ],
+                "type": "string"
+              },
+              "withheld": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/EvidenceProblem"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "answered_by",
+              "facts",
+              "guesses",
+              "next_checks",
+              "dropped",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/SummaryUnavailable"
+              },
+              "state": {
+                "enum": [
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ReportVerdict": {
+        "enum": [
+          "pass",
+          "warn",
+          "cannot_judge",
+          "incomplete",
+          "reshoot"
+        ],
+        "type": "string"
+      },
       "ScreenContext": {
         "additionalProperties": false,
         "description": "Where the operator was when they asked.",
@@ -933,6 +1697,10 @@
         ],
         "type": "object"
       },
+      "ScreenRef": {
+        "description": "A short reference from the screen, 1 to 128 characters.",
+        "type": "string"
+      },
       "SecretInfo": {
         "description": "What a response may say about a stored secret: that it exists, which change it is, and when\nit was set.",
         "properties": {
@@ -953,6 +1721,16 @@
           "updated_at"
         ],
         "type": "object"
+      },
+      "SummaryUnavailable": {
+        "enum": [
+          "no_provider",
+          "unreachable",
+          "rate_limited",
+          "output_rejected",
+          "timeout"
+        ],
+        "type": "string"
       },
       "SurveyChange": {
         "description": "One change the model made this turn, in the operator's units.",
@@ -1448,6 +2226,58 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/assistant/v1/flight-reports": {
+      "post": {
+        "operationId": "post_flight_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlightReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlightReport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "One held sortie's flight report: its detail and judgment read as the caller, and a summary\nwhose numbers are fact cards. Nothing is stored."
       }
     },
     "/api/assistant/v1/mcp": {

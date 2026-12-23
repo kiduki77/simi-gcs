@@ -64,6 +64,12 @@ impl TryFrom<String> for ScreenRef {
     }
 }
 
+impl ScreenRef {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The screen path, at most 300 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(try_from = "String")]

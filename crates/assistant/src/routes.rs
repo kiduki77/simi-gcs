@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 
 use crate::cards::CardOutcome;
 use crate::error::AssistantError;
+use crate::report::{FlightReport, FlightReportRequest};
 use crate::settings::{AssistantSettings, ProviderId};
 use crate::turn::{TurnReply, TurnRequest};
 use crate::voice::{SynthesizeRequest, Transcript};
@@ -70,6 +71,14 @@ pub fn routes(assistant: Assistant) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(post_flight_report),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("reads only; nothing is stored"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
         .route(simi_http::handler!(transcribe), speech)
         .route(simi_http::handler!(synthesize), speech)
         .route(
@@ -119,6 +128,27 @@ async fn post_turn(
         session: simi_http::session_cookie(&headers).map(|value| Secret::new(value.to_owned())),
     };
     Ok(Json(assistant.turn(caller, request).await?))
+}
+
+/// One held sortie's flight report: its detail and judgment read as the caller, and a summary
+/// whose numbers are fact cards. Nothing is stored.
+#[utoipa::path(post, path = "/flight-reports", request_body = FlightReportRequest,
+    responses((status = 200, body = FlightReport)))]
+async fn post_flight_report(
+    actor: Actor,
+    State(assistant): State<Assistant>,
+    headers: HeaderMap,
+    Json(request): Json<FlightReportRequest>,
+) -> Result<Json<FlightReport>, ApiError> {
+    let Actor::User { id, role, .. } = actor else {
+        return Err(HttpError::Forbidden.into());
+    };
+    let caller = Caller {
+        user_id: id,
+        role,
+        session: simi_http::session_cookie(&headers).map(|value| Secret::new(value.to_owned())),
+    };
+    Ok(Json(assistant.flight_report(caller, request).await?))
 }
 
 /// Run an approval card the caller drafted: re-read its basis, then send each request through
