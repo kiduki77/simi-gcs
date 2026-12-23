@@ -27,11 +27,11 @@ use ops_mission::world_import::WorldPackages;
 use ops_records::Retrievals;
 use ops_records::archive_io::SortieArchives;
 use ops_records::field_analysis::{
-    COLMAP_VERSION, CapturePlan, ChildSample, ColmapInstall, ColmapPin, ColmapRunner,
-    FieldAnalyses, FieldAnalysisParts, FieldAnalysisSettings, FieldGround, FieldGroundAnswer,
-    FieldPlan, FieldPlans, GpuInfo, GpuVendor, GroundModel, LonLatBounds, Machine,
-    MachineResources, ReshootBasis, ReshootCamera, ReshootExposure, ReshootRequest, ReshootSink,
-    SinkAnswer, SortiePart,
+    CapturePlan, ChildSample, ColmapInstall, ColmapPin, ColmapRunner, FieldAnalyses,
+    FieldAnalysisParts, FieldAnalysisSettings, FieldGround, FieldGroundAnswer, FieldPlan,
+    FieldPlans, GpuInfo, GpuVendor, GroundModel, LonLatBounds, Machine, MachineResources,
+    ReshootBasis, ReshootCamera, ReshootExposure, ReshootRequest, ReshootSink, SinkAnswer,
+    SortiePart,
 };
 use simi_geo::raster::{Bounds, Grid, bilinear};
 use simi_geo::{LonLat, ValidPolygon};
@@ -512,6 +512,7 @@ fn nvidia_smi_gpu(text: &str) -> Option<GpuInfo> {
 #[cfg(test)]
 mod machine_tests {
     use ops_mission::terrain::{TerrainSource, UnknownElevation};
+    use ops_records::field_analysis::COLMAP_VERSION;
 
     use super::*;
 
