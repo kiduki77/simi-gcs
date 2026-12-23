@@ -101,6 +101,8 @@ const COST_KEYS: [&str; 5] = [
 enum Answer {
     Json(StatusCode, Value),
     Bytes(StatusCode, &'static str, Vec<u8>),
+    /// An error as a real route gives it: an `ApiError`, which the HTTP layer passes on as is.
+    Refused(StatusCode, &'static str),
     /// Never answers.
     Never,
 }
@@ -194,7 +196,25 @@ async fn answer(answer: Answer) -> Response {
         Answer::Bytes(status, content_type, bytes) => {
             (status, [(header::CONTENT_TYPE, content_type)], bytes).into_response()
         }
+        Answer::Refused(status, code) => ApiError::from(Refusal(status, code)).into_response(),
         Answer::Never => std::future::pending().await,
+    }
+}
+
+/// A route's refusal by status and code.
+struct Refusal(StatusCode, &'static str);
+
+impl simi_http::DomainError for Refusal {
+    fn code(&self) -> &'static str {
+        self.1
+    }
+
+    fn status(&self) -> StatusCode {
+        self.0
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[]
     }
 }
 
@@ -509,11 +529,8 @@ fn judged(judgment: &Value) -> Value {
     })
 }
 
-fn refusal(status: StatusCode, code: &str) -> Answer {
-    Answer::Json(
-        status,
-        json!({ "code": code, "status": status.as_u16(), "params": {} }),
-    )
+fn refusal(status: StatusCode, code: &'static str) -> Answer {
+    Answer::Refused(status, code)
 }
 
 fn vehicle_event(
