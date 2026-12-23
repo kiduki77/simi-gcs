@@ -84,19 +84,30 @@ fn plan(name: &str, steps: &[Value]) -> MissionPlan {
     serde_json::from_value(plan_json(name, steps)).expect("a v1 plan")
 }
 
-/// West to east along the origin's row, at `alt_m`.
+/// West to east along the origin's row, at `alt_m`, from a launch 400 m west. The first waypoint
+/// is over the launch, so leg separation sees the whole leg and the timeline does not slow there.
 fn eastbound(alt_m: f64) -> MissionPlan {
     plan(
         "east",
-        &[takeoff(alt_m), waypoint("e", p(400.0, 0.0), alt_m), land()],
+        &[
+            takeoff(alt_m),
+            waypoint("w", p(-400.0, 0.0), alt_m),
+            waypoint("e", p(400.0, 0.0), alt_m),
+            land(),
+        ],
     )
 }
 
-/// South to north along the origin's column, at `alt_m`.
+/// South to north along the origin's column, at `alt_m`, from a launch 400 m south.
 fn northbound(alt_m: f64) -> MissionPlan {
     plan(
         "north",
-        &[takeoff(alt_m), waypoint("n", p(0.0, 400.0), alt_m), land()],
+        &[
+            takeoff(alt_m),
+            waypoint("s", p(0.0, -400.0), alt_m),
+            waypoint("n", p(0.0, 400.0), alt_m),
+            land(),
+        ],
     )
 }
 

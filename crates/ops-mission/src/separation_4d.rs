@@ -482,16 +482,19 @@ impl Flight {
                 level.push(b);
                 continue;
             }
-            self.sample_level(&std::mem::take(&mut level))?;
+            self.sample_level(std::mem::take(&mut level))?;
             let horizontal = straight_time(&self.dynamics(), dist(a.p, b.p));
             self.t += horizontal.max(self.vertical_s(b.z - a.z));
             self.sample(self.t, b)?;
         }
-        self.sample_level(&level)
+        self.sample_level(level)
     }
 
-    /// Each leg of a level run at the speeds the endurance estimate gives its corners.
-    fn sample_level(&mut self, run: &[Xyz]) -> Result<(), NotTimed> {
+    /// Each leg of a level run at the speeds the endurance estimate gives its corners. A point
+    /// repeated in place is one point: a leg of no length has no heading, so it must not make the
+    /// corner before it look straight and spare the vehicle its slow-down.
+    fn sample_level(&mut self, mut run: Vec<Xyz>) -> Result<(), NotTimed> {
+        run.dedup_by(|later, kept| dist(later.p, kept.p) < 1e-6);
         if run.len() < 2 {
             return Ok(());
         }
