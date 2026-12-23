@@ -660,7 +660,7 @@ fn episodes(a: &Track, b: &Track, min_h: f64, min_v: f64, first_only: bool) -> V
     times.sort_by(f64::total_cmp);
     times.dedup();
     let mut found: Vec<Episode> = Vec::new();
-    let mut add = |from: f64, to: f64, closest: Closest, found: &mut Vec<Episode>| {
+    let add = |from: f64, to: f64, closest: Closest, found: &mut Vec<Episode>| {
         if let Some(last) = found.last_mut().filter(|last| from - last.to <= 1e-9) {
             last.to = to;
             if closest.horizontal < last.closest.horizontal {

@@ -585,6 +585,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/missions/separation-4d": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * When the legs of several vehicles come closer than the minimum at the same time, and the start
+         *     delays and altitude layers that clear them.
+         */
+        post: operations["check_separation_4d"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions/survey/area": {
         parameters: {
             query?: never;
@@ -3212,6 +3232,32 @@ export interface components {
         ConfirmLinkLoss: "off" | "keep_vehicle";
         /** @enum {string} */
         ConfirmedBy: "ack" | "telemetry";
+        /** @description A stretch of time two legs are closer than the minimum both horizontally and vertically. */
+        Conflict4d: {
+            /** @description Halfway between the two at `t_s`. */
+            at: components["schemas"]["PlanPoint"];
+            /**
+             * Format: double
+             * @description Horizontal distance at `t_s`.
+             */
+            distance_m: number;
+            /** Format: double */
+            from_s: number;
+            /** @description The two timelines, by index, the lower first. */
+            lanes: number[];
+            /**
+             * Format: double
+             * @description When they are closest horizontally within the stretch.
+             */
+            t_s: number;
+            /** Format: double */
+            to_s: number;
+            /**
+             * Format: double
+             * @description Vertical distance at `t_s`.
+             */
+            vertical_m: number;
+        };
         /**
          * @description How the corridor's altitude is measured: above home, or above the ground under each waypoint,
          *     which terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.
@@ -6980,6 +7026,113 @@ export interface components {
         };
         /** @enum {string} */
         SegmentKind: "hover" | "backtrack" | "off_route" | "altitude_churn";
+        /** @description One vehicle flying one lane: which lane, from where, how fast, and when it leaves. */
+        Separation4dLeg: {
+            firmware: components["schemas"]["MissionFirmware"];
+            /** @description `null` for a plan without lanes. */
+            lane?: string | null;
+            launch: components["schemas"]["PlanPoint"];
+            /** @description The plan's index in the request. */
+            plan: number;
+            /**
+             * Format: double
+             * @description Above 0 and at most 30. A speed change in the mission replaces it.
+             */
+            speed_mps: number;
+            /**
+             * Format: double
+             * @description Seconds after the first leg's start, 0 to 86 400.
+             */
+            start_s: number;
+        };
+        /** @description Why a leg has no timeline. */
+        Separation4dNotTimed: {
+            /** @enum {string} */
+            kind: "no_takeoff";
+        } | {
+            item: number;
+            /** @enum {string} */
+            kind: "altitude_not_relative";
+        } | {
+            item: number;
+            /** @enum {string} */
+            kind: "outside_area";
+        } | {
+            /** Format: int32 */
+            command: number;
+            item: number;
+            /** @enum {string} */
+            kind: "command_unknown";
+        } | {
+            item: number;
+            /** @enum {string} */
+            kind: "endless";
+        } | {
+            /** @enum {string} */
+            kind: "never_lands";
+        } | {
+            /** @enum {string} */
+            kind: "too_long";
+        };
+        Separation4dReport: {
+            conflicts: components["schemas"]["Conflict4d"][];
+            minimum: components["schemas"]["SeparationMinimum"];
+            suggestions: components["schemas"]["Separation4dSuggestion"][];
+            /** @description One per leg, in the request's order. Conflicts and suggestions name them by index. */
+            timelines: components["schemas"]["Separation4dTimeline"][];
+        };
+        Separation4dRequest: {
+            /** @description One per vehicle, at most 32. A lane may be flown by more than one. */
+            legs: components["schemas"]["Separation4dLeg"][];
+            minimum?: components["schemas"]["SeparationMinimum"] | null;
+            /** @description The plans the legs fly. */
+            plans: components["schemas"]["MissionPlan"][];
+        };
+        Separation4dResult: (components["schemas"]["Separation4dReport"] & {
+            /** @enum {string} */
+            outcome: "measured";
+        }) | {
+            issues: components["schemas"]["PlanIssue"][];
+            leg?: number | null;
+            /** @enum {string} */
+            outcome: "rejected";
+        } | {
+            leg: number;
+            /** @enum {string} */
+            outcome: "not_timed";
+            reason: components["schemas"]["Separation4dNotTimed"];
+        };
+        /** @description Where the vehicle is at `t_s`. */
+        Separation4dSample: {
+            /**
+             * Format: double
+             * @description Above home.
+             */
+            alt_m: number;
+            at: components["schemas"]["PlanPoint"];
+            /** Format: double */
+            t_s: number;
+        };
+        /** @description A change that clears a lane's conflicts. */
+        Separation4dSuggestion: {
+            /** @enum {string} */
+            kind: "start_delay";
+            lane: number;
+            /** Format: int32 */
+            s: number;
+        } | {
+            /** Format: double */
+            alt_m: number;
+            /** @enum {string} */
+            kind: "altitude_layer";
+            lane: number;
+        };
+        /** @description One leg in time, from its start on the ground to its touchdown. */
+        Separation4dTimeline: {
+            lane: components["schemas"]["LegRef"];
+            /** @description In time order. The vehicle flies straight between two samples. */
+            samples: components["schemas"]["Separation4dSample"][];
+        };
         /** @description Below both of these, two legs are in conflict. */
         SeparationMinimum: {
             /** Format: double */
@@ -10197,6 +10350,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SeparationResult"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    check_separation_4d: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Separation4dRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Separation4dResult"];
                 };
             };
             /** @description ErrorEnvelope */
