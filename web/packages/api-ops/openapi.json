@@ -3590,6 +3590,56 @@
         ],
         "type": "string"
       },
+      "Conflict4d": {
+        "description": "A stretch of time two legs are closer than the minimum both horizontally and vertically.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "Halfway between the two at `t_s`."
+          },
+          "distance_m": {
+            "description": "Horizontal distance at `t_s`.",
+            "format": "double",
+            "type": "number"
+          },
+          "from_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "lanes": {
+            "description": "The two timelines, by index, the lower first.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "t_s": {
+            "description": "When they are closest horizontally within the stretch.",
+            "format": "double",
+            "type": "number"
+          },
+          "to_s": {
+            "format": "double",
+            "type": "number"
+          },
+          "vertical_m": {
+            "description": "Vertical distance at `t_s`.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lanes",
+          "from_s",
+          "to_s",
+          "t_s",
+          "distance_m",
+          "vertical_m",
+          "at"
+        ],
+        "type": "object"
+      },
       "CorridorFrame": {
         "description": "How the corridor's altitude is measured: above home, or above the ground under each waypoint,\nwhich terrain following ([`crate::terrain_follow::follow`]) turns into heights above home.",
         "enum": [
@@ -16092,6 +16142,427 @@
         ],
         "type": "string"
       },
+      "Separation4dLeg": {
+        "additionalProperties": false,
+        "description": "One vehicle flying one lane: which lane, from where, how fast, and when it leaves.",
+        "properties": {
+          "firmware": {
+            "$ref": "#/components/schemas/MissionFirmware"
+          },
+          "lane": {
+            "description": "`null` for a plan without lanes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "launch": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "plan": {
+            "description": "The plan's index in the request.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "speed_mps": {
+            "description": "Above 0 and at most 30. A speed change in the mission replaces it.",
+            "format": "double",
+            "type": "number"
+          },
+          "start_s": {
+            "description": "Seconds after the first leg's start, 0 to 86 400.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "plan",
+          "firmware",
+          "launch",
+          "speed_mps",
+          "start_s"
+        ],
+        "type": "object"
+      },
+      "Separation4dNotTimed": {
+        "description": "Why a leg has no timeline.",
+        "oneOf": [
+          {
+            "description": "The mission does not start with a takeoff.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "no_takeoff"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An item's altitude is above sea level or the ground, not above home.",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "altitude_not_relative"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An item's position is outside the area distances are measured in (UTM-K around Korea).",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "outside_area"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "command": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "command_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "command",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Holds or loops until stopped.",
+            "properties": {
+              "item": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "endless"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The items run out with the vehicle in the air.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "never_lands"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Jumps make the flight longer than the walk follows or the timeline holds.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "too_long"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Separation4dReport": {
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/Conflict4d"
+            },
+            "type": "array"
+          },
+          "minimum": {
+            "$ref": "#/components/schemas/SeparationMinimum"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/Separation4dSuggestion"
+            },
+            "type": "array"
+          },
+          "timelines": {
+            "description": "One per leg, in the request's order. Conflicts and suggestions name them by index.",
+            "items": {
+              "$ref": "#/components/schemas/Separation4dTimeline"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "minimum",
+          "timelines",
+          "conflicts",
+          "suggestions"
+        ],
+        "type": "object"
+      },
+      "Separation4dRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "legs": {
+            "description": "One per vehicle, at most 32. A lane may be flown by more than one.",
+            "items": {
+              "$ref": "#/components/schemas/Separation4dLeg"
+            },
+            "type": "array"
+          },
+          "minimum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SeparationMinimum",
+                "description": "Left out, 30 m horizontal and 15 m vertical."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plans": {
+            "description": "The plans the legs fly.",
+            "items": {
+              "$ref": "#/components/schemas/MissionPlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans",
+          "legs"
+        ],
+        "type": "object"
+      },
+      "Separation4dResult": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Separation4dReport"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "measured"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "description": "`leg` is `null` when the request as a whole is refused.",
+            "properties": {
+              "issues": {
+                "items": {
+                  "$ref": "#/components/schemas/PlanIssue"
+                },
+                "type": "array"
+              },
+              "leg": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "enum": [
+                  "rejected"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "issues",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "leg": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "enum": [
+                  "not_timed"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/Separation4dNotTimed"
+              }
+            },
+            "required": [
+              "leg",
+              "reason",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Separation4dSample": {
+        "description": "Where the vehicle is at `t_s`.",
+        "properties": {
+          "alt_m": {
+            "description": "Above home.",
+            "format": "double",
+            "type": "number"
+          },
+          "at": {
+            "$ref": "#/components/schemas/PlanPoint"
+          },
+          "t_s": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "t_s",
+          "at",
+          "alt_m"
+        ],
+        "type": "object"
+      },
+      "Separation4dSuggestion": {
+        "description": "A change that clears a lane's conflicts.",
+        "oneOf": [
+          {
+            "description": "Leave `s` seconds later. Checked against every other timeline: the fewest whole seconds\nfound that leave the lane in conflict with none.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "start_delay"
+                ],
+                "type": "string"
+              },
+              "lane": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "s": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "lane",
+              "s",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fly the lane's conflicting stretches at `alt_m` above home or higher: the minimum above the\nhighest the other lanes fly there, in whole metres. Not checked again: a higher climb takes\nlonger, so the check is run again after the change.",
+            "properties": {
+              "alt_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "altitude_layer"
+                ],
+                "type": "string"
+              },
+              "lane": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "lane",
+              "alt_m",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Separation4dTimeline": {
+        "description": "One leg in time, from its start on the ground to its touchdown.",
+        "properties": {
+          "lane": {
+            "$ref": "#/components/schemas/LegRef"
+          },
+          "samples": {
+            "description": "In time order. The vehicle flies straight between two samples.",
+            "items": {
+              "$ref": "#/components/schemas/Separation4dSample"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lane",
+          "samples"
+        ],
+        "type": "object"
+      },
       "SeparationMinimum": {
         "additionalProperties": false,
         "description": "Below both of these, two legs are in conflict.",
@@ -23131,6 +23602,58 @@
           }
         ],
         "summary": "How close every pair of legs of the plans comes, and which pairs are in conflict."
+      }
+    },
+    "/api/ops/v1/missions/separation-4d": {
+      "post": {
+        "operationId": "check_separation_4d",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Separation4dRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Separation4dResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "When the legs of several vehicles come closer than the minimum at the same time, and the start\ndelays and altitude layers that clear them."
       }
     },
     "/api/ops/v1/missions/survey/area": {

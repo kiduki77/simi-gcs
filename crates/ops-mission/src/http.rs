@@ -1,6 +1,6 @@
 //! `/api/ops/v1/missions/firmware-support`, `/missions/validate`, `/missions/survey/area`,
-//! `/missions/survey/split`, `/missions/survey/corridor`, `/missions/separation` and
-//! `/shapes/import`.
+//! `/missions/survey/split`, `/missions/survey/corridor`, `/missions/separation`,
+//! `/missions/separation-4d` and `/shapes/import`.
 //!
 //! The screen draws the check's result and blocks its buttons on it; it keeps no check of its own.
 //! A planner refusal is data too: the response says `rejected` with its issues.
@@ -141,6 +141,14 @@ pub fn routes(fences: Arc<dyn FenceSource>) -> Routes {
         )
         .route(
             simi_http::handler!(leg_separation),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only: a POST only to carry the plans"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(crate::separation_4d::check_separation_4d),
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::NotAudited("read only: a POST only to carry the plans"),

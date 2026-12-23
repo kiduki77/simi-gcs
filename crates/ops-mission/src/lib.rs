@@ -17,6 +17,8 @@
 //! - [`support`]: which mission commands each firmware accepts.
 //! - [`survey`]: the area, split and corridor survey planners.
 //! - [`separation`]: how close the legs of plans come.
+//! - [`separation_4d`]: when the legs of several vehicles come close at the same time, and the
+//!   start delays and altitude layers that clear them, under `/api/ops/v1/missions/separation-4d`.
 //! - [`library`]: saved plans and their revisions.
 //! - [`templates`]: runs of commands saved with a reference point and inserted into a plan at
 //!   another, under `/api/ops/v1/mission-templates`.
@@ -61,6 +63,7 @@ pub mod reshoot;
 pub mod road_zones;
 pub mod safety;
 pub mod separation;
+pub mod separation_4d;
 pub mod shapes;
 pub mod support;
 pub mod survey;
