@@ -167,10 +167,8 @@ impl Grid {
         frame: &LocalNed,
         weights: &Weights,
     ) -> Grid {
-        let (min, max) = bounds(site.plane());
-        let longest = (max.x - min.x).max(max.y - min.y);
-        let cell_m =
-            (longest / f64::from(weights.grid.cells_across.max(1))).max(weights.grid.min_cell_m);
+        let (min, max) = plane_bounds(site.plane());
+        let cell_m = cell_m(site, weights);
         let cols = ((max.x - min.x) / cell_m).ceil().max(1.0) as u32;
         let rows = ((max.y - min.y) / cell_m).ceil().max(1.0) as u32;
         let spec = GridSpec {
@@ -240,7 +238,15 @@ impl Grid {
     }
 }
 
-fn bounds(plane: &[Utmk]) -> (Utmk, Utmk) {
+/// The side of the map's square cells for `site`: its longest side over `cells_across`, at least
+/// `min_cell_m`.
+pub(crate) fn cell_m(site: &ValidPolygon, weights: &Weights) -> f64 {
+    let (min, max) = plane_bounds(site.plane());
+    let longest = (max.x - min.x).max(max.y - min.y);
+    (longest / f64::from(weights.grid.cells_across.max(1))).max(weights.grid.min_cell_m)
+}
+
+pub(crate) fn plane_bounds(plane: &[Utmk]) -> (Utmk, Utmk) {
     plane.iter().fold((plane[0], plane[0]), |(lo, hi), p| {
         (
             Utmk {

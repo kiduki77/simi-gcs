@@ -20,7 +20,7 @@ use simi_geo::drone::{
     CameraPose, Distortion, Geodetic, GimbalFrame, GimbalState, Intrinsics, LocalNed, Mounting,
     Platform, UnitQuat, VehicleState, camera_pose,
 };
-use simi_geo::{LonLat, Utmk, from_utmk, to_utmk};
+use simi_geo::{LonLat, Utmk, ValidPolygon, from_utmk, to_utmk};
 use world_api::manifest::WorldRef;
 use world_api::reshoot::{
     CaptureSetId, GIMBAL_PITCH_DEG, GeoPoint, GeoPoint3, Look, MAX_STRIP_M, MAX_STRIPS,
@@ -29,7 +29,7 @@ use world_api::reshoot::{
     ViewRequest,
 };
 
-use crate::geometry::{Vec3, angle_deg, norm, unit};
+use crate::geometry::{Vec3, angle_deg, cell_m, norm, plane_bounds, unit};
 use crate::ground::GroundModel;
 use crate::map::{CellQuality, QualityMap};
 use crate::tables::Weights;
@@ -54,6 +54,77 @@ pub struct RequestHeader {
     pub basis: ReshootBasis,
 }
 
+/// The ground [`assess`](crate::assess) and [`plan_reshoot`] read for `site`, as its south-west
+/// and north-east corners: the site's box on the UTM-K plane grown by a grid cell and by the
+/// farthest a reshoot candidate reaches past the place it serves. A place whose rectangle turns
+/// off the grid can reach past this box; a candidate without ground is left out. `None` when the
+/// camera is not one the planner can use.
+pub fn ground_bounds(
+    site: &ValidPolygon,
+    basis: &ReshootBasis,
+    budget: &ReshootBudget,
+    weights: &Weights,
+) -> Option<(LonLat, LonLat)> {
+    let reach = Layout::of(basis, budget)?.reach_m(weights) + cell_m(site, weights);
+    let (min, max) = plane_bounds(site.plane());
+    let corners = [
+        (min.x - reach, min.y - reach),
+        (max.x + reach, min.y - reach),
+        (max.x + reach, max.y + reach),
+        (min.x - reach, max.y + reach),
+    ]
+    .map(|(x, y)| from_utmk(Utmk { x, y }));
+    let fold = |pick: fn(&LonLat) -> f64, start: f64, f: fn(f64, f64) -> f64| {
+        corners.iter().map(pick).fold(start, f)
+    };
+    Some((
+        LonLat {
+            lon: fold(|p| p.lon, f64::INFINITY, f64::min),
+            lat: fold(|p| p.lat, f64::INFINITY, f64::min),
+        },
+        LonLat {
+            lon: fold(|p| p.lon, f64::NEG_INFINITY, f64::max),
+            lat: fold(|p| p.lat, f64::NEG_INFINITY, f64::max),
+        },
+    ))
+}
+
+/// The height, footprint and line spacing every candidate for the request's targets is made
+/// with.
+struct Layout {
+    camera: PlanCamera,
+    agl: f64,
+    footprint: Footprint,
+    line_spacing: f64,
+}
+
+impl Layout {
+    fn of(basis: &ReshootBasis, budget: &ReshootBudget) -> Option<Layout> {
+        let camera = PlanCamera::of(&basis.camera)?;
+        let agl = (basis.targets.gsd_m_per_px * camera.intr.fx())
+            .clamp(budget.alt_agl_m.0, budget.alt_agl_m.1);
+        let footprint = Footprint {
+            across: f64::from(camera.intr.width()) * agl / camera.intr.fx(),
+            along: f64::from(camera.intr.height()) * agl / camera.intr.fy(),
+        };
+        Some(Layout {
+            camera,
+            agl,
+            footprint,
+            line_spacing: footprint.across * (1.0 - basis.targets.side_overlap),
+        })
+    }
+
+    /// How far past a place's rectangle a candidate reads the ground: an oblique stands off its
+    /// centre by `agl` over the tangent of the oblique pitch, and its pass runs half a view line
+    /// on; a strip runs half a footprint past the place's ends, and its outer lines stay inside.
+    fn reach_m(&self, weights: &Weights) -> f64 {
+        let pitch = weights.plan.oblique_pitch_deg.to_radians().abs();
+        let oblique = self.agl / pitch.tan() + VIEW_LINE_M / 2.0;
+        oblique.max(self.footprint.along / 2.0)
+    }
+}
+
 /// The request for the map's worst places that fits `budget`, or `None` when no place needs a
 /// reshoot or none fits.
 pub fn plan_reshoot(
@@ -63,20 +134,20 @@ pub fn plan_reshoot(
     header: &RequestHeader,
     weights: &Weights,
 ) -> Option<ReshootRequest> {
-    let camera = PlanCamera::of(&header.basis.camera)?;
+    let Layout {
+        camera,
+        agl,
+        footprint,
+        line_spacing,
+    } = Layout::of(&header.basis, budget)?;
     let basis = &header.basis.targets;
-    let agl = (basis.gsd_m_per_px * camera.intr.fx()).clamp(budget.alt_agl_m.0, budget.alt_agl_m.1);
-    let footprint = Footprint {
-        across: f64::from(camera.intr.width()) * agl / camera.intr.fx(),
-        along: f64::from(camera.intr.height()) * agl / camera.intr.fy(),
-    };
     let planner = Planner {
         map,
         ground,
         camera,
         agl,
         footprint,
-        line_spacing: footprint.across * (1.0 - basis.side_overlap),
+        line_spacing,
         photo_spacing: round(
             (footprint.along * (1.0 - basis.front_overlap)).clamp(
                 TRIGGER_M.max(*STRIP_SPACING_M.start()),

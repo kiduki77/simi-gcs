@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use capture_quality::{
     AssessInput, GroundModel, PreviewParams, QualityMap, RequestHeader, SfmEvidence, SparseModel,
-    Weights, assess, plan_reshoot,
+    Weights, assess, ground_bounds, plan_reshoot,
 };
 use ops_api::Blocker;
 use record_api::capture::CaptureSet;
 use simi_geo::{LonLat, ValidPolygon};
 use tokio::sync::{mpsc, oneshot};
-use world_api::reshoot::{AnalysisStage, ReshootBasis, ReshootRequest};
+use world_api::reshoot::{AnalysisStage, ReshootBasis, ReshootBudget, ReshootRequest};
 
 use super::colmap::{self, PROJECT_INI};
 use super::{
@@ -137,6 +137,19 @@ impl Progress {
 fn note(analysis: &mut FieldAnalysis, note: AnalysisNote) {
     if !analysis.notes.contains(&note) {
         analysis.notes.push(note);
+    }
+}
+
+/// The ground Geometry and the plan read: the site's box grown by as far as a reshoot candidate
+/// reaches past it, or the site's own box when the planner cannot use the camera and so plans
+/// nothing.
+fn ground_box(plan: &RunPlan, budget: &ReshootBudget) -> LonLatBounds {
+    match ground_bounds(&plan.site, &plan.basis, budget, Weights::v1()) {
+        Some((south_west, north_east)) => LonLatBounds {
+            south_west,
+            north_east,
+        },
+        None => site_bounds(&plan.site),
     }
 }
 
@@ -278,7 +291,8 @@ impl Inner {
         analysis: &mut FieldAnalysis,
         plan: &RunPlan,
     ) -> Arc<dyn GroundModel + Send + Sync> {
-        let answer = self.parts.ground.over(site_bounds(&plan.site)).await;
+        let budget = (self.parts.settings)().reshoot;
+        let answer = self.parts.ground.over(ground_box(plan, &budget)).await;
         if answer.partial {
             note(analysis, AnalysisNote::TerrainPartial);
         }
