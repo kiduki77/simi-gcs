@@ -16,6 +16,7 @@ pub mod ops;
 pub mod platform;
 pub mod records;
 mod rehearsal;
+mod reinspect;
 mod reshoot;
 pub mod roi_preview;
 mod safety;
