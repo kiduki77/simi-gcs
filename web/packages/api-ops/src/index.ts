@@ -445,6 +445,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/mission-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_templates"];
+        put?: never;
+        post: operations["create_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/v1/mission-templates/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_template"];
+        options?: never;
+        head?: never;
+        patch: operations["update_template"];
+        trace?: never;
+    };
+    "/api/ops/v1/mission-templates/{key}/instantiate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["instantiate_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/missions": {
         parameters: {
             query?: never;
@@ -3223,6 +3271,10 @@ export interface components {
             /** @description Its `name` is the mission's name. */
             plan: components["schemas"]["MissionPlan"];
         };
+        CreateMissionTemplate: {
+            name: string;
+            template: components["schemas"]["MissionTemplate"];
+        };
         /** @description The vehicle's link-loss values as one of the five choices, or as they are. */
         CurrentLinkLoss: {
             /** @enum {string} */
@@ -4378,6 +4430,10 @@ export interface components {
              */
             started_at_ms: number;
         };
+        InstantiateMissionTemplate: {
+            /** @description Where the template's anchor lands. */
+            anchor: components["schemas"]["PlanPoint"];
+        };
         /** @description A request as intake left it: `plan` when it could be planned. */
         Intake: {
             id: components["schemas"]["ReshootRequestId"];
@@ -4972,6 +5028,15 @@ export interface components {
              */
             updated_at: number;
             updated_by: string;
+        };
+        MissionTemplate: {
+            /** @description The reference point the steps' positions are offsets from. */
+            anchor: components["schemas"]["PlanPoint"];
+            steps: components["schemas"]["PlanStep"][];
+        };
+        MissionTemplateList: {
+            /** @description By name, then key. */
+            templates: components["schemas"]["StoredMissionTemplate"][];
         };
         /** @description One upload as `GET /vehicles/{sysid}/mission/uploads` lists it and the upload answers it. */
         MissionUploadRecord: {
@@ -7347,6 +7412,19 @@ export interface components {
             /** Format: int64 */
             t_ms: number;
         };
+        StoredMissionTemplate: {
+            key: components["schemas"]["TemplateKey"];
+            name: string;
+            /** Format: int32 */
+            revision: number;
+            template: components["schemas"]["MissionTemplate"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            updated_at: number;
+            updated_by: string;
+        };
         /** @description Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates. */
         StreamRatesBody: {
             /**
@@ -7641,6 +7719,8 @@ export interface components {
             current: components["schemas"]["SourceKind"];
             switched?: components["schemas"]["SourceSwitch"] | null;
         };
+        /** @description A template's key: 32 lowercase hex digits, made by the server. */
+        TemplateKey: string;
         /** @description A sortie's terrain clearance. Only `ok` carries heights; every other state says why not. */
         TerrainClearance: {
             /** Format: double */
@@ -7835,6 +7915,15 @@ export interface components {
              */
             base_revision: number;
             plan: components["schemas"]["MissionPlan"];
+        };
+        UpdateMissionTemplate: {
+            /**
+             * Format: int32
+             * @description The revision the edit started from.
+             */
+            base_revision: number;
+            name: string;
+            template: components["schemas"]["MissionTemplate"];
         };
         UploadBody: {
             /** @description What the flight controller does on a breach. There is no default. */
@@ -9561,6 +9650,270 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionTemplateList"];
+                };
+            };
+            /** @description `storage_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMissionTemplate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredMissionTemplate"];
+                };
+            };
+            /** @description `invalid_template` with its `problems`, or `invalid_template_name` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unknown_template` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMissionTemplate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredMissionTemplate"];
+                };
+            };
+            /** @description `unknown_template` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `revision_conflict`, with `current_revision` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_template` with its `problems`, or `invalid_template_name` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    instantiate_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstantiateMissionTemplate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanStep"][];
+                };
+            };
+            /** @description `unknown_template` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_anchor` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `storage_unavailable` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
