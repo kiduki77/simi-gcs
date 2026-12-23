@@ -1347,6 +1347,615 @@ mod tests {
         assert_eq!(lanes.len(), 2, "one lane per vehicle: {mission}");
     }
 
+    /// G7-06 acceptance tests (frozen), rows A1 and A2: the flight report against the assembled
+    /// registry, and against the real query and judgment routes over one held sortie.
+    mod flight_report {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU64;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use assistant::{Assistant, Provider, Providers, ToolRegistry};
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::{HeaderMap, Request, StatusCode, header};
+        use ops_api::{
+            ArmedGuard, FleetSnapshot, Sysid, SystemClock, VehicleSnapshot, VehicleStates,
+        };
+        use ops_records::archive_io::{ArchivedCamera, ContextPort, FlownPlanAnswer};
+        use ops_records::cache::CACHE_FILE;
+        use ops_records::clearance::{
+            Ground, GroundGrid, GroundSource, SortieTerrain, TerrainTooLarge, TrackBox,
+        };
+        use ops_records::index::{
+            self, ARCHIVE_DIR, Archive, DeviceId, EndReason, IndexedSortie, SortieId, SortieKey,
+        };
+        use ops_records::judgment::answer::{AreaRow, ReshootCost, SortieJudgment};
+        use ops_records::judgment::assembly::judge;
+        use ops_records::judgment::inputs::{JudgmentInputs, ReinspectionPlanner};
+        use ops_records::judgment::service::{Engine, JudgmentParts, JudgmentPorts, Judgments};
+        use ops_records::judgment::vocabulary::Verdict;
+        use serde_json::{Map, Value, json};
+        use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator, BoxFuture, Role};
+        use simi_store::{Durability, Store};
+        use tempfile::TempDir;
+        use tokio::sync::watch;
+        use tower::ServiceExt as _;
+
+        use super::{Prober, probed};
+        use crate::assembly::records::{GcsReflights, ReshootPlanner, sortie_cache};
+        use crate::assembly::stream::tests::call;
+
+        const REPORTS: &str = "/api/assistant/v1/flight-reports";
+        const DEVICE: &str = "dx-0123456789ABCDEF";
+        const SORTIE: &str = "3-20261208T101500Z";
+        const ARMED: i64 = 1_765_188_900_000;
+        const HOUR: Duration = Duration::from_secs(3600);
+        /// The judged section's fields copied from the judgment as they are (design section 5).
+        const HEADER_KEYS: [&str; 27] = [
+            "root_device_id",
+            "root_sortie_id",
+            "group_sortie_ids",
+            "verdict",
+            "judged_grade",
+            "blocked_capabilities",
+            "camera_source",
+            "target_gsd_cm",
+            "photo_total",
+            "usable_photo_total",
+            "excluded_photo_total",
+            "photo_issue_total",
+            "shutters_planned",
+            "missed_shutter_total",
+            "shutter_seq_gap_total",
+            "judged_area_m2",
+            "pass_area_m2",
+            "warn_area_m2",
+            "cannot_judge_area_m2",
+            "reshoot_area_m2",
+            "not_flown_area_m2",
+            "area_total",
+            "reshoot_area_total",
+            "reshoot_est_flight_min_total",
+            "reinspection_flight_total",
+            "remaining_reshoot_area_total",
+            "remaining_reshoot_area_m2",
+        ];
+        const COST_KEYS: [&str; 5] = [
+            "missed_shutter_total",
+            "est_flight_min",
+            "est_batteries",
+            "remaining_m2",
+            "closed",
+        ];
+
+        /// A1. The two reads are `Read` tools an operator reaches, the report route is no tool,
+        /// and the route is in the served document and in the generated `api-assistant`.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn flight_report_registry_shape() {
+            let (prober, served, admin, _) = probed().await;
+            let operator = operator_cookie(&served.router, &admin).await;
+            let listed = prober
+                .turn(
+                    &served.router,
+                    &operator,
+                    &mut None,
+                    vec![json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" })],
+                )
+                .await;
+            let tools = listed[0]["result"]["tools"]
+                .as_array()
+                .unwrap_or_else(|| panic!("not a tool list: {}", listed[0]));
+            let names: Vec<&str> = tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            for (name, route) in [
+                (
+                    "ops_sortie_view",
+                    "GET /api/ops/v1/sorties/{device_id}/{sortie_id}\n",
+                ),
+                (
+                    "ops_sortie_judgment",
+                    "GET /api/ops/v1/sorties/{device_id}/{sortie_id}/judgment\n",
+                ),
+            ] {
+                let tool = tools
+                    .iter()
+                    .find(|tool| tool["name"] == name)
+                    .unwrap_or_else(|| panic!("an operator reaches {name}: {names:?}"));
+                assert!(
+                    tool["inputSchema"]["properties"]["basis"].is_null(),
+                    "{name} is a Read tool, not a card tool: {tool}"
+                );
+                assert!(
+                    tool["description"].as_str().unwrap().contains(route),
+                    "{name} is {route}: {tool}"
+                );
+            }
+            for tool in tools {
+                assert!(
+                    !tool["description"].as_str().unwrap().contains(REPORTS),
+                    "a tool starts a report: {tool}"
+                );
+            }
+            assert!(
+                names.iter().all(|name| !name.contains("flight_report")),
+                "{names:?}"
+            );
+
+            let (status, _, document) = call(
+                &served.router,
+                "GET",
+                "/api/gcs/v1/openapi.json",
+                Some(&admin),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                document["paths"][REPORTS]["post"].is_object(),
+                "the served document has POST {REPORTS}"
+            );
+            let generated = std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../web/packages/api-assistant/openapi.json"
+            ))
+            .unwrap();
+            let generated: Value = serde_json::from_str(&generated).unwrap();
+            assert!(
+                generated["paths"][REPORTS]["post"].is_object(),
+                "api-assistant has POST {REPORTS}"
+            );
+        }
+
+        /// An operator account, approved by `admin`, and its session cookie.
+        async fn operator_cookie(router: &Router, admin: &str) -> String {
+            let password = "operator password 1234";
+            let (status, _, body) = call(
+                router,
+                "POST",
+                "/api/auth/v1/signup",
+                None,
+                Some(
+                    json!({ "username": "pilot", "password": password, "name": "pilot",
+                    "contact": "x" }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let (status, _, directory) =
+                call(router, "GET", "/api/auth/v1/users", Some(admin), None).await;
+            assert_eq!(status, StatusCode::OK, "{directory}");
+            let id = directory["signup_requests"][0]["id"].as_i64().unwrap();
+            let (status, _, body) = call(
+                router,
+                "POST",
+                &format!("/api/auth/v1/signup-requests/{id}/approve"),
+                Some(admin),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let (status, cookie, body) = call(
+                router,
+                "POST",
+                "/api/auth/v1/login",
+                None,
+                Some(json!({ "username": "pilot", "password": password })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            cookie.expect("a session cookie")
+        }
+
+        /// The real judgment of a sortie with a reshoot, a warn and a cannot-judge area over it.
+        struct ThreeAreas;
+
+        impl Engine for ThreeAreas {
+            fn version(&self) -> String {
+                "report-engine-1".to_owned()
+            }
+
+            fn judge(
+                &self,
+                inputs: &JudgmentInputs,
+                planner: &dyn ReinspectionPlanner,
+            ) -> SortieJudgment {
+                let mut judgment = judge(inputs, planner);
+                let lead = judgment.findings.first().map_or_else(
+                    || "finding-1".to_owned(),
+                    |finding| {
+                        serde_json::to_value(finding).unwrap()["evidence_id"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned()
+                    },
+                );
+                let area = |number: u64, verdict, reshoot| AreaRow {
+                    device_id: judgment.device_id.clone(),
+                    sortie_id: judgment.sortie_id.clone(),
+                    evidence_id: format!("area-{number}"),
+                    area_m2: 1_000 * number + 7,
+                    at_ms: Some(ARMED + 60_000),
+                    lead_finding_id: lead.clone(),
+                    finding_total: 2,
+                    verdict,
+                    reshoot,
+                };
+                let areas = vec![
+                    area(
+                        1,
+                        Verdict::Reshoot,
+                        Some(ReshootCost {
+                            missed_shutter_total: 3,
+                            est_flight_min: Some(4.5),
+                            flight_time_reason: None,
+                            est_batteries: Some(1),
+                            battery_reason: None,
+                            remaining_m2: Some(2_400),
+                            reinspect: None,
+                            closed: Some(false),
+                        }),
+                    ),
+                    area(2, Verdict::Warn, None),
+                    area(3, Verdict::CannotJudge, None),
+                ];
+                judgment.area_total = areas.len();
+                judgment.reshoot_area_total = 1;
+                judgment.areas = areas;
+                judgment
+            }
+        }
+
+        struct NoContext;
+
+        impl ContextPort for NoContext {
+            fn cameras(&self, _: Sysid) -> BoxFuture<'_, Option<Vec<ArchivedCamera>>> {
+                Box::pin(async { None })
+            }
+
+            fn flown_plan(&self, _: Sysid, _: i64, _: i64) -> BoxFuture<'_, FlownPlanAnswer> {
+                Box::pin(async { FlownPlanAnswer::NoPlan })
+            }
+        }
+
+        struct Flat;
+
+        fn flat() -> Ground {
+            Ground::Known {
+                amsl_m: 30.0,
+                source: Arc::new(GroundSource {
+                    id: "test-dem".to_owned(),
+                    name: "Test DEM".to_owned(),
+                    resolution_m: Some(5.0),
+                    attribution: "test".to_owned(),
+                }),
+            }
+        }
+
+        impl SortieTerrain for Flat {
+            fn sources_key(&self) -> BoxFuture<'_, String> {
+                Box::pin(async { "dem-1".to_owned() })
+            }
+
+            fn surface(
+                &self,
+                points: Vec<(f64, f64)>,
+            ) -> BoxFuture<'_, Result<Vec<Ground>, TerrainTooLarge>> {
+                Box::pin(async move { Ok(points.iter().map(|_| flat()).collect()) })
+            }
+
+            fn standing(&self, _: (f64, f64)) -> BoxFuture<'_, Result<Ground, TerrainTooLarge>> {
+                Box::pin(async { Ok(flat()) })
+            }
+
+            fn grid(
+                &self,
+                bounds: TrackBox,
+                _: u32,
+            ) -> BoxFuture<'_, Result<GroundGrid, TerrainTooLarge>> {
+                Box::pin(async move {
+                    Ok(GroundGrid {
+                        bounds,
+                        cols: 2,
+                        rows: 2,
+                        heights: vec![flat(); 4],
+                    })
+                })
+            }
+        }
+
+        struct NoVehicles(watch::Sender<FleetSnapshot>);
+
+        impl VehicleStates for NoVehicles {
+            fn snapshot(&self, _: Sysid) -> Option<Arc<VehicleSnapshot>> {
+                None
+            }
+
+            fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+                self.0.subscribe()
+            }
+        }
+
+        /// `Cookie: simi_session=rig` is the operator; no cookie is nobody.
+        struct RigAuth;
+
+        impl Authenticator for RigAuth {
+            fn identify<'a>(
+                &'a self,
+                headers: &'a HeaderMap,
+            ) -> BoxFuture<'a, Result<Option<Actor>, ApiError>> {
+                let operator = headers
+                    .get(header::COOKIE)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("simi_session=rig");
+                Box::pin(async move {
+                    Ok(operator.then(|| Actor::User {
+                        id: 1,
+                        username: "operator".to_owned(),
+                        role: Role::Operator,
+                    }))
+                })
+            }
+
+            fn session_ended(&self, _: &Actor, _: &HeaderMap) -> BoxFuture<'static, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        /// The real query and judgment routes and the assistant over one temporary `gcs.db`.
+        struct Rig {
+            _dir: TempDir,
+            store: Store,
+            router: Router,
+        }
+
+        impl Rig {
+            async fn start() -> Rig {
+                let dir = TempDir::new().unwrap();
+                let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+                store
+                    .migrate(&[
+                        simi_http::MIGRATIONS,
+                        ::assistant::MIGRATIONS,
+                        catalog::MIGRATIONS,
+                        fleet_registry::MIGRATIONS,
+                        ops_mission::MIGRATIONS,
+                        ops_records::MIGRATIONS,
+                        simi_store::lineage::MIGRATIONS,
+                    ])
+                    .await
+                    .unwrap();
+                let (cache, _) = sortie_cache(&dir.path().join(CACHE_FILE)).await.unwrap();
+                let vehicles = NoVehicles(watch::channel(Arc::new(BTreeMap::new())).0);
+                let mut parts = JudgmentParts::new(JudgmentPorts {
+                    index: store.clone(),
+                    cache: cache.clone(),
+                    archive: Archive::new(dir.path().join(ARCHIVE_DIR)),
+                    context: Arc::new(NoContext),
+                    terrain: Arc::new(Flat),
+                    reflights: Arc::new(GcsReflights(store.clone())),
+                    planner: Arc::new(ReshootPlanner),
+                    guard: ArmedGuard::new(Arc::new(vehicles), Arc::new(SystemClock)),
+                    registered: Arc::new(Vec::new),
+                });
+                parts.engine = Arc::new(ThreeAreas);
+                parts.answer_wait = HOUR;
+                let judgments = Judgments::start(parts).await.unwrap();
+                let secrets =
+                    simi_secrets::Secrets::open(dir.path().join("gcs-secrets.json")).unwrap();
+                let provider: Arc<dyn Provider> = Arc::new(Prober::default());
+                let assistant = Assistant::new(
+                    store.clone(),
+                    secrets,
+                    Providers {
+                        claude_code: Arc::clone(&provider),
+                        codex: provider,
+                    },
+                    Arc::new(std::time::SystemTime::now),
+                );
+                let api = Api::new(ApiContext::new(store.clone(), Arc::new(RigAuth)))
+                    .nest("/api/assistant/v1", assistant.routes())
+                    .nest(
+                        "/api/ops/v1",
+                        ops_records::query_routes(store.clone(), cache),
+                    )
+                    .nest("/api/ops/v1", ops_records::judgment_routes(judgments));
+                let routes: Vec<_> = api.routes().collect();
+                let (router, openapi) = api.into_parts();
+                assistant.connect_tools(ToolRegistry::new(routes, &openapi), router.clone());
+                Rig {
+                    _dir: dir,
+                    store,
+                    router,
+                }
+            }
+
+            async fn hold(&self) {
+                let held = IndexedSortie {
+                    row: index::SortieIndexRow {
+                        key: SortieKey {
+                            device: DeviceId::parse(DEVICE).unwrap(),
+                            sortie: SortieId::parse(SORTIE).unwrap(),
+                        },
+                        generation: NonZeroU64::MIN,
+                        origin: ops_records::RecordOrigin::Real,
+                        sysid: Some(Sysid::new(3).unwrap()),
+                        armed_at_ms: Some(ARMED),
+                        disarmed_at_ms: Some(ARMED + 600_000),
+                        end: EndReason::Disarm,
+                        holding: index::Holding::All,
+                        archive: index::ArchiveState::Ok,
+                    },
+                    files: Vec::new(),
+                };
+                self.store
+                    .write(Durability::Normal, move |tx| index::put(tx, &held, 0))
+                    .await
+                    .unwrap();
+            }
+
+            async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+                let response = self.router.clone().oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                )
+            }
+
+            /// A real route's answer as the operator, which must be 200.
+            async fn get(&self, path: &str) -> Value {
+                let (status, body) = self
+                    .send(
+                        Request::get(path)
+                            .header(header::HOST, "localhost")
+                            .header(header::COOKIE, "simi_session=rig")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                body
+            }
+        }
+
+        fn strip_nulls(value: &Value) -> Value {
+            match value {
+                Value::Object(fields) => Value::Object(
+                    fields
+                        .iter()
+                        .filter(|(_, value)| !value.is_null())
+                        .map(|(key, value)| (key.clone(), strip_nulls(value)))
+                        .collect(),
+                ),
+                Value::Array(items) => Value::Array(items.iter().map(strip_nulls).collect()),
+                other => other.clone(),
+            }
+        }
+
+        /// The `sortie` section of a view (design section 5).
+        fn expected_sortie(view: &Value) -> Value {
+            let sortie = &view["sortie"];
+            let mut out = Map::new();
+            for key in [
+                "device_id",
+                "sortie_id",
+                "sysid",
+                "origin",
+                "armed_at_ms",
+                "disarmed_at_ms",
+                "flight_s",
+                "end_reason",
+                "holding",
+                "archive_state",
+            ] {
+                out.insert(key.to_owned(), sortie[key].clone());
+            }
+            Value::Object(out)
+        }
+
+        /// The judged section of a judged answer (design section 5): header and areas.
+        fn expected_judged(answer: &Value) -> Value {
+            let judgment = &answer["judgment"];
+            let mut out = Map::new();
+            out.insert("state".to_owned(), json!("judged"));
+            out.insert(
+                "computed_at_ms".to_owned(),
+                answer["computed_at_ms"].clone(),
+            );
+            for key in HEADER_KEYS {
+                out.insert(key.to_owned(), judgment[key].clone());
+            }
+            let findings = judgment["findings"].as_array().unwrap();
+            let areas: Vec<Value> = judgment["areas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|area| {
+                    let lead = findings
+                        .iter()
+                        .find(|finding| finding["evidence_id"] == area["lead_finding_id"]);
+                    let mut row = Map::new();
+                    for key in [
+                        "sortie_id",
+                        "evidence_id",
+                        "verdict",
+                        "area_m2",
+                        "at_ms",
+                        "finding_total",
+                    ] {
+                        row.insert(key.to_owned(), area[key].clone());
+                    }
+                    row.insert(
+                        "metric".to_owned(),
+                        lead.map_or(Value::Null, |finding| finding["metric"].clone()),
+                    );
+                    if area["verdict"] == "reshoot" {
+                        for key in COST_KEYS {
+                            row.insert(key.to_owned(), area[key].clone());
+                        }
+                    }
+                    Value::Object(row)
+                })
+                .collect();
+            out.insert("areas".to_owned(), Value::Array(areas));
+            Value::Object(out)
+        }
+
+        /// A2. The report's judgment header and areas are the real judgment route's, and its
+        /// sortie is the real view's.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn report_reads_the_real_routes() {
+            let rig = Rig::start().await;
+            rig.hold().await;
+            let view = rig
+                .get(&format!("/api/ops/v1/sorties/{DEVICE}/{SORTIE}"))
+                .await;
+            let judgment = rig
+                .get(&format!("/api/ops/v1/sorties/{DEVICE}/{SORTIE}/judgment"))
+                .await;
+            assert_eq!(judgment["state"], "judged", "{judgment}");
+            assert_eq!(
+                judgment["judgment"]["areas"].as_array().unwrap().len(),
+                3,
+                "{judgment}"
+            );
+
+            let (status, report) = rig
+                .send(
+                    Request::post(REPORTS)
+                        .header(header::HOST, "localhost")
+                        .header(header::COOKIE, "simi_session=rig")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({ "device_id": DEVICE, "sortie_id": SORTIE }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            let mut shown = strip_nulls(&report["judgment"]);
+            let shown = shown.as_object_mut().unwrap();
+            shown.remove("not_flown");
+            shown.remove("checks");
+            assert_eq!(
+                Value::Object(shown.clone()),
+                strip_nulls(&expected_judged(&judgment)),
+                "the header and areas are the real judgment's"
+            );
+            assert_eq!(
+                strip_nulls(&report["sortie"]),
+                strip_nulls(&expected_sortie(&view)),
+                "the sortie is the real view's"
+            );
+        }
+    }
+
     /// The assembled server against the desktop shell's rules (G7-04).
     mod shell_rules {
         use std::io;

@@ -40,6 +40,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant/v1/flight-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One held sortie's flight report: its detail and judgment read as the caller, and a summary
+         *     whose numbers are fact cards. Nothing is stored.
+         */
+        post: operations["post_flight_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant/v1/mcp": {
         parameters: {
             query?: never;
@@ -181,6 +201,8 @@ export interface components {
             model: string;
             provider: components["schemas"]["ProviderId"];
         };
+        /** @enum {string} */
+        AreaVerdict: "pass" | "warn" | "cannot_judge" | "reshoot";
         AssistantCard: {
             basis: components["schemas"]["CardBasis"][];
             /** Format: int64 */
@@ -263,6 +285,8 @@ export interface components {
             /** Format: int32 */
             status: number;
         };
+        /** @enum {string} */
+        EventSource: "vehicle" | "gcs";
         /** @description A guess with the cards it rests on. */
         EvidenceGuess: {
             facts: components["schemas"]["FactCard"][];
@@ -375,8 +399,80 @@ export interface components {
             type: "flag";
             value: boolean;
         };
+        FlightReport: {
+            events: components["schemas"]["ReportEvents"];
+            /** @description The rows the summary was asked from: the sections, serialized. */
+            evidence: components["schemas"]["EvidenceRow"][];
+            /** Format: int64 */
+            generated_at_ms: number;
+            judgment: components["schemas"]["ReportJudgment"];
+            sortie: components["schemas"]["ReportSortie"];
+            summary: components["schemas"]["ReportSummary"];
+        };
+        FlightReportRequest: {
+            device_id: components["schemas"]["ScreenRef"];
+            sortie_id: components["schemas"]["ScreenRef"];
+        };
         /** @enum {string} */
         ImageMediaType: "png" | "jpeg";
+        /** @description The judgment's header fields, copied as they are. */
+        JudgedHeader: {
+            /** Format: int64 */
+            area_total: number;
+            blocked_capabilities: string[];
+            camera_source: string;
+            /** Format: int64 */
+            cannot_judge_area_m2: number;
+            /** Format: int64 */
+            excluded_photo_total: number;
+            /** @description More than one when the judgment covers a resume chain; its totals are then the chain's. */
+            group_sortie_ids: string[];
+            /** Format: int64 */
+            judged_area_m2: number;
+            judged_grade?: components["schemas"]["ReportGrade"] | null;
+            /** Format: int64 */
+            missed_shutter_total?: number | null;
+            /** Format: int64 */
+            not_flown_area_m2: number;
+            /** Format: int64 */
+            pass_area_m2: number;
+            /** Format: int64 */
+            photo_issue_total: number;
+            /** Format: int64 */
+            photo_total: number;
+            /** Format: int64 */
+            reinspection_flight_total: number;
+            /** Format: int64 */
+            remaining_reshoot_area_m2?: number | null;
+            /** Format: int64 */
+            remaining_reshoot_area_total?: number | null;
+            /** Format: int64 */
+            reshoot_area_m2: number;
+            /** Format: int64 */
+            reshoot_area_total: number;
+            /** Format: double */
+            reshoot_est_flight_min_total?: number | null;
+            root_device_id: string;
+            root_sortie_id: string;
+            /** Format: int64 */
+            shutter_seq_gap_total?: number | null;
+            /** Format: int64 */
+            shutters_planned?: number | null;
+            /** Format: double */
+            target_gsd_cm?: number | null;
+            /** Format: int64 */
+            usable_photo_total: number;
+            verdict: components["schemas"]["ReportVerdict"];
+            /** Format: int64 */
+            warn_area_m2: number;
+        };
+        JudgedReport: components["schemas"]["JudgedHeader"] & {
+            areas: components["schemas"]["ReportArea"][];
+            checks: components["schemas"]["ReportCheck"][];
+            /** Format: int64 */
+            computed_at_ms: number;
+            not_flown: components["schemas"]["ReportNotFlown"][];
+        };
         /** @description A mission name: 1 to 60 characters, no control character. */
         MissionName: string;
         /**
@@ -424,6 +520,125 @@ export interface components {
             kind: "vehicle_command";
             sysids: number[];
         };
+        /** @description The cost fields are set only on a reshoot area. */
+        ReportArea: {
+            /** Format: int64 */
+            area_m2: number;
+            /** Format: int64 */
+            at_ms?: number | null;
+            closed?: boolean | null;
+            /** Format: int32 */
+            est_batteries?: number | null;
+            /** Format: double */
+            est_flight_min?: number | null;
+            evidence_id: string;
+            /** Format: int64 */
+            finding_total: number;
+            /** @description The lead finding's metric. */
+            metric?: string | null;
+            /** Format: int64 */
+            missed_shutter_total?: number | null;
+            /** Format: int64 */
+            remaining_m2?: number | null;
+            sortie_id: string;
+            verdict: components["schemas"]["AreaVerdict"];
+        };
+        ReportCheck: {
+            check: string;
+            /** @description The row's `reason`, or the input it is missing. */
+            reason?: string | null;
+            state: string;
+        };
+        /** @description A vehicle event, or a GCS event by its kind alone. */
+        ReportEvent: {
+            /** Format: int64 */
+            at_ms: number;
+            error_code?: string | null;
+            label?: string | null;
+            name: string;
+            /** Format: int64 */
+            severity?: number | null;
+            source: components["schemas"]["EventSource"];
+        };
+        ReportEvents: {
+            /** @description In time order. */
+            events: components["schemas"]["ReportEvent"][];
+            /** @description Listable events not kept. */
+            left_out_total: number;
+            /** @description `fc.command_seen`, captures and every other unlisted name. */
+            routine_total: number;
+            /** @enum {string} */
+            state: "listed";
+        } | {
+            /** @enum {string} */
+            state: "not_ready";
+        };
+        /** @enum {string} */
+        ReportGrade: "pass" | "warn" | "reshoot";
+        /** @description Only a `judged` answer for the asked sortie whose fields parse is `judged`. */
+        ReportJudgment: (components["schemas"]["JudgedReport"] & {
+            /** @enum {string} */
+            state: "judged";
+        }) | {
+            /** Format: int64 */
+            started_at_ms: number;
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            /** Format: int64 */
+            failed_at_ms: number;
+            /** @enum {string} */
+            state: "failed";
+        } | {
+            code: string;
+            /** @enum {string} */
+            state: "unavailable";
+        };
+        ReportNotFlown: {
+            /** Format: int64 */
+            area_m2: number;
+            evidence_id: string;
+            /** Format: int64 */
+            line_first: number;
+            /** Format: int64 */
+            line_last: number;
+        };
+        /** @description The view's `sortie`, its enums as their words. */
+        ReportSortie: {
+            archive_state: string;
+            /** Format: int64 */
+            armed_at_ms?: number | null;
+            device_id: string;
+            /** Format: int64 */
+            disarmed_at_ms?: number | null;
+            end_reason: string;
+            /** Format: int64 */
+            flight_s?: number | null;
+            holding: string;
+            origin: string;
+            sortie_id: string;
+            /** Format: int32 */
+            sysid?: number | null;
+        };
+        /** @description A summary that did not come never fails the report. */
+        ReportSummary: {
+            answered_by: components["schemas"]["AnsweredBy"];
+            dropped: components["schemas"]["DroppedPart"][];
+            facts: components["schemas"]["FactCard"][];
+            guesses: components["schemas"]["EvidenceGuess"][];
+            next_checks: string[];
+            /** @description Plain text, shown verbatim and never rendered as Markdown or HTML. */
+            reply?: string | null;
+            /** @enum {string} */
+            state: "written";
+            withheld?: components["schemas"]["EvidenceProblem"] | null;
+        } | {
+            reason: components["schemas"]["SummaryUnavailable"];
+            /** @enum {string} */
+            state: "unavailable";
+        };
+        /** @enum {string} */
+        ReportVerdict: "pass" | "warn" | "cannot_judge" | "incomplete" | "reshoot";
         /** @description Where the operator was when they asked. */
         ScreenContext: {
             route: string;
@@ -434,6 +649,8 @@ export interface components {
              */
             sysid?: number | null;
         };
+        /** @description A short reference from the screen, 1 to 128 characters. */
+        ScreenRef: string;
         /**
          * @description What a response may say about a stored secret: that it exists, which change it is, and when
          *     it was set.
@@ -450,6 +667,8 @@ export interface components {
              */
             version: number;
         };
+        /** @enum {string} */
+        SummaryUnavailable: "no_provider" | "unreachable" | "rate_limited" | "output_rejected" | "timeout";
         /** @description One change the model made this turn, in the operator's units. */
         SurveyChange: {
             field: components["schemas"]["SurveyField"];
@@ -625,6 +844,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_flight_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlightReportRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlightReport"];
+                };
             };
             /** @description ErrorEnvelope */
             "4XX": {

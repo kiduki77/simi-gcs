@@ -16,6 +16,7 @@ mod mcp;
 mod period;
 mod prose;
 mod provider;
+mod report;
 mod routes;
 mod settings;
 pub mod shell;
@@ -49,6 +50,12 @@ pub use provider::{
     BoxFuture, INSTRUCTIONS, ImageMediaType, Message, Provider, ProviderAnswer, ProviderFailure,
     ProviderRequest, ProviderStatus, RawAnswer, RawFact, RawGuess, Speaker, ToolAccess, TurnImage,
     VEHICLE_RULE,
+};
+pub use report::{
+    AreaVerdict, EventSource, FlightReport, FlightReportRequest, JudgedHeader, JudgedReport,
+    REPORT_ASK, REPORT_READ_MAX, REPORT_READ_TIMEOUT, ReportArea, ReportCheck, ReportEvent,
+    ReportEvents, ReportGrade, ReportJudgment, ReportNotFlown, ReportSortie, ReportSummary,
+    ReportUnavailable, ReportVerdict, SortieRefusal, SummaryUnavailable,
 };
 pub use settings::{
     AssistantSettings, EnabledProviders, ModelName, ProviderId, TaskKind, TaskRoute, TaskRoutes,
@@ -375,6 +382,15 @@ impl Assistant {
             .unwrap_or(ProviderStatus::Unreachable)
     }
 
+    /// Every provider's state now, as a route is chosen by.
+    async fn statuses(&self) -> BTreeMap<ProviderId, ProviderStatus> {
+        let mut statuses = BTreeMap::new();
+        for provider in ProviderId::ALL {
+            statuses.insert(provider, self.status(provider).await);
+        }
+        statuses
+    }
+
     pub async fn providers(&self) -> Result<ProviderList, AssistantError> {
         let settings = self.settings().await?;
         let mut providers = Vec::new();
@@ -511,10 +527,7 @@ impl Assistant {
             });
         }
         let settings = self.settings().await?;
-        let mut statuses = BTreeMap::new();
-        for provider in ProviderId::ALL {
-            statuses.insert(provider, self.status(provider).await);
-        }
+        let statuses = self.statuses().await;
         let (provider, model, tools) =
             turn::route_for(task, &settings, |provider| statuses[&provider])
                 .ok_or(AssistantError::NoProvider)?;
