@@ -89,6 +89,15 @@ pub struct Limits {
     pub wall_time: Option<Duration>,
 }
 
+/// The scheduling priority a child runs at. `BelowNormal` is Windows `BELOW_NORMAL_PRIORITY_CLASS`
+/// and a Linux nice of +10.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Priority {
+    #[default]
+    Normal,
+    BelowNormal,
+}
+
 /// Every command the GCS may run.
 #[derive(Debug, Clone, Default)]
 pub struct Allowlist {

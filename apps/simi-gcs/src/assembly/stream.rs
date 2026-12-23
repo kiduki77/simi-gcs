@@ -52,6 +52,7 @@ use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
 use ops_records::delete::{DeletionBook, SortieDeleted};
+use ops_records::field_analysis::FieldAnalysisBook;
 use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
@@ -234,6 +235,7 @@ struct Frames {
     deploy: watch::Receiver<fleet_deploy::DeployBook>,
     vehicle_ai: watch::Receiver<VehicleAiBook>,
     rehearsals: watch::Receiver<RehearsalBook>,
+    field_analyses: watch::Receiver<FieldAnalysisBook>,
 }
 
 /// What the stream reads from operations besides the fleet.
@@ -310,6 +312,7 @@ pub fn routes(
         deploy: feeds.deploy,
         vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
+        field_analyses: watch::channel(FieldAnalysisBook::new()).1,
     };
     let state = StreamState {
         frames,
@@ -853,6 +856,7 @@ fn connection(
         deploy,
         vehicle_ai,
         rehearsals,
+        field_analyses: _unwired,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -1141,6 +1145,8 @@ pub(crate) mod tests {
         std::mem::forget(vehicle_ai_tx);
         let (rehearsals_tx, rehearsals) = watch::channel(RehearsalBook::default());
         std::mem::forget(rehearsals_tx);
+        let (field_tx, field_analyses) = watch::channel(FieldAnalysisBook::new());
+        std::mem::forget(field_tx);
         Frames {
             snapshot,
             fences,
@@ -1162,6 +1168,7 @@ pub(crate) mod tests {
             deploy,
             vehicle_ai,
             rehearsals,
+            field_analyses,
         }
     }
 
@@ -1784,6 +1791,88 @@ pub(crate) mod tests {
             "one frame with the final state: {last}"
         );
         assert_eq!(last["sorties_checked"], 20);
+    }
+
+    /// G6-20 F22 (frozen): one `records` `field_analysis_progress` frame per state change of an
+    /// analysis, and none for a change that leaves its state.
+    #[tokio::test(start_paused = true)]
+    async fn field_analysis_progress_frames() {
+        use ops_records::field_analysis::{
+            AnalysedSortie, AnalysisNote, FieldAnalysis, FieldMode, FieldState, FieldTrigger,
+            MachineKind,
+        };
+        let analysis = |state: FieldState, notes: Vec<AnalysisNote>| FieldAnalysis {
+            id: 7,
+            sorties: vec![AnalysedSortie {
+                device_id: "dx-0123456789ABCDEF".to_owned(),
+                sortie_id: "3-20261208T101500Z".to_owned(),
+                generation: 1,
+            }],
+            trigger: FieldTrigger::Auto,
+            mode: FieldMode::Full,
+            machine: MachineKind::Gpu,
+            state,
+            reason: None,
+            stages: Vec::new(),
+            quality_map: None,
+            budget_s: 600,
+            notes,
+            blockers: Vec::new(),
+            request: None,
+            created_at_ms: 1,
+            finished_at_ms: None,
+        };
+        let (book, book_rx) = watch::channel(FieldAnalysisBook::new());
+        let mut connection = connection(
+            Frames {
+                field_analyses: book_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
+        next_text(&mut connection).await;
+        let states = [
+            FieldState::RetrievingPhotos,
+            FieldState::Queued,
+            FieldState::Geometry,
+            FieldState::PreviewSfm,
+            FieldState::Planned,
+        ];
+        for state in states {
+            book.send_modify(|book| {
+                book.insert(7, analysis(state, Vec::new()));
+            });
+            let frames = records_of(
+                &mut connection,
+                "field_analysis_progress",
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(frames.len(), 1, "{state:?}: {frames:?}");
+            let frame = &frames[0].1;
+            assert_eq!(frame["id"], 7);
+            assert_eq!(frame["state"], serde_json::to_value(state).unwrap());
+            assert_eq!(frame["sorties"][0]["sortie_id"], "3-20261208T101500Z");
+            let stage = match state {
+                FieldState::Geometry => serde_json::json!("geometry"),
+                FieldState::PreviewSfm => serde_json::json!("preview_sfm"),
+                _ => Value::Null,
+            };
+            assert_eq!(frame["stage"], stage, "{state:?}");
+            if state == FieldState::PreviewSfm {
+                book.send_modify(|book| {
+                    book.insert(7, analysis(state, vec![AnalysisNote::TerrainPartial]));
+                });
+                let none = records_of(
+                    &mut connection,
+                    "field_analysis_progress",
+                    Duration::from_secs(5),
+                )
+                .await;
+                assert!(none.is_empty(), "no frame without a state change: {none:?}");
+            }
+        }
+        drop(book);
     }
 
     #[tokio::test(start_paused = true)]

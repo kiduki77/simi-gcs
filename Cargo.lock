@@ -3565,7 +3565,9 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "capture-quality",
  "catalog-api",
+ "cli-sandbox",
  "fs4",
  "getrandom 0.4.4",
  "http-body",
@@ -3586,6 +3588,8 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "uuid",
+ "world-api",
  "zip",
 ]
 

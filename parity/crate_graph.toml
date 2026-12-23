@@ -78,7 +78,7 @@ allow = ["ops-api", "simi-mavlink", "simi-geo", "simi-store", "simi-http"]
 dev = ["ops-link"]
 
 [ops-records]
-allow = ["capture-quality", "catalog-api", "ops-api", "record-api", "simi-geo", "simi-store", "simi-http", "world-api"]
+allow = ["capture-quality", "catalog-api", "cli-sandbox", "ops-api", "record-api", "simi-geo", "simi-store", "simi-http", "world-api"]
 dev = ["simi-identity"]
 
 [ops-mission]

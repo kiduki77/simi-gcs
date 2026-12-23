@@ -13,6 +13,7 @@ pub mod check;
 pub mod clearance;
 pub mod delete;
 mod events;
+pub mod field_analysis;
 pub mod files;
 pub mod index;
 pub mod inefficiency;
@@ -181,6 +182,31 @@ pub fn retrieval_routes(retrievals: Retrievals) -> Routes {
         .route(simi_http::handler!(retrieval::cancel_retrieval), write)
         .route(simi_http::handler!(retrieval::archive_usage), read)
         .with_state(retrievals)
+}
+
+/// `POST` and `GET /sorties/{device_id}/{sortie_id}/field-analysis`, to nest under
+/// `/api/ops/v1`. Operators may start one; it only reads the archive and proposes a reshoot.
+pub fn field_analysis_routes(analyses: field_analysis::FieldAnalyses) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(field_analysis::start_field_analysis),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited(
+                    "audited in the transaction that writes the analysis, with the sysids",
+                ),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .route(
+            simi_http::handler!(field_analysis::field_analysis),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(analyses)
 }
 
 /// `POST /sorties/{device_id}/{sortie_id}/release`, to nest under `/api/ops/v1`. Admins only: it
@@ -553,6 +579,22 @@ pub enum RecordsError {
         device_id: String,
         sortie_id: String,
     },
+    /// No field analysis includes the sortie.
+    FieldAnalysisNotFound,
+    /// The flown upload carries no capture manifest.
+    NotWorldCapture,
+    /// No upload record can be read for the sortie's flight.
+    PlanUnknown,
+    /// `missing` capture files of the sortie are not held.
+    PhotosNotHeld {
+        missing: u64,
+    },
+    /// The sorties belong to more than one capture.
+    DifferentCaptures,
+    /// Every sortie named is a reshoot of a capture none of them is.
+    NoOriginalCapture,
+    /// The body is not a `StartFieldAnalysis`.
+    BadRequest,
 }
 
 impl RecordsError {
@@ -633,6 +675,13 @@ impl DomainError for RecordsError {
             RecordsError::UnknownFileTicket => "unknown_file_ticket",
             RecordsError::InvalidRouteKey { .. } => "invalid_route_key",
             RecordsError::PatrolRunNotFound { .. } => "patrol_run_not_found",
+            RecordsError::FieldAnalysisNotFound => "field_analysis_not_found",
+            RecordsError::NotWorldCapture => "not_world_capture",
+            RecordsError::PlanUnknown => "plan_unknown",
+            RecordsError::PhotosNotHeld { .. } => "photos_not_held",
+            RecordsError::DifferentCaptures => "different_captures",
+            RecordsError::NoOriginalCapture => "no_original_capture",
+            RecordsError::BadRequest => "bad_request",
         }
     }
 
@@ -654,7 +703,8 @@ impl DomainError for RecordsError {
             | RecordsError::SortieNotHeld
             | RecordsError::SortieFileNotHeld { .. }
             | RecordsError::UnknownFileTicket
-            | RecordsError::PatrolRunNotFound { .. } => StatusCode::NOT_FOUND,
+            | RecordsError::PatrolRunNotFound { .. }
+            | RecordsError::FieldAnalysisNotFound => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -663,7 +713,8 @@ impl DomainError for RecordsError {
             | RecordsError::TooManySorties { .. }
             | RecordsError::TooManyPaths { .. }
             | RecordsError::SortieExportTooLarge { .. }
-            | RecordsError::UploadIncomplete => StatusCode::BAD_REQUEST,
+            | RecordsError::UploadIncomplete
+            | RecordsError::BadRequest => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
@@ -686,7 +737,10 @@ impl DomainError for RecordsError {
             | RecordsError::SortieImportInProgress
             | RecordsError::ArchiveSignerUnknown { .. }
             | RecordsError::ArchiveImportRunning
-            | RecordsError::SortieFileDamaged { .. } => StatusCode::CONFLICT,
+            | RecordsError::SortieFileDamaged { .. }
+            | RecordsError::NotWorldCapture
+            | RecordsError::PlanUnknown
+            | RecordsError::PhotosNotHeld { .. } => StatusCode::CONFLICT,
             RecordsError::CompanionListingFailed
             | RecordsError::ReleaseUnknown { .. }
             | RecordsError::ReleaseNotApplied { .. }
@@ -696,7 +750,9 @@ impl DomainError for RecordsError {
             | RecordsError::SortieKeysTooMany { .. }
             | RecordsError::InvalidSortieKey { .. }
             | RecordsError::InvalidLineageNode { .. }
-            | RecordsError::InvalidRouteKey { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | RecordsError::InvalidRouteKey { .. }
+            | RecordsError::DifferentCaptures
+            | RecordsError::NoOriginalCapture => StatusCode::UNPROCESSABLE_ENTITY,
             RecordsError::CompanionUnreachable | RecordsError::RecordsUnavailable => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -786,6 +842,7 @@ impl DomainError for RecordsError {
             }
             RecordsError::ArchiveCorrupt { entry } => serde_json::json!({ "entry": entry }),
             RecordsError::SortieFileNotHeld { path } => serde_json::json!({ "path": path }),
+            RecordsError::PhotosNotHeld { missing } => serde_json::json!({ "missing": missing }),
             RecordsError::SortieFileDamaged { path, problem } => {
                 serde_json::json!({ "path": path, "problem": problem })
             }

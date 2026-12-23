@@ -8,6 +8,7 @@ pub mod assistant;
 pub mod basemap;
 mod deploy_feed;
 pub mod detections;
+mod field_analysis;
 mod fleet;
 mod links;
 mod missions;
