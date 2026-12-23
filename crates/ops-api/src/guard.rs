@@ -84,6 +84,7 @@ guard_sites! {
     AiActivate => GuardPolicy::Maintenance,
     Ota => GuardPolicy::Maintenance,
     FlightLogRetrieval => GuardPolicy::GroundRetrieval,
+    FieldAnalysis => GuardPolicy::Maintenance,
     SortieRelease => GuardPolicy::Maintenance,
     AssistantCardExecute => GuardPolicy::Maintenance,
     BackupRun => GuardPolicy::Maintenance,

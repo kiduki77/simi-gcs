@@ -7,6 +7,8 @@ use win32job::{ExtendedLimitInfo, Job};
 
 /// `CREATE_NO_WINDOW`: a console child opens no window.
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// `BELOW_NORMAL_PRIORITY_CLASS`: the child yields the CPU to normal-priority work.
+pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// A job holding only `child`, whose only handle the caller owns. Closing it, by drop or by the
 /// GCS dying, kills the child.

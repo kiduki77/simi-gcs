@@ -42,9 +42,15 @@ pub const DELETION_BOOK_CAPACITY: usize = 1000;
 /// book, the deletion book, the `on_deleted` wake, the answer and the cleanup.
 pub type AfterCommit = Arc<dyn Fn(SortieKey) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Awaited in the delete task right after its transaction committed, under the sortie's slot,
+/// before its files move: it stops every reader that holds them open.
+pub type ReleaseReaders = Arc<dyn Fn(SortieKey) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// What [`Deletions::new`] needs.
 pub struct DeletionParts {
     pub retrievals: Retrievals,
+    /// The field analyser's [`crate::field_analysis::FieldAnalyses::release`] (G6-20 I9).
+    pub release_readers: Option<ReleaseReaders>,
     /// `None` in the product.
     pub after_commit: Option<AfterCommit>,
 }
@@ -472,6 +478,9 @@ impl Inner {
                 cancelled,
             }) => (tombstone, sysid, cancelled),
         };
+        if let Some(release) = &self.parts.release_readers {
+            release(key.clone()).await;
+        }
         if let Some(after_commit) = &self.parts.after_commit {
             after_commit(key.clone()).await;
         }

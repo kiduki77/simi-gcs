@@ -133,6 +133,58 @@
         ],
         "type": "object"
       },
+      "AnalysedSortie": {
+        "description": "One analysed sortie, at the generation its capture records came from.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "AnalysisNote": {
+        "description": "Every shortcut an analysis took. Closed.",
+        "enum": [
+          "over_budget_geometry_only",
+          "over_budget_narrowed",
+          "sfm_timed_out",
+          "sfm_over_memory",
+          "sfm_failed",
+          "sfm_no_model",
+          "colmap_missing",
+          "colmap_mismatch",
+          "colmap_schema_unknown",
+          "predictor_unavailable",
+          "cuda_unavailable",
+          "predictor_skipped_throttled",
+          "too_many_photos_for_preview",
+          "terrain_partial",
+          "no_reshoot_needed",
+          "nothing_fits_budget"
+        ],
+        "type": "string"
+      },
+      "AnalysisStage": {
+        "enum": [
+          "geometry",
+          "preview_sfm",
+          "predictor"
+        ],
+        "type": "string"
+      },
       "ArchiveCheckProgress": {
         "description": "What the stream sends of a running check.",
         "properties": {
@@ -1223,6 +1275,63 @@
         "enum": [
           "complete",
           "partial"
+        ],
+        "type": "string"
+      },
+      "FieldAnalysisProgress": {
+        "description": "The `records` `field_analysis_progress` frame: one per state change of an analysis.",
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisNote"
+            },
+            "type": "array"
+          },
+          "sorties": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysedSortie"
+            },
+            "type": "array"
+          },
+          "stage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisStage",
+                "description": "The stage running, `null` outside `geometry`, `preview_sfm` and `predictor`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/FieldState"
+          }
+        },
+        "required": [
+          "id",
+          "sorties",
+          "state",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "FieldState": {
+        "enum": [
+          "retrieving_photos",
+          "queued",
+          "deferred",
+          "geometry",
+          "preview_sfm",
+          "predictor",
+          "planned",
+          "not_analysable",
+          "interrupted",
+          "abandoned"
         ],
         "type": "string"
       },
@@ -4843,6 +4952,26 @@
             "type": "object"
           },
           {
+            "description": "A field analysis whose state changed, and every one this process moved on connect.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/FieldAnalysisProgress",
+                "description": "A field analysis whose state changed, and every one this process moved on connect."
+              },
+              "type": {
+                "enum": [
+                  "field_analysis_progress"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "description": "A capture judgment finished, once per computation.",
             "properties": {
               "data": {
@@ -5337,7 +5466,8 @@
         "description": "Who started a job. A person's start, widen or resume makes it `manual` for good.",
         "enum": [
           "manual",
-          "landing"
+          "landing",
+          "field_analysis"
         ],
         "type": "string"
       },

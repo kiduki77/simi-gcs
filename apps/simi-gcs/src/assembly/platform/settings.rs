@@ -119,8 +119,9 @@ sections! {
     General(GeneralSettings) owned_by "simi-gcs" for ["G3-04", "G3-03"];
     /// Network adapters, MAVLink links, stream rates.
     Network(NoSettingsYet) owned_by "ops-link" for ["G2-09", "G3-05"];
-    /// VWorld key, terrain, map downloads, world packages, kept V-World layers.
-    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07", "G4-20", "G4-36"];
+    /// VWorld key, terrain, map downloads, world packages, kept V-World layers, the field
+    /// analysis of world captures.
+    Map(MapSettings) owned_by "simi-gcs" for ["G3-05", "G4-05", "G4-06", "G4-07", "G4-20", "G4-36", "G6-20"];
     /// The video server and its test.
     Video(VideoSettings) owned_by "ops-video" for ["G3-06", "G6-13"];
     /// Toast and inbox preferences by notice kind.
@@ -206,7 +207,7 @@ impl SettingsDoc for GeneralSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MapSettings {
     pub terrain: TerrainSettings,
@@ -215,6 +216,9 @@ pub struct MapSettings {
     /// A document saved without it reads, and saves, as the default 150.
     #[serde(default)]
     pub altitude: AltitudeSettings,
+    /// A document saved without it reads, and saves, as the defaults.
+    #[serde(default)]
+    pub field_analysis: FieldAnalysisSettings,
 }
 
 impl SettingsDoc for MapSettings {
@@ -239,6 +243,16 @@ impl SettingsDoc for MapSettings {
             self.altitude.default_max_agl_m,
             MAX_AGL_M,
         );
+        for out in self.field_analysis.analyser().out_of_range() {
+            errors.push(
+                SettingsFieldError::new(
+                    &format!("field_analysis.{}", out.field),
+                    SettingsFieldErrorCode::OutOfRange,
+                )
+                .with("min", out.min)
+                .with("max", out.max),
+            );
+        }
         if errors.is_empty() {
             Ok(self)
         } else {
@@ -270,6 +284,65 @@ impl Default for AltitudeSettings {
         AltitudeSettings {
             default_max_agl_m: DEFAULT_MAX_AGL_M,
         }
+    }
+}
+
+/// Read by the field analyser at each landing and each run it starts (G6-20).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldAnalysisSettings {
+    /// Analyse a world capture sortie when its vehicle lands.
+    pub auto: bool,
+    /// The time one analysis may take, seconds. 60 to 3600.
+    #[schema(minimum = 60, maximum = 3600)]
+    pub time_budget_s: u32,
+    /// What a reshoot request this GCS files may ask of one flight.
+    pub reshoot: ReshootBudgetSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReshootBudgetSettings {
+    /// At least 1.
+    pub max_images: u32,
+    /// Above 0.
+    pub max_path_m: f64,
+    /// Above 0.
+    pub max_time_s: f64,
+    /// Lowest and highest flight height above the ground, metres: the lowest 5 to 500, the
+    /// highest from the lowest to 20000.
+    pub alt_agl_m: [f64; 2],
+}
+
+impl Default for FieldAnalysisSettings {
+    fn default() -> Self {
+        let analyser = ops_records::field_analysis::FieldAnalysisSettings::default();
+        FieldAnalysisSettings {
+            auto: analyser.auto,
+            time_budget_s: analyser.time_budget_s,
+            reshoot: ReshootBudgetSettings {
+                max_images: analyser.reshoot.max_images,
+                max_path_m: analyser.reshoot.max_path_m,
+                max_time_s: analyser.reshoot.max_time_s,
+                alt_agl_m: [analyser.reshoot.alt_agl_m.0, analyser.reshoot.alt_agl_m.1],
+            },
+        }
+    }
+}
+
+impl FieldAnalysisSettings {
+    /// The settings as the analyser reads them.
+    pub fn analyser(&self) -> ops_records::field_analysis::FieldAnalysisSettings {
+        let mut analyser = ops_records::field_analysis::FieldAnalysisSettings {
+            auto: self.auto,
+            time_budget_s: self.time_budget_s,
+            ..Default::default()
+        };
+        analyser.reshoot.max_images = self.reshoot.max_images;
+        analyser.reshoot.max_path_m = self.reshoot.max_path_m;
+        analyser.reshoot.max_time_s = self.reshoot.max_time_s;
+        analyser.reshoot.alt_agl_m = (self.reshoot.alt_agl_m[0], self.reshoot.alt_agl_m[1]);
+        analyser
     }
 }
 
@@ -1093,6 +1166,57 @@ mod tests {
             assert_eq!(errors[0].field, "airspace.max_age_days");
             assert_eq!(errors[0].code, SettingsFieldErrorCode::OutOfRange);
         }
+    }
+
+    #[test]
+    fn field_analysis_defaults_and_bounds() {
+        let parse = |doc| SectionSettings::parse(SettingsSection::Map, doc);
+        let older = parse(json!({ "terrain": { "online_fallback": true } })).unwrap();
+        let SectionSettings::Map(map) = older else {
+            panic!("map settings");
+        };
+        assert_eq!(
+            map.field_analysis.analyser(),
+            ops_records::field_analysis::FieldAnalysisSettings::default(),
+            "a document saved before G6-20 reads as the defaults"
+        );
+        let with = |budget_s: u32, alt: [f64; 2]| {
+            parse(json!({
+                "terrain": { "online_fallback": true },
+                "field_analysis": {
+                    "auto": false,
+                    "time_budget_s": budget_s,
+                    "reshoot": {
+                        "max_images": 200, "max_path_m": 3000.0, "max_time_s": 600.0,
+                        "alt_agl_m": alt,
+                    },
+                },
+            }))
+        };
+        let SectionSettings::Map(saved) = with(3600, [20.0, 120.0]).unwrap() else {
+            panic!("map settings");
+        };
+        assert!(!saved.field_analysis.analyser().auto);
+        assert_eq!(saved.field_analysis.analyser().time_budget_s, 3600);
+        assert!(with(60, [5.0, 5.0]).is_ok());
+        let fields = |errors: Vec<SettingsFieldError>| -> Vec<String> {
+            errors.into_iter().map(|error| error.field).collect()
+        };
+        assert_eq!(
+            fields(with(59, [20.0, 120.0]).unwrap_err()),
+            ["field_analysis.time_budget_s"]
+        );
+        assert_eq!(
+            fields(with(3601, [4.0, 120.0]).unwrap_err()),
+            [
+                "field_analysis.time_budget_s",
+                "field_analysis.reshoot.alt_agl_m.0"
+            ]
+        );
+        assert_eq!(
+            fields(with(600, [50.0, 40.0]).unwrap_err()),
+            ["field_analysis.reshoot.alt_agl_m.1"]
+        );
     }
 
     #[test]

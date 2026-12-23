@@ -52,6 +52,7 @@ use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
 use ops_records::delete::{DeletionBook, SortieDeleted};
+use ops_records::field_analysis::{FieldAnalysisBook, FieldAnalysisProgress, FieldState};
 use ops_records::judgment::service::JudgmentReady;
 use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
@@ -116,6 +117,8 @@ pub enum RecordsMessage {
     ArchiveCheck(ArchiveCheckProgress),
     /// The derived cache fill, on change, at most every `FRAME_EVERY`.
     CacheFill(CacheFill),
+    /// A field analysis whose state changed, and every one this process moved on connect.
+    FieldAnalysisProgress(FieldAnalysisProgress),
     /// A capture judgment finished, once per computation.
     SortieJudgmentReady(JudgmentReady),
 }
@@ -238,6 +241,7 @@ struct Frames {
     deploy: watch::Receiver<fleet_deploy::DeployBook>,
     vehicle_ai: watch::Receiver<VehicleAiBook>,
     rehearsals: watch::Receiver<RehearsalBook>,
+    field_analyses: watch::Receiver<FieldAnalysisBook>,
 }
 
 /// A new subscription to the finished judgments, one per connection.
@@ -267,6 +271,7 @@ pub struct Feeds {
     /// Each vehicle's open deploy job and cached model slots.
     pub vehicle_ai: watch::Receiver<VehicleAiBook>,
     pub rehearsals: watch::Receiver<RehearsalBook>,
+    pub field_analyses: watch::Receiver<FieldAnalysisBook>,
     /// The inbox's published notices, filtered per connection by its user's role and
     /// preferences.
     pub notices: watch::Receiver<NoticeBook>,
@@ -319,6 +324,7 @@ pub fn routes(
         deploy: feeds.deploy,
         vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
+        field_analyses: feeds.field_analyses,
     };
     let state = StreamState {
         frames,
@@ -583,6 +589,31 @@ pub(crate) fn rehearsal_messages(
                 .expect("a rehearsal serializes");
                 batch.push(Message::Text(text.into()));
             }
+        }
+        Some((stream::iter(batch), (book, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
+/// Each field analysis whose state differs from the one this connection last sent for it, as
+/// `records` `field_analysis_progress`, and every one this process moved on connect.
+fn field_analysis_messages(
+    mut book: watch::Receiver<FieldAnalysisBook>,
+) -> BoxStream<'static, Message> {
+    book.mark_changed();
+    let sent: BTreeMap<i64, FieldState> = BTreeMap::new();
+    let batches = stream::unfold((book, sent), |(mut book, mut sent)| async move {
+        book.changed().await.ok()?;
+        let mut batch = Vec::new();
+        for (id, analysis) in book.borrow_and_update().iter() {
+            if sent.insert(*id, analysis.state) == Some(analysis.state) {
+                continue;
+            }
+            let message = GcsStreamMessage::Records(RecordsMessage::FieldAnalysisProgress(
+                FieldAnalysisProgress::of(analysis),
+            ));
+            let text = serde_json::to_string(&message).expect("a field analysis serializes");
+            batch.push(Message::Text(text.into()));
         }
         Some((stream::iter(batch), (book, sent)))
     });
@@ -885,6 +916,7 @@ fn connection(
         deploy,
         vehicle_ai,
         rehearsals,
+        field_analyses,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -973,7 +1005,10 @@ fn connection(
                                                                                         deploy,
                                                                                         vehicle_ai,
                                                                                     ),
-                                                                                    notices,
+                                                                                    stream::select(
+                                                                                        field_analysis_messages(field_analyses),
+                                                                                        notices,
+                                                                                    ),
                                                                                 ),
                                                                             ),
                                                                         ),
@@ -1180,6 +1215,8 @@ pub(crate) mod tests {
         std::mem::forget(vehicle_ai_tx);
         let (rehearsals_tx, rehearsals) = watch::channel(RehearsalBook::default());
         std::mem::forget(rehearsals_tx);
+        let (field_tx, field_analyses) = watch::channel(FieldAnalysisBook::new());
+        std::mem::forget(field_tx);
         Frames {
             snapshot,
             fences,
@@ -1202,6 +1239,7 @@ pub(crate) mod tests {
             deploy,
             vehicle_ai,
             rehearsals,
+            field_analyses,
         }
     }
 
@@ -1826,6 +1864,88 @@ pub(crate) mod tests {
         assert_eq!(last["sorties_checked"], 20);
     }
 
+    /// G6-20 F22 (frozen): one `records` `field_analysis_progress` frame per state change of an
+    /// analysis, and none for a change that leaves its state.
+    #[tokio::test(start_paused = true)]
+    async fn field_analysis_progress_frames() {
+        use ops_records::field_analysis::{
+            AnalysedSortie, AnalysisNote, FieldAnalysis, FieldMode, FieldState, FieldTrigger,
+            MachineKind,
+        };
+        let analysis = |state: FieldState, notes: Vec<AnalysisNote>| FieldAnalysis {
+            id: 7,
+            sorties: vec![AnalysedSortie {
+                device_id: "dx-0123456789ABCDEF".to_owned(),
+                sortie_id: "3-20261208T101500Z".to_owned(),
+                generation: 1,
+            }],
+            trigger: FieldTrigger::Auto,
+            mode: FieldMode::Full,
+            machine: MachineKind::Gpu,
+            state,
+            reason: None,
+            stages: Vec::new(),
+            quality_map: None,
+            budget_s: 600,
+            notes,
+            blockers: Vec::new(),
+            request: None,
+            created_at_ms: 1,
+            finished_at_ms: None,
+        };
+        let (book, book_rx) = watch::channel(FieldAnalysisBook::new());
+        let mut connection = connection(
+            Frames {
+                field_analyses: book_rx,
+                ..records_frames()
+            },
+            no_notices(),
+        );
+        next_text(&mut connection).await;
+        let states = [
+            FieldState::RetrievingPhotos,
+            FieldState::Queued,
+            FieldState::Geometry,
+            FieldState::PreviewSfm,
+            FieldState::Planned,
+        ];
+        for state in states {
+            book.send_modify(|book| {
+                book.insert(7, analysis(state, Vec::new()));
+            });
+            let frames = records_of(
+                &mut connection,
+                "field_analysis_progress",
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(frames.len(), 1, "{state:?}: {frames:?}");
+            let frame = &frames[0].1;
+            assert_eq!(frame["id"], 7);
+            assert_eq!(frame["state"], serde_json::to_value(state).unwrap());
+            assert_eq!(frame["sorties"][0]["sortie_id"], "3-20261208T101500Z");
+            let stage = match state {
+                FieldState::Geometry => serde_json::json!("geometry"),
+                FieldState::PreviewSfm => serde_json::json!("preview_sfm"),
+                _ => Value::Null,
+            };
+            assert_eq!(frame["stage"], stage, "{state:?}");
+            if state == FieldState::PreviewSfm {
+                book.send_modify(|book| {
+                    book.insert(7, analysis(state, vec![AnalysisNote::TerrainPartial]));
+                });
+                let none = records_of(
+                    &mut connection,
+                    "field_analysis_progress",
+                    Duration::from_secs(5),
+                )
+                .await;
+                assert!(none.is_empty(), "no frame without a state change: {none:?}");
+            }
+        }
+        drop(book);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn cache_fill_frames_are_throttled() {
         let (fill, fill_rx) = watch::channel(idle_fill());
@@ -2274,6 +2394,31 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let sortie_archives = crate::assembly::records::sortie_archives(
+            &store,
+            &retrievals,
+            dir.path(),
+            &registry,
+            &Catalog::new(store.clone()),
+        )
+        .await
+        .unwrap();
+        let field =
+            crate::assembly::field_analysis::open(crate::assembly::field_analysis::FieldParts {
+                store: &store,
+                root: dir.path(),
+                var: dir.path(),
+                registry: &registry,
+                ops: &ops,
+                retrievals: &retrievals,
+                sortie_archives: &sortie_archives,
+                terrain: &terrain,
+                world_packages: &world_packages,
+                vworld: &host.vworld,
+                identity: &identity,
+            })
+            .await
+            .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -2344,22 +2489,14 @@ pub(crate) mod tests {
                 world_packages: &world_packages,
                 retrievals: &retrievals,
                 landing: &tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
-                deletions: &crate::assembly::records::deletions(&retrievals),
+                deletions: &crate::assembly::records::deletions(&retrievals, Some(&field.analyses)),
                 archive_checks: &crate::assembly::records::archive_checks(
                     &retrievals,
                     &registry,
                     &ops,
                 ),
                 sortie_cache: &filler.handle(),
-                sortie_archives: &crate::assembly::records::sortie_archives(
-                    &store,
-                    &retrievals,
-                    dir.path(),
-                    &registry,
-                    &Catalog::new(store.clone()),
-                )
-                .await
-                .unwrap(),
+                sortie_archives: &sortie_archives,
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),
@@ -2389,6 +2526,7 @@ pub(crate) mod tests {
                     registry.clone(),
                     agent.clone(),
                 ),
+                field: &field,
             },
             dir.path(),
             AllowedHosts::new(&[]),

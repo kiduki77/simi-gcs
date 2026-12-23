@@ -14,6 +14,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ops_records::field_analysis::ColmapCheck;
 use serde::Serialize;
 use serde_json::{Value, json};
 use simi_http::Params;
@@ -98,6 +99,15 @@ check_codes! {
     ClockUnsynced => Warning,
     /// The OS could not say. `params.reason`.
     ClockUnknown => Warning,
+    /// The field analysis runs the CUDA COLMAP on `params.name` with `params.vram_bytes`.
+    FieldAnalysisGpu => Ok,
+    /// No NVIDIA GPU with 4 GiB: the field analysis runs the CPU COLMAP, smaller and slower.
+    FieldAnalysisCpuOnly => Warning,
+    /// A COLMAP build is not installed: the field analysis judges from recorded poses only.
+    ColmapMissing => Warning,
+    /// A COLMAP build is not the pinned one: it never runs, and the field analysis judges from
+    /// recorded poses only.
+    ColmapMismatch => Warning,
 }
 
 /// One thing checked.
@@ -180,22 +190,35 @@ pub struct SystemCheck {
     /// `var/gcs.db`.
     pub database: PathBuf,
     pub ports: Vec<WatchedPort>,
+    /// The field analyser whose COLMAP builds are checked. `None` leaves those rows out.
+    pub field_analysis: Option<ops_records::field_analysis::FieldAnalyses>,
 }
 
 impl SystemCheck {
     pub async fn run(&self) -> SystemCheckReport {
-        let (database, disk, sockets, firewall, clock) = tokio::join!(
+        let (database, disk, sockets, firewall, clock, colmap) = tokio::join!(
             self.database(),
             self.disk(),
             sockets::listening(),
             firewall::read(),
             clock::read(),
+            self.colmap(),
         );
         let mut checks = vec![database, disk, self.wal()];
         checks.extend(port_checks(&self.ports, sockets).await);
         checks.extend(firewall::checks(&self.ports, firewall));
         checks.push(clock);
+        checks.extend(colmap);
         SystemCheckReport { checks }
+    }
+
+    /// Reads both COLMAP executables, so off the async threads.
+    async fn colmap(&self) -> Option<CheckResult> {
+        let analyses = self.field_analysis.clone()?;
+        let check = tokio::task::spawn_blocking(move || analyses.check())
+            .await
+            .ok()?;
+        Some(colmap_check(check))
     }
 
     async fn database(&self) -> CheckResult {
@@ -248,6 +271,23 @@ impl SystemCheck {
             )
         } else {
             CheckResult::new(CheckCode::WalSizeOk, json!({ "wal_bytes": bytes }))
+        }
+    }
+}
+
+fn colmap_check(check: ColmapCheck) -> CheckResult {
+    match check {
+        ColmapCheck::Ready { gpu: Some(gpu) } => CheckResult::new(
+            CheckCode::FieldAnalysisGpu,
+            json!({ "name": gpu.name, "vram_bytes": gpu.vram_bytes }),
+        ),
+        ColmapCheck::Ready { gpu: None } => {
+            CheckResult::new(CheckCode::FieldAnalysisCpuOnly, Value::Null)
+        }
+        ColmapCheck::Missing => CheckResult::new(CheckCode::ColmapMissing, Value::Null),
+        // A pin of another release than this build writes for is a changed build too.
+        ColmapCheck::Mismatch | ColmapCheck::SchemaUnknown => {
+            CheckResult::new(CheckCode::ColmapMismatch, Value::Null)
         }
     }
 }

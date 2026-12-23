@@ -1,0 +1,67 @@
+name: field-analysis
+
+on:
+  pull_request:
+    paths:
+      - "crates/ops-records/src/field_analysis.rs"
+      - "crates/ops-records/src/field_analysis/**"
+      - "crates/ops-records/tests/field_colmap.rs"
+      - "crates/ops-records/tests/field_support/**"
+      - "crates/capture-quality/src/**"
+      - "crates/cli-sandbox/src/**"
+      - "deploy/windows/colmap.version"
+      - ".github/workflows/field-analysis.yml"
+  schedule:
+    - cron: "0 19 * * *" # 04:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  pinned-cpu-colmap:
+    # The field PC's builds are Windows only, and this runner has no GPU, as the analyser's
+    # exception path assumes.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache@v4
+        with:
+          path: var/colmap/colmap-x64-windows-nocuda.zip
+          key: colmap-nocuda-${{ hashFiles('deploy/windows/colmap.version') }}
+      - name: Fetch the pinned CPU COLMAP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = Get-Content deploy/windows/colmap.version
+          $version = (($pin | Where-Object { $_ -match '^version ' }) -split '\s+')[1]
+          $exeSha = (($pin | Where-Object { $_ -match '^cpu ' }) -split '\s+')[1]
+          $zipSha = (($pin | Where-Object { $_ -match 'colmap-x64-windows-nocuda\.zip' }) -split '\s+')[-1]
+          $zip = 'var/colmap/colmap-x64-windows-nocuda.zip'
+          New-Item -ItemType Directory -Force var/colmap | Out-Null
+          $sha = { param($path) (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+          if (-not (Test-Path $zip) -or (& $sha $zip) -ne $zipSha) {
+            Invoke-WebRequest -Uri "https://github.com/colmap/colmap/releases/download/$version/colmap-x64-windows-nocuda.zip" -OutFile $zip
+          }
+          $got = & $sha $zip
+          if ($got -ne $zipSha) { throw "the archive's sha256 $got is not the pinned $zipSha" }
+          Expand-Archive $zip -DestinationPath var/colmap/cpu -Force
+          $exe = (Resolve-Path var/colmap/cpu/bin/colmap.exe).Path
+          $got = & $sha $exe
+          if ($got -ne $exeSha) { throw "bin/colmap.exe's sha256 $got is not the pinned cpu line $exeSha" }
+          "SIMI_COLMAP_CPU=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: cargo test -p ops-records --test field_colmap -- --include-ignored --nocapture --test-threads 1

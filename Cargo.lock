@@ -727,6 +727,7 @@ name = "cli-sandbox"
 version = "0.0.0"
 dependencies = [
  "rlimit",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
@@ -2692,6 +2693,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3565,12 +3572,15 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "capture-quality",
  "catalog-api",
+ "cli-sandbox",
  "fs4",
  "getrandom 0.4.4",
  "http-body",
  "http-body-util",
  "i_overlay",
+ "jpeg-encoder",
  "kamadak-exif",
  "ops-api",
  "rayon",
@@ -3587,6 +3597,8 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "uuid",
+ "world-api",
  "zip",
 ]
 

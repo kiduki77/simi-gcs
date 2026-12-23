@@ -291,6 +291,10 @@ export const ko = {
   'system_check.clock_synced': '시계가 시간 서버와 맞춰져 있습니다.',
   'system_check.clock_unsynced': '시계가 시간 서버와 맞춰져 있지 않습니다. 비행 기록 시각이 어긋날 수 있습니다.',
   'system_check.clock_unknown': '시계 동기화 상태를 알 수 없습니다.',
+  'system_check.field_analysis_gpu': '현장 분석이 GPU {name}(메모리 {vram_bytes} 바이트)에서 CUDA COLMAP으로 돕니다.',
+  'system_check.field_analysis_cpu_only': '4 GiB 이상의 NVIDIA GPU가 없어 현장 분석이 CPU COLMAP으로 돕니다. 해상도가 낮고 느립니다.',
+  'system_check.colmap_missing': 'COLMAP이 설치되어 있지 않습니다. 현장 분석은 기록된 자세로만 판정합니다. GCS를 다시 설치하세요.',
+  'system_check.colmap_mismatch': 'COLMAP이 고정된 판이 아니어서 실행하지 않습니다. 현장 분석은 기록된 자세로만 판정합니다. GCS를 다시 설치하세요.',
 } as const
 
 export type MessageKey = keyof typeof ko

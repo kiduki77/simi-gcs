@@ -28,6 +28,10 @@ mod windows;
 /// How often a Windows child's memory is read.
 pub const MEMORY_CHECK_EVERY: Duration = Duration::from_millis(500);
 
+/// The nice value of a [`Priority::BelowNormal`] child on Linux.
+#[cfg(target_os = "linux")]
+const LINUX_BELOW_NORMAL_NICE: i32 = 10;
+
 /// The only variables a child inherits, when the GCS has them.
 pub const KEPT_ENV: &[&str] = &[
     "PATH",
@@ -89,6 +93,15 @@ pub struct Limits {
     pub wall_time: Option<Duration>,
 }
 
+/// The scheduling priority a child runs at. `BelowNormal` is Windows `BELOW_NORMAL_PRIORITY_CLASS`
+/// and a Linux nice of +10.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Priority {
+    #[default]
+    Normal,
+    BelowNormal,
+}
+
 /// Every command the GCS may run.
 #[derive(Debug, Clone, Default)]
 pub struct Allowlist {
@@ -145,6 +158,18 @@ impl Allowlist {
         args: &[OsString],
         limits: Limits,
     ) -> Result<Sandboxed, SpawnError> {
+        self.spawn_at(name, args, limits, Priority::Normal)
+    }
+
+    /// [`Allowlist::spawn`] at `priority`. On Linux the nice value is set right after the child
+    /// starts, as its memory limit is.
+    pub fn spawn_at(
+        &self,
+        name: &str,
+        args: &[OsString],
+        limits: Limits,
+        priority: Priority,
+    ) -> Result<Sandboxed, SpawnError> {
         let command = self
             .commands
             .iter()
@@ -170,9 +195,14 @@ impl Allowlist {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         #[cfg(windows)]
-        process.creation_flags(windows::CREATE_NO_WINDOW);
+        process.creation_flags(match priority {
+            Priority::Normal => windows::CREATE_NO_WINDOW,
+            Priority::BelowNormal => {
+                windows::CREATE_NO_WINDOW | windows::BELOW_NORMAL_PRIORITY_CLASS
+            }
+        });
         let child = process.spawn().map_err(SpawnError::Start)?;
-        Sandboxed::confine(child, limits)
+        Sandboxed::confine(child, limits, priority)
     }
 }
 
@@ -188,7 +218,11 @@ pub struct Sandboxed {
 }
 
 impl Sandboxed {
-    fn confine(mut child: Child, limits: Limits) -> Result<Sandboxed, SpawnError> {
+    fn confine(
+        mut child: Child,
+        limits: Limits,
+        priority: Priority,
+    ) -> Result<Sandboxed, SpawnError> {
         let deadline = limits.wall_time.map(|wall| Instant::now() + wall);
         #[cfg(windows)]
         let job = match windows::confine(&child) {
@@ -212,6 +246,23 @@ impl Sandboxed {
                 return Err(SpawnError::Confine(error));
             }
         }
+        #[cfg(target_os = "linux")]
+        if priority == Priority::BelowNormal {
+            let applied = child
+                .id()
+                .and_then(|pid| rustix::process::Pid::from_raw(i32::try_from(pid).ok()?))
+                .ok_or_else(|| io::Error::other("child already exited"))
+                .and_then(|pid| {
+                    rustix::process::setpriority_process(Some(pid), LINUX_BELOW_NORMAL_NICE)
+                        .map_err(io::Error::from)
+                });
+            if let Err(error) = applied {
+                let _ = child.start_kill();
+                return Err(SpawnError::Confine(error));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = priority;
         Ok(Sandboxed {
             child,
             #[cfg(windows)]

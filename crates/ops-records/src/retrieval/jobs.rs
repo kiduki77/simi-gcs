@@ -25,7 +25,7 @@ pub(super) fn resumes(job: &Job, offer: &OfferedSortie) -> bool {
 
 /// Whether the auto watcher resumes its own open landing job of the listed generation: only when a
 /// retry may cure what stopped it.
-fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bool {
+pub(crate) fn landing_resumes(state: RetrievalState, reason: Option<RetrievalReason>) -> bool {
     use RetrievalReason as R;
     match state {
         // Seen under the start's slot, so no task runs it.
@@ -58,6 +58,23 @@ pub(super) fn person_owned(conn: &Connection, key: &SortieKey) -> Result<bool, S
     )?)
 }
 
+/// The sortie's newest job a person started, widened or cancelled.
+pub(super) fn newest_person_job(
+    conn: &Connection,
+    key: &SortieKey,
+) -> Result<Option<Job>, StoreError> {
+    conn.query_row(
+        &format!(
+            "{SELECT_JOBS} WHERE device_id = ?1 AND sortie_id = ?2
+                 AND (trigger = 'manual' OR state = 'cancelled') ORDER BY id DESC LIMIT 1"
+        ),
+        params![key.device.as_str(), key.sortie.as_str()],
+        job_row,
+    )
+    .optional()?
+    .transpose()
+}
+
 /// Resumes the sortie's open job when it is for the offered generation and files, or replaces it
 /// with a new one. The job fetches what was asked, what the open job fetches, and what the index
 /// already holds of this generation, so the index row it writes loses nothing. The id of the open
@@ -78,7 +95,7 @@ pub(super) fn plan_job(
     chosen: &[SortieFile],
     now: i64,
 ) -> Result<Plan, RecordsError> {
-    if trigger == RetrievalTrigger::Landing && person_owned(tx, key)? {
+    if trigger.is_automatic() && person_owned(tx, key)? {
         return Ok(Plan::PersonOwned);
     }
     let offered: BTreeMap<&str, &SortieFile> = offer
@@ -108,7 +125,7 @@ pub(super) fn plan_job(
     // write failed. It resumes like any open job.
     let open = open_job(tx, key)?;
     let resumable = open.as_ref().filter(|job| resumes(job, offer));
-    if trigger == RetrievalTrigger::Landing
+    if trigger.is_automatic()
         && let Some(job) = resumable
         && !landing_resumes(job.state, job.reason)
     {

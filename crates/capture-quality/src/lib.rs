@@ -27,5 +27,5 @@ pub use map::{
     SkippedImage, assess,
 };
 pub use predictor::{CellPrediction, PredictorError, QualityPredictor};
-pub use reshoot::{RequestHeader, plan_reshoot};
+pub use reshoot::{RequestHeader, ground_bounds, plan_reshoot};
 pub use tables::{PreviewParams, Weights};

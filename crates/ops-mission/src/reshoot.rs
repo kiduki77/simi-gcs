@@ -396,6 +396,30 @@ impl Requests {
     }
 }
 
+impl ReshootIntake {
+    /// The round of the request stored under `id`, which the field analyser numbers the next
+    /// request of a reshoot sortie from (G6-20). `None` when no request is stored under it.
+    pub async fn round_of(&self, id: ReshootRequestId) -> Result<Option<u16>, StoreError> {
+        self.requests
+            .store
+            .read(move |conn| {
+                let round: Option<i64> = conn
+                    .query_row(
+                        "SELECT round FROM reshoot_requests WHERE id = ?1",
+                        params![id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                round
+                    .map(|round| {
+                        u16::try_from(round).map_err(|_| corrupt("reshoot_requests.round"))
+                    })
+                    .transpose()
+            })
+            .await
+    }
+}
+
 fn read_row(
     conn: &rusqlite::Connection,
     id: ReshootRequestId,

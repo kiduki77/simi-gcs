@@ -54,9 +54,11 @@ pub struct QualityMap {
     pub sfm: Option<SfmSummary>,
 }
 
-/// Square cells on the UTM-K plane (EPSG:5179).
+/// Square cells on the UTM-K plane (EPSG:5179). `QualityGridSpec` in OpenAPI, apart from the
+/// mission planner's `GridSpec`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = QualityGridSpec)]
 pub struct GridSpec {
     /// The south-west corner of cell (0, 0), UTM-K metres.
     pub origin_x: f64,

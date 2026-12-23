@@ -7,8 +7,12 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio"] }
+# The field analysis: the quality map and the reshoot request of a landed world capture.
+capture-quality = { path = "../capture-quality" }
 # Camera specs of the mounted cameras, for capture records.
 catalog-api = { path = "../catalog-api" }
+# The pinned COLMAP of the field analysis runs only through the allowlist.
+cli-sandbox = { path = "../cli-sandbox" }
 # Free space of the archive volume. The line apps/simi-gcs already uses.
 fs4 = { version = "1.1.1", default-features = false }
 # Export ids from the OS. The line the other domain crates use.
@@ -35,10 +39,15 @@ simi-store = { path = "../simi-store" }
 tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tracing = "0.1"
 utoipa = "6.0.0"
+# Field reshoot request ids. The line world-api uses.
+uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+world-api = { path = "../world-api" }
 
 [dev-dependencies]
 base64 = "0.22"
 http-body-util = "0.1.5"
+# Rendered photos for the pinned COLMAP test (field_colmap.rs). MIT OR Apache-2.0, no dependencies.
+jpeg-encoder = "0.7.1"
 simi-identity = { path = "../simi-identity" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util", "time"] }

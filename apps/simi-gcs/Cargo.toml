@@ -53,7 +53,7 @@ simi-mavlink = { path = "../../crates/simi-mavlink" }
 simi-secrets = { path = "../../crates/simi-secrets" }
 simi-store = { path = "../../crates/simi-store" }
 subtle = "2.6.1"
-sysinfo = { version = "0.38", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.38", default-features = false, features = ["disk", "system"] }
 tar = "0.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

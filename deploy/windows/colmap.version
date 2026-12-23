@@ -1,0 +1,9 @@
+# COLMAP that the field analysis runs (G6-20). The installer puts the two builds under
+# <install>/tools/colmap/cuda/ and <install>/tools/colmap/cpu/, and simi-gcs starts a build only
+# when the sha256 of its bin/colmap.exe matches the line for it.
+# Release https://github.com/colmap/colmap/releases/tag/4.0.4 archives:
+# colmap-x64-windows-cuda.zip f4496c3dd9ffccfb4bfda225401b738b545068302ab6487f5539b5b28861b143
+# colmap-x64-windows-nocuda.zip 468b36b5c5ed16c86ef7d69bec64b60043ba530aadde9c9ef99ef20d5fcfcc1c
+version 4.0.4
+cuda 41913ef963f725485b4d7a70ad5b3e8ad88cc4ceb4b48aac0e5d1a6c61a6bd06
+cpu 4358df3c6ca10b1ed0e6f8cf1cbbedba637fa2559db7aa59b34d84aa44515ade

@@ -311,6 +311,50 @@
           }
         ]
       },
+      "AnalysedSortie": {
+        "description": "One analysed sortie, at the generation its capture records came from.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "generation": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "AnalysisNote": {
+        "description": "Every shortcut an analysis took. Closed.",
+        "enum": [
+          "over_budget_geometry_only",
+          "over_budget_narrowed",
+          "sfm_timed_out",
+          "sfm_over_memory",
+          "sfm_failed",
+          "sfm_no_model",
+          "colmap_missing",
+          "colmap_mismatch",
+          "colmap_schema_unknown",
+          "predictor_unavailable",
+          "cuda_unavailable",
+          "predictor_skipped_throttled",
+          "too_many_photos_for_preview",
+          "terrain_partial",
+          "no_reshoot_needed",
+          "nothing_fits_budget"
+        ],
+        "type": "string"
+      },
       "AnalysisStage": {
         "enum": [
           "geometry",
@@ -2017,6 +2061,127 @@
           }
         ]
       },
+      "CellQuality": {
+        "additionalProperties": false,
+        "properties": {
+          "angle_spread_deg": {
+            "description": "The widest angle between two views, degrees.",
+            "format": "double",
+            "type": "number"
+          },
+          "at": {
+            "$ref": "#/components/schemas/ReshootGeoPoint"
+          },
+          "col": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "depth_uncertainty_m": {
+            "description": "Median depth uncertainty of those points from their baseline to depth ratio, metres.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "excluded_views": {
+            "description": "Photos left out for low confidence that would have seen it.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ground_h_m": {
+            "description": "Above the ellipsoid. `null` where the ground model has no data: such a cell scores 0\nand cannot be planned.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "gsd_m_per_px": {
+            "description": "The finest view, metres per pixel.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "incidence_deg": {
+            "description": "The smallest angle between a view and the ground normal, degrees.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "predicted": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reasons": {
+            "description": "Why the cell falls short, the most important first.",
+            "items": {
+              "$ref": "#/components/schemas/ReshootReason"
+            },
+            "type": "array"
+          },
+          "reproj_px": {
+            "description": "Mean reprojection error of the sparse points near the cell.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "row": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "score": {
+            "description": "0 (unusable) to 1 (meets every target).",
+            "format": "double",
+            "type": "number"
+          },
+          "stereo_pairs_in_window": {
+            "description": "View pairs whose angle lies in the targets' stereo window.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "track_count": {
+            "description": "Sparse points near the cell.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "views": {
+            "description": "Counted photos that see the cell centre.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "col",
+          "row",
+          "at",
+          "views",
+          "excluded_views",
+          "angle_spread_deg",
+          "stereo_pairs_in_window",
+          "score",
+          "reasons"
+        ],
+        "type": "object"
+      },
       "ChannelAnswer": {
         "description": "One channel of the sortie, thinned to at most `max_points` samples.",
         "oneOf": [
@@ -2732,6 +2897,13 @@
           "airborne"
         ],
         "type": "object"
+      },
+      "ColmapBuild": {
+        "enum": [
+          "cuda",
+          "cpu"
+        ],
+        "type": "string"
       },
       "CommandAccepted": {
         "description": "The vehicle accepted the command.",
@@ -5492,6 +5664,269 @@
         ],
         "type": "string"
       },
+      "FieldAnalysis": {
+        "properties": {
+          "blockers": {
+            "description": "The sysids that deferred or throttled it last.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "budget_s": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "machine": {
+            "$ref": "#/components/schemas/MachineKind"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/FieldMode"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisNote"
+            },
+            "type": "array"
+          },
+          "quality_map": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QualityMap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FieldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FieldRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sorties": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysedSortie"
+            },
+            "type": "array"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/StageRecord"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FieldState"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/FieldTrigger"
+          }
+        },
+        "required": [
+          "id",
+          "sorties",
+          "trigger",
+          "mode",
+          "machine",
+          "state",
+          "stages",
+          "budget_s",
+          "notes",
+          "blockers",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "FieldMode": {
+        "enum": [
+          "full",
+          "throttled"
+        ],
+        "type": "string"
+      },
+      "FieldReason": {
+        "description": "Why an analysis is `not_analysable`.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "no_photos"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "capture_records_unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "site_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "deferred_expired"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "job_id": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "photos_unavailable"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/PhotoLoss"
+              },
+              "sortie_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "sortie_id",
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FieldRequest": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReshootRequestId"
+          },
+          "intake": {
+            "$ref": "#/components/schemas/IntakeState"
+          },
+          "refusal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "round": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "targets": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "round",
+          "targets",
+          "intake"
+        ],
+        "type": "object"
+      },
+      "FieldState": {
+        "enum": [
+          "retrieving_photos",
+          "queued",
+          "deferred",
+          "geometry",
+          "preview_sfm",
+          "predictor",
+          "planned",
+          "not_analysable",
+          "interrupted",
+          "abandoned"
+        ],
+        "type": "string"
+      },
+      "FieldTrigger": {
+        "enum": [
+          "auto",
+          "manual"
+        ],
+        "type": "string"
+      },
       "FileProblem": {
         "properties": {
           "path": {
@@ -7747,6 +8182,18 @@
         ],
         "type": "object"
       },
+      "IntakeState": {
+        "description": "What reshoot intake answered for the analysis's request.",
+        "enum": [
+          "pending",
+          "received",
+          "planned",
+          "approved",
+          "rejected",
+          "refused"
+        ],
+        "type": "string"
+      },
       "IssueSeverity": {
         "description": "Whether an issue stops the plan. Each code has one severity.",
         "enum": [
@@ -8792,6 +9239,13 @@
           "pitch_deg"
         ],
         "type": "object"
+      },
+      "MachineKind": {
+        "enum": [
+          "gpu",
+          "cpu"
+        ],
+        "type": "string"
       },
       "MapTrack": {
         "description": "A sortie's map track at its held generation.",
@@ -12077,6 +12531,52 @@
         ],
         "type": "string"
       },
+      "PhotoLoss": {
+        "description": "Why the photos of one sortie of the run are not there.",
+        "oneOf": [
+          {
+            "enum": [
+              "not_chosen"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "storage_insufficient"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "not_on_vehicle"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "wait_expired"
+            ],
+            "type": "string"
+          },
+          {
+            "properties": {
+              "retrieval": {
+                "$ref": "#/components/schemas/RetrievalReason"
+              }
+            },
+            "required": [
+              "retrieval"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PhotoRef": {
         "description": "One held photo of the run.",
         "properties": {
@@ -13263,6 +13763,106 @@
         "required": [
           "points",
           "version"
+        ],
+        "type": "object"
+      },
+      "QualityGridSpec": {
+        "additionalProperties": false,
+        "description": "Square cells on the UTM-K plane (EPSG:5179). `QualityGridSpec` in OpenAPI, apart from the\nmission planner's `GridSpec`.",
+        "properties": {
+          "cell_m": {
+            "format": "double",
+            "type": "number"
+          },
+          "cols": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "origin_x": {
+            "description": "The south-west corner of cell (0, 0), UTM-K metres.",
+            "format": "double",
+            "type": "number"
+          },
+          "origin_y": {
+            "format": "double",
+            "type": "number"
+          },
+          "rows": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "origin_x",
+          "origin_y",
+          "cell_m",
+          "cols",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "QualityMap": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "description": "The cells whose centre lies in the site, row-major from the south-west.",
+            "items": {
+              "$ref": "#/components/schemas/CellQuality"
+            },
+            "type": "array"
+          },
+          "counted": {
+            "description": "Photos the map counts.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "grid": {
+            "$ref": "#/components/schemas/QualityGridSpec"
+          },
+          "sfm": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SfmSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedImage"
+            },
+            "type": "array"
+          },
+          "stages": {
+            "description": "The stages that ran, in order.",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisStage"
+            },
+            "type": "array"
+          },
+          "targets": {
+            "$ref": "#/components/schemas/CaptureTargets"
+          },
+          "weights": {
+            "description": "The `weights@N.toml` version the scores come from.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "weights",
+          "stages",
+          "targets",
+          "grid",
+          "cells",
+          "counted",
+          "skipped"
         ],
         "type": "object"
       },
@@ -15160,7 +15760,8 @@
         "description": "Who started a job. A person's start, widen or resume makes it `manual` for good.",
         "enum": [
           "manual",
-          "landing"
+          "landing",
+          "field_analysis"
         ],
         "type": "string"
       },
@@ -16575,6 +17176,36 @@
         ],
         "type": "string"
       },
+      "SfmSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment_rms_m": {
+            "description": "The residual RMS of the sparse model fitted to the recorded positions, metres. `null`\nwhen it could not be fitted, and then no sparse point is placed in a cell.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "registered": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unregistered": {
+            "description": "Photos registration was given and did not register, by name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "registered",
+          "unregistered"
+        ],
+        "type": "object"
+      },
       "Sha256": {
         "description": "sha256 of a file's bytes, lowercase hex on the wire.",
         "pattern": "^[0-9a-f]{64}$",
@@ -16655,6 +17286,32 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "SkipReason": {
+        "enum": [
+          "low_confidence",
+          "no_position",
+          "no_attitude",
+          "no_gimbal",
+          "no_calibration"
+        ],
+        "type": "string"
+      },
+      "SkippedImage": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SkipReason"
+          }
+        },
+        "required": [
+          "name",
+          "reason"
         ],
         "type": "object"
       },
@@ -17431,6 +18088,23 @@
         ],
         "type": "object"
       },
+      "SortieRef": {
+        "additionalProperties": false,
+        "description": "A sortie a `POST` names besides the one in its path.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
+        ],
+        "type": "object"
+      },
       "SortieRelease": {
         "description": "One release attempt, as stored.",
         "properties": {
@@ -17869,6 +18543,78 @@
             "type": "object"
           }
         ]
+      },
+      "StageRecord": {
+        "description": "A stage that produced evidence.",
+        "properties": {
+          "build": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ColmapBuild"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "elapsed_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "long_edge_px": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "peak_ram_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "peak_vram_bytes": {
+            "description": "`null` where the driver reports no per-process use (WDDM), never 0 for unknown.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "photos": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/AnalysisStage"
+          }
+        },
+        "required": [
+          "stage",
+          "elapsed_ms",
+          "photos"
+        ],
+        "type": "object"
+      },
+      "StartFieldAnalysis": {
+        "additionalProperties": false,
+        "description": "`POST /sorties/{device_id}/{sortie_id}/field-analysis`.",
+        "properties": {
+          "also": {
+            "items": {
+              "$ref": "#/components/schemas/SortieRef"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "StartRetrieval": {
         "description": "`POST /vehicles/{sysid}/retrievals`. No `files` means every file the vehicle lists.",
@@ -26327,6 +27073,158 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/field-analysis": {
+      "get": {
+        "operationId": "field_analysis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldAnalysis"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held or field_analysis_not_found"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The newest analysis that includes the sortie."
+      },
+      "post": {
+        "operationId": "start_field_analysis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartFieldAnalysis"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldAnalysis"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldAnalysis"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "too_many_sorties or bad_request"
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "409": {
+            "description": "not_world_capture, plan_unknown or photos_not_held"
+          },
+          "422": {
+            "description": "different_captures or no_original_capture"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Analyses the sortie with the ones `also` names. A new set answers 202, the same set queued or\nrunning answers 200 with it. While the guard blocks it runs throttled and is audited."
       }
     },
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/files/{name}/ticket": {

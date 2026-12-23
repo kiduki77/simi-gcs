@@ -758,7 +758,7 @@ export interface components {
          * @description What a check found. Each code has one sentence in each screen catalog.
          * @enum {string}
          */
-        CheckCode: "database_ok" | "database_corrupt" | "database_unreadable" | "disk_space_ok" | "disk_space_low" | "disk_space_unknown" | "wal_size_ok" | "wal_size_large" | "port_held_by_gcs" | "port_free" | "port_taken" | "port_range_free" | "port_range_partly_taken" | "ports_unknown" | "firewall_off" | "firewall_allows" | "firewall_no_rule" | "firewall_blocks" | "firewall_unknown" | "clock_synced" | "clock_unsynced" | "clock_unknown";
+        CheckCode: "database_ok" | "database_corrupt" | "database_unreadable" | "disk_space_ok" | "disk_space_low" | "disk_space_unknown" | "wal_size_ok" | "wal_size_large" | "port_held_by_gcs" | "port_free" | "port_taken" | "port_range_free" | "port_range_partly_taken" | "ports_unknown" | "firewall_off" | "firewall_allows" | "firewall_no_rule" | "firewall_blocks" | "firewall_unknown" | "clock_synced" | "clock_unsynced" | "clock_unknown" | "field_analysis_gpu" | "field_analysis_cpu_only" | "colmap_missing" | "colmap_mismatch";
         /** @description One thing checked. */
         CheckResult: {
             code: components["schemas"]["CheckCode"];
@@ -798,6 +798,18 @@ export interface components {
         };
         /** @enum {string} */
         ExportDestination: "download" | "removable";
+        /** @description Read by the field analyser at each landing and each run it starts (G6-20). */
+        FieldAnalysisSettings: {
+            /** @description Analyse a world capture sortie when its vehicle lands. */
+            auto: boolean;
+            /** @description What a reshoot request this GCS files may ask of one flight. */
+            reshoot: components["schemas"]["ReshootBudgetSettings"];
+            /**
+             * Format: int32
+             * @description The time one analysis may take, seconds. 60 to 3600.
+             */
+            time_budget_s: number;
+        };
         /** @description What the login screen needs before anyone can log in. */
         FirstRunAdminView: {
             admin_needed: boolean;
@@ -936,6 +948,8 @@ export interface components {
             airspace?: components["schemas"]["AirspaceSettings"];
             /** @description A document saved without it reads, and saves, as the default 150. */
             altitude?: components["schemas"]["AltitudeSettings"];
+            /** @description A document saved without it reads, and saves, as the defaults. */
+            field_analysis?: components["schemas"]["FieldAnalysisSettings"];
             terrain: components["schemas"]["TerrainSettings"];
         };
         MapStep: {
@@ -1100,6 +1114,28 @@ export interface components {
          * @enum {string}
          */
         RecordOrigin: "real" | "sim";
+        ReshootBudgetSettings: {
+            /**
+             * @description Lowest and highest flight height above the ground, metres: the lowest 5 to 500, the
+             *     highest from the lowest to 20000.
+             */
+            alt_agl_m: number[];
+            /**
+             * Format: int32
+             * @description At least 1.
+             */
+            max_images: number;
+            /**
+             * Format: double
+             * @description Above 0.
+             */
+            max_path_m: number;
+            /**
+             * Format: double
+             * @description Above 0.
+             */
+            max_time_s: number;
+        };
         /** @description What `POST /restore` accepted. The GCS then restarts to apply it. */
         RestoreAccepted: {
             gcs_id: string;
