@@ -278,6 +278,7 @@ pub struct JudgmentReady {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = JudgmentReadyState)]
 pub enum ReadyState {
     Judged,
     Failed,
@@ -470,7 +471,7 @@ fn now_ms() -> i64 {
     crate::unix_ms(SystemTime::now())
 }
 
-fn unavailable(error: StoreError) -> RecordsError {
+fn unavailable(error: &StoreError) -> RecordsError {
     tracing::warn!(%error, "judgment store unreadable");
     RecordsError::RecordsUnavailable
 }
@@ -563,13 +564,7 @@ impl Judgments {
     /// indexed above the high-water mark, with its root. Returns once the forgetting committed.
     pub async fn reconcile(&self) -> Result<(), StoreError> {
         self.forget().await?;
-        let stamps = self
-            .inner
-            .parts
-            .ports
-            .index
-            .read(|conn| Ok::<_, StoreError>(index::stamps(conn)?))
-            .await?;
+        let stamps = self.inner.parts.ports.index.read(index::stamps).await?;
         let fresh: Vec<SortieKey> = {
             let mut mark = lock(&self.inner.mark);
             let mut fresh: Vec<(i64, SortieKey)> = stamps
@@ -880,7 +875,7 @@ impl Judgments {
                 Ok::<_, StoreError>(Some((held, stamp, stored, anchors)))
             })
             .await
-            .map_err(unavailable)?;
+            .map_err(|error| unavailable(&error))?;
         let Some((held, indexed_at_ms, stored, anchors)) = found else {
             return Err(RecordsError::SortieNotHeld);
         };
@@ -964,7 +959,7 @@ impl Judgments {
         let parts = &self.inner.parts;
         let mut members: Vec<serde_json::Value> = units.iter().map(Member::key_fields).collect();
         if kind == Kind::Group {
-            members.sort_by_key(|fields| fields.to_string());
+            members.sort_by_key(ToString::to_string);
         }
         let fields = serde_json::json!({
             "engine": parts.engine.version(),
@@ -1007,7 +1002,7 @@ impl Judgments {
                 )
             })
             .await
-            .map_err(unavailable)?;
+            .map_err(|error| unavailable(&error))?;
         let Some((body, computed_at_ms)) = found else {
             return Ok(None);
         };

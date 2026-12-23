@@ -1014,6 +1014,10 @@ fn why_not_run(
 
 /// Every layer the judgment measures into the ledger, closed on the required checks. `counts`
 /// replaces the observation counts (a reinspection flight counts the original photos too).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every layer the ledger closes on reads one of them"
+)]
 pub(crate) fn build_ledger(
     geometry: &CaptureGeometry,
     lines: Option<&PlanLines>,

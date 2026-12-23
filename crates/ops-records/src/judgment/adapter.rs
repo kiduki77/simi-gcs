@@ -805,7 +805,7 @@ pub(crate) fn ground_bounds<'a>(
 /// The terrain a judgment stands on.
 #[derive(Debug, Clone)]
 pub(crate) enum GroundRead {
-    Known(GroundSurface),
+    Known(Box<GroundSurface>),
     /// No source covers it, or it is too large to read: the same for the same sources.
     Absent,
     /// Part of it could not be read now. The answer is not stored.
@@ -815,7 +815,7 @@ pub(crate) enum GroundRead {
 impl GroundRead {
     pub(crate) fn surface(&self) -> Option<GroundSurface> {
         match self {
-            GroundRead::Known(surface) => Some(surface.clone()),
+            GroundRead::Known(surface) => Some(GroundSurface::clone(surface)),
             GroundRead::Absent | GroundRead::Transient => None,
         }
     }
@@ -872,7 +872,7 @@ pub(crate) async fn read_ground(
         .ok()
         .and_then(|dem| GroundSurface::new(Some(dem), None))
     {
-        Some(surface) => GroundRead::Known(surface),
+        Some(surface) => GroundRead::Known(Box::new(surface)),
         None => GroundRead::Absent,
     }
 }
