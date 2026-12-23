@@ -52,6 +52,7 @@ use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
 use ops_records::delete::{DeletionBook, SortieDeleted};
+use ops_records::judgment::service::JudgmentReady;
 use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
@@ -63,7 +64,7 @@ use ops_vehicle::readiness::http::ReadinessView;
 use ops_video::VideoStreams;
 use serde::Serialize;
 use simi_http::{Actor, AssistantClass, Audit, Auth, Role, RouteSpec, Routes, Socket, WsUpgrade};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::time::MissedTickBehavior;
 use utoipa::ToSchema;
 
@@ -115,6 +116,8 @@ pub enum RecordsMessage {
     ArchiveCheck(ArchiveCheckProgress),
     /// The derived cache fill, on change, at most every `FRAME_EVERY`.
     CacheFill(CacheFill),
+    /// A capture judgment finished, once per computation.
+    SortieJudgmentReady(JudgmentReady),
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -231,10 +234,14 @@ struct Frames {
     deletions: watch::Receiver<DeletionBook>,
     archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     cache_fill: watch::Receiver<CacheFill>,
+    judgment_ready: JudgmentReadyFeed,
     deploy: watch::Receiver<fleet_deploy::DeployBook>,
     vehicle_ai: watch::Receiver<VehicleAiBook>,
     rehearsals: watch::Receiver<RehearsalBook>,
 }
+
+/// A new subscription to the finished judgments, one per connection.
+pub type JudgmentReadyFeed = Arc<dyn Fn() -> broadcast::Receiver<JudgmentReady> + Send + Sync>;
 
 /// What the stream reads from operations besides the fleet.
 pub struct Feeds {
@@ -254,6 +261,7 @@ pub struct Feeds {
     pub deletions: watch::Receiver<DeletionBook>,
     pub archive_check: watch::Receiver<Option<ArchiveCheckProgress>>,
     pub cache_fill: watch::Receiver<CacheFill>,
+    pub judgment_ready: JudgmentReadyFeed,
     /// The deploy engine's rollouts and jobs.
     pub deploy: watch::Receiver<fleet_deploy::DeployBook>,
     /// Each vehicle's open deploy job and cached model slots.
@@ -307,6 +315,7 @@ pub fn routes(
         deletions: feeds.deletions,
         archive_check: feeds.archive_check,
         cache_fill: feeds.cache_fill,
+        judgment_ready: feeds.judgment_ready,
         deploy: feeds.deploy,
         vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
@@ -793,6 +802,28 @@ fn archive_check_message(check: &Option<ArchiveCheckProgress>) -> Option<GcsStre
         .map(|check| GcsStreamMessage::Records(RecordsMessage::ArchiveCheck(check)))
 }
 
+/// Each finished judgment from the connection's start on. A connection that falls behind skips
+/// what it missed: the next request reads the stored answer.
+fn judgment_messages(
+    ready: broadcast::Receiver<JudgmentReady>,
+) -> impl Stream<Item = Message> + Unpin {
+    Box::pin(stream::unfold(ready, |mut ready| async move {
+        loop {
+            match ready.recv().await {
+                Ok(judgment) => {
+                    let message =
+                        GcsStreamMessage::Records(RecordsMessage::SortieJudgmentReady(judgment));
+                    let text =
+                        serde_json::to_string(&message).expect("a judgment message serializes");
+                    return Some((Message::Text(text.into()), ready));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }))
+}
+
 fn cache_fill_message(fill: &CacheFill) -> Option<GcsStreamMessage> {
     Some(GcsStreamMessage::Records(RecordsMessage::CacheFill(
         fill.clone(),
@@ -850,6 +881,7 @@ fn connection(
         deletions,
         archive_check,
         cache_fill,
+        judgment_ready,
         deploy,
         vehicle_ai,
         rehearsals,
@@ -929,15 +961,20 @@ fn connection(
                                                                             cache_fill_message,
                                                                         ),
                                                                         stream::select(
-                                                                            rehearsal_messages(
-                                                                                rehearsals,
+                                                                            judgment_messages(
+                                                                                judgment_ready(),
                                                                             ),
                                                                             stream::select(
-                                                                                deploy_messages(
-                                                                                    deploy,
-                                                                                    vehicle_ai,
+                                                                                rehearsal_messages(
+                                                                                    rehearsals,
                                                                                 ),
-                                                                                notices,
+                                                                                stream::select(
+                                                                                    deploy_messages(
+                                                                                        deploy,
+                                                                                        vehicle_ai,
+                                                                                    ),
+                                                                                    notices,
+                                                                                ),
                                                                             ),
                                                                         ),
                                                                     ),
@@ -1135,6 +1172,8 @@ pub(crate) mod tests {
         std::mem::forget(check_tx);
         let (fill_tx, cache_fill) = watch::channel(idle_fill());
         std::mem::forget(fill_tx);
+        let (ready_tx, _) = broadcast::channel(1);
+        let judgment_ready: JudgmentReadyFeed = Arc::new(move || ready_tx.subscribe());
         let (deploy_tx, deploy) = watch::channel(fleet_deploy::DeployBook::default());
         std::mem::forget(deploy_tx);
         let (vehicle_ai_tx, vehicle_ai) = watch::channel(VehicleAiBook::default());
@@ -1159,6 +1198,7 @@ pub(crate) mod tests {
             deletions,
             archive_check,
             cache_fill,
+            judgment_ready,
             deploy,
             vehicle_ai,
             rehearsals,
@@ -2211,6 +2251,20 @@ pub(crate) mod tests {
             crate::assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops)
                 .await
                 .unwrap();
+        let judgments = crate::assembly::records::start_judgments(
+            &store,
+            dir.path(),
+            &registry,
+            &Catalog::new(store.clone()),
+            &ops,
+            &cache,
+            Arc::new(crate::assembly::terrain::SortieGround {
+                terrain: terrain.clone(),
+                packages: world_packages.clone(),
+            }),
+        )
+        .await
+        .unwrap();
         let backups = crate::assembly::platform::backup::Backups::open(
             crate::assembly::platform::backup::BackupParts::product(
                 store.clone(),
@@ -2330,6 +2384,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
                 derived_cache: &cache,
+                judgments: &judgments,
                 capability_facts: &crate::assembly::models::registry_facts(
                     registry.clone(),
                     agent.clone(),

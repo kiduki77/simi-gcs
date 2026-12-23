@@ -602,10 +602,36 @@ pub struct UploadWindow {
 /// [`patrol_uploads`] without the map, inside a read the caller already holds. A reinspection
 /// flight of an edited mission flew a later revision of the same key (G6-09, A1).
 pub fn uploads_of(
-    _conn: &rusqlite::Connection,
-    _key: &MissionKey,
+    conn: &rusqlite::Connection,
+    key: &MissionKey,
 ) -> Result<Vec<UploadWindow>, StoreError> {
-    todo!("G6-09c: upload windows of a mission key")
+    let mut statement = conn.prepare_cached(
+        "SELECT u.id, u.sysid, u.revision, u.finished_at_ms, u.cleared_at_ms, \
+         (SELECT n.started_at_ms FROM mission_uploads n \
+          WHERE n.sysid = u.sysid AND n.id > u.id \
+          AND NOT (n.outcome = 'failed' \
+              AND json_extract(n.failure_json, '$.onboard') IS 'untouched') \
+          ORDER BY n.id LIMIT 1) \
+         FROM mission_uploads u \
+         WHERE u.library_key = ?1 AND u.outcome = 'uploaded' \
+         AND u.finished_at_ms IS NOT NULL ORDER BY u.id DESC",
+    )?;
+    let mut rows = statement.query(params![key.as_str()])?;
+    let mut windows = Vec::new();
+    while let Some(row) = rows.next()? {
+        let sysid = Sysid::new(row.get(1)?)
+            .ok_or_else(|| StoreError::Sqlite(rusqlite::Error::IntegralValueOutOfRange(1, 0)))?;
+        let cleared: Option<i64> = row.get(4)?;
+        let next: Option<i64> = row.get(5)?;
+        windows.push(UploadWindow {
+            id: row.get(0)?,
+            sysid,
+            revision: row.get(2)?,
+            finished_at_ms: row.get(3)?,
+            until_ms: [cleared, next].into_iter().flatten().min(),
+        });
+    }
+    Ok(windows)
 }
 
 fn corrupt(error: serde_json::Error) -> StoreError {

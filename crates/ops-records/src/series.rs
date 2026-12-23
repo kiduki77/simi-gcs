@@ -531,7 +531,11 @@ fn each_sample(
 }
 
 /// A stamp in UTC nanoseconds. GPS UTC as it is; an FC boot time plus the boot epoch.
-fn utc_ns(stamp: Option<&Value>, fc_boot_ns: Option<&Value>, epoch: Option<i64>) -> Option<i64> {
+pub(crate) fn utc_ns(
+    stamp: Option<&Value>,
+    fc_boot_ns: Option<&Value>,
+    epoch: Option<i64>,
+) -> Option<i64> {
     let Some(Value::Object(stamp)) = stamp else {
         return None;
     };

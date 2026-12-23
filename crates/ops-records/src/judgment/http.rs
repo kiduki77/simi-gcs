@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 
 use super::service::{GroupJudgmentAnswer, GroupJudgmentRequest, Judgments, SortieJudgmentAnswer};
 use crate::RecordsError;
+use crate::index::{DeviceId, SortieId, SortieKey};
 
 #[utoipa::path(get, path = "/sorties/{device_id}/{sortie_id}/judgment",
     params(("device_id" = String, Path), ("sortie_id" = String, Path)),
@@ -15,10 +16,16 @@ use crate::RecordsError;
         (status = 503, description = "records_unavailable"),
     ))]
 pub(crate) async fn sortie_judgment(
-    State(_judgments): State<Judgments>,
-    Path((_device_id, _sortie_id)): Path<(String, String)>,
+    State(judgments): State<Judgments>,
+    Path((device_id, sortie_id)): Path<(String, String)>,
 ) -> Result<Json<SortieJudgmentAnswer>, RecordsError> {
-    todo!("G6-09c: GET judgment")
+    let key = DeviceId::parse(&device_id)
+        .zip(SortieId::parse(&sortie_id))
+        .map(|(device, sortie)| SortieKey { device, sortie })
+        .ok_or_else(|| RecordsError::InvalidSortieKey {
+            value: format!("{device_id}/{sortie_id}"),
+        })?;
+    judgments.sortie(&key).await.map(Json)
 }
 
 #[utoipa::path(post, path = "/sorties/judgments",
@@ -30,8 +37,8 @@ pub(crate) async fn sortie_judgment(
         (status = 503, description = "records_unavailable"),
     ))]
 pub(crate) async fn group_judgment(
-    State(_judgments): State<Judgments>,
-    Json(_request): Json<GroupJudgmentRequest>,
+    State(judgments): State<Judgments>,
+    Json(request): Json<GroupJudgmentRequest>,
 ) -> Result<Json<GroupJudgmentAnswer>, RecordsError> {
-    todo!("G6-09c: POST group judgment")
+    judgments.group(&request.sorties).await.map(Json)
 }

@@ -346,6 +346,7 @@ fn inputs(value: &Value) -> JudgmentInputs {
             None => None,
         },
         rtk_registered: value["rtk_registered"].as_bool().unwrap(),
+        world_capture: false,
         reflights: (!reflights.is_null()).then(|| Reflights {
             total: reflights["total"].as_u64().unwrap() as usize,
             flights: reflights["flights"]
