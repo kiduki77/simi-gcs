@@ -1,0 +1,65 @@
+# 착륙 뒤 품질 지도의 가중치와 재촬영 고르기 값(G6-19). 값을 바꾸면 version을 올리고 파일 이름도 바꾼다.
+version = 1
+
+[photos]
+# 사진 신뢰도(G6-18 CaptureConfidence.overall)가 이 값 밑이면 세지 않는다.
+min_overall = 0.5
+
+[grid]
+# 현장 긴 변을 이만큼의 칸으로 나눈다. 칸은 min_cell_m보다 작아지지 않는다.
+cells_across = 100
+min_cell_m = 1.0
+
+[geometry]
+# 목표 GSD의 이 배보다 거친 시점은 세지 않는다.
+max_gsd_ratio = 3.0
+# 지면 법선과 시선이 이 각보다 벌어지면 세지 않는다.
+max_incidence_deg = 75.0
+# 이 수의 스테레오 쌍이면 스테레오 점수가 다 찬다.
+stereo_pairs_full = 3
+# 시점 각 분포가 이 각이면 분포 점수가 다 찬다.
+spread_full_deg = 30.0
+# 셀 GSD가 목표보다 이 비율 넘게 거칠면 LowGsd다.
+gsd_tolerance = 0.1
+
+[sfm]
+# 칸 중심에서 이 반경 안의 희소 점으로 칸을 잰다. 칸이 더 크면 칸 크기를 쓴다.
+radius_m = 5.0
+# 재투영 오차 px. good 이하는 만점, bad 이상은 0점이고 HighReprojection이다.
+reprojection_good_px = 1.0
+reprojection_bad_px = 3.0
+# 이 밀도(점/m²)면 점 수 점수가 다 찬다.
+points_per_m2_full = 0.05
+# 깊이 불확실도를 목표 GSD로 나눈 값. good 이하는 만점, bad 이상은 0점이고 NarrowBaseline이다.
+depth_good_ratio = 3.0
+depth_bad_ratio = 15.0
+# 재투영 오차가 이보다 작아도 이 값으로 셈한다.
+min_sigma_px = 0.5
+# 촬영 위치에 맞춘 희소 모델의 잔차 RMS가 이보다 크면 점을 칸에 놓지 않는다.
+max_alignment_rms_m = 5.0
+
+[score]
+# 셀 점수는 있는 항목의 가중 평균이다. sfm 항목은 PreviewSfm 단계가 돌았을 때만 들어간다.
+views = 0.35
+stereo = 0.25
+gsd = 0.25
+spread = 0.15
+reprojection = 0.2
+points = 0.15
+depth = 0.2
+# 예측기 점수가 있으면 셀 점수 = (1 - predictor) × 점수 + predictor × 예측 점수.
+predictor = 0.3
+# 예측 점수가 이 값 밑이면 PredictedLowQuality다.
+predicted_low = 0.4
+
+[plan]
+# 점수가 이 값 밑인 칸이 재촬영 대상이 된다.
+target_below = 0.6
+# 대상 하나의 긴 변 상한, m. 낮은 칸 무리를 이 길이로 잘라 짧은 띠 여럿으로 고른다.
+max_place_m = 100.0
+# 대상마다 새 시점이 이만큼 있어야 후보로 남는다.
+min_new_views = 3
+# 후보가 대상 칸 부족분의 이 비율 넘게 메워야 남는다.
+min_cover = 0.8
+# 국소 격자의 사선 시점 짐벌 각.
+oblique_pitch_deg = -45.0

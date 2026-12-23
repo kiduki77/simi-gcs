@@ -1,0 +1,14 @@
+# Preview 정합 매개변수 표(G6-19). 현장 분석기(G6-20)와 Studio 처리 모드(S2-17)의 Preview가 같은 표를 쓴다.
+version = 1
+# 소티 하나의 분석 시간 예산, 초.
+time_budget_s = 600
+
+# 기준 기계. RTX 4060 노트북 GPU 8 GB, RAM 32 GB(사용자 2026-12-09).
+[gpu]
+long_edge_px = 1600
+match_neighbors = 30
+
+# GPU 없는 기계. CPU 판 COLMAP, 해상도와 매칭 이웃 수를 줄인다.
+[cpu]
+long_edge_px = 1000
+match_neighbors = 15

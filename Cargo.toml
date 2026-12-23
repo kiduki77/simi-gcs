@@ -5,6 +5,7 @@ members = [
     "apps/simi-gcs-shell",
     "crates/accounts",
     "crates/assistant",
+    "crates/capture-quality",
     "crates/catalog",
     "crates/catalog-api",
     "crates/cli-sandbox",
