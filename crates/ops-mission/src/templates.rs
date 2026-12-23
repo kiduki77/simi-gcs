@@ -684,7 +684,8 @@ mod tests {
     #[tokio::test]
     async fn the_list_is_by_name_then_key_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let templates = Templates::new(store(dir.path()).await);
+        let first = store(dir.path()).await;
+        let templates = Templates::new(first.clone());
         for name in ["b", "a", "a"] {
             templates
                 .create(name.to_owned(), simple(), operator())
@@ -697,6 +698,7 @@ mod tests {
         assert!(listed[0].key < listed[1].key);
         assert_eq!(listed[0].updated_by, "kim");
         drop(templates);
+        first.close().await.unwrap();
 
         let reopened = Templates::new(store(dir.path()).await);
         assert_eq!(reopened.list().await.unwrap(), listed);
