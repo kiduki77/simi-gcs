@@ -3619,6 +3619,22 @@
         ],
         "type": "object"
       },
+      "CreateMissionTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/MissionTemplate"
+          }
+        },
+        "required": [
+          "name",
+          "template"
+        ],
+        "type": "object"
+      },
       "CurrentLinkLoss": {
         "description": "The vehicle's link-loss values as one of the five choices, or as they are.",
         "oneOf": [
@@ -7642,6 +7658,19 @@
         ],
         "type": "object"
       },
+      "InstantiateMissionTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "Where the template's anchor lands."
+          }
+        },
+        "required": [
+          "anchor"
+        ],
+        "type": "object"
+      },
       "Intake": {
         "description": "A request as intake left it: `plan` when it could be planned.",
         "properties": {
@@ -9606,6 +9635,41 @@
           "updated_by",
           "updated_at",
           "source"
+        ],
+        "type": "object"
+      },
+      "MissionTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/PlanPoint",
+            "description": "The reference point the steps' positions are offsets from."
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps",
+          "anchor"
+        ],
+        "type": "object"
+      },
+      "MissionTemplateList": {
+        "properties": {
+          "templates": {
+            "description": "By name, then key.",
+            "items": {
+              "$ref": "#/components/schemas/StoredMissionTemplate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
         ],
         "type": "object"
       },
@@ -17309,6 +17373,41 @@
         ],
         "type": "object"
       },
+      "StoredMissionTemplate": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/TemplateKey"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "template": {
+            "$ref": "#/components/schemas/MissionTemplate"
+          },
+          "updated_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "revision",
+          "updated_by",
+          "updated_at",
+          "template"
+        ],
+        "type": "object"
+      },
       "StreamRatesBody": {
         "additionalProperties": false,
         "description": "Telemetry rates asked of each vehicle, 1 to 50 Hz, by link kind. PX4 keeps its own rates.",
@@ -18209,6 +18308,11 @@
         ],
         "type": "object"
       },
+      "TemplateKey": {
+        "description": "A template's key: 32 lowercase hex digits, made by the server.",
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      },
       "TerrainClearance": {
         "description": "A sortie's terrain clearance. Only `ok` carries heights; every other state says why not.",
         "oneOf": [
@@ -18813,6 +18917,29 @@
         "required": [
           "base_revision",
           "plan"
+        ],
+        "type": "object"
+      },
+      "UpdateMissionTemplate": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "description": "The revision the edit started from.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/MissionTemplate"
+          }
+        },
+        "required": [
+          "base_revision",
+          "name",
+          "template"
         ],
         "type": "object"
       },
@@ -22073,6 +22200,289 @@
           }
         ],
         "summary": "Removes an operator's link. When that leaves a vehicle that may be armed with no route, the\nfirst call answers 409 `confirm_required` with `vehicle_name`, and a second call with\n`?confirm=<vehicle_name>` removes it."
+      }
+    },
+    "/api/ops/v1/mission-templates": {
+      "get": {
+        "operationId": "list_templates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionTemplateList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`storage_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create_template",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMissionTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredMissionTemplate"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_template` with its `problems`, or `invalid_template_name`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/mission-templates/{key}": {
+      "delete": {
+        "operationId": "delete_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "`unknown_template`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "update_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMissionTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredMissionTemplate"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_template`"
+          },
+          "409": {
+            "description": "`revision_conflict`, with `current_revision`"
+          },
+          "422": {
+            "description": "`invalid_template` with its `problems`, or `invalid_template_name`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/mission-templates/{key}/instantiate": {
+      "post": {
+        "operationId": "instantiate_template",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstantiateMissionTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlanStep"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_template`"
+          },
+          "422": {
+            "description": "`invalid_anchor`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "`storage_unavailable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/api/ops/v1/missions": {
