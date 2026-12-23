@@ -558,7 +558,7 @@ async fn member_change_mid_compute_discards() {
     assert!(!status.is_server_error(), "{status} {answer}");
     let (status, gone) = judging.get(&c).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
-    assert_eq!(gone["error"]["code"], "sortie_not_held", "{gone}");
+    assert_eq!(gone["code"], "sortie_not_held", "{gone}");
     assert!(keys_naming(&judging.cache, &c).await.is_empty());
     judging.judged(&x).await;
     let frames = judging.ready_until(&[&x]).await;
