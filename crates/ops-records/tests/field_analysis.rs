@@ -1647,8 +1647,11 @@ async fn delete_during_sfm_kills_the_child_first() {
         Some(true),
         "the child was killed before the sortie moved"
     );
-    assert!(!generation_dir.exists(), "the sortie is gone");
     let done = field.until_done(S1).await;
+    // The delete answers before its cleanup moves the generation (delete.rs:500-501).
+    while generation_dir.exists() {
+        settle().await;
+    }
     assert_eq!(done.state, FieldState::Abandoned, "{done:?}");
     assert!(field.sink().requests().is_empty());
 }
