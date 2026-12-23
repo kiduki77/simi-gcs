@@ -7,16 +7,16 @@ mounts the catalog's Sony a6000 on the vehicle's primary station. A nadir world 
 north-east of home is planned with that camera, following the GLO-30 ground, and uploaded. A virtual
 RC streams for the whole scenario, so PX4 flies its missions with RC present.
 
-First sortie. The vehicle arms in MISSION mode and flies the capture; the observer's position track
-must pass over every planned photo point. SIH has no camera, so after the disarm the scenario writes
-the sortie onto the agent's shelf as the drone logs one: channels resampled from the observed track
-(heights above the GCS's home ground), a shutter at each photo point's closest approach, and one
-photo per shutter, except along the middle line of the grid, where the trigger never fired. The
-landing job holds the judgment files, and the field analysis then retrieves the photos, joins them
-and plans. The runner has no COLMAP, so the analysis plans from Geometry alone, says so, and stays
-within its time budget. Its quality map counts each cell's views as the logged footprints hold it,
-and the cut band, where no neighbour's footprint reaches, is a gap. The request waits in G4-34
-intake: no mission, no upload.
+First sortie. The vehicle arms in LOITER and the operator's mission_start flies the capture from its
+takeoff; the observer's position track must pass over every planned photo point. SIH has no camera,
+so after the disarm the scenario writes the sortie onto the agent's shelf as the drone logs one:
+channels resampled from the observed track (heights above the GCS's home ground), a shutter at each
+photo point's closest approach, and one photo per shutter, except along the middle line of the grid,
+where the trigger never fired. The landing job holds the judgment files, and the field analysis then
+retrieves the photos, joins them and plans. The runner has no COLMAP, so the analysis plans from
+Geometry alone, says so, and stays within its time budget. Its quality map counts each cell's views
+as the logged footprints hold it, and the cut band, where no neighbour's footprint reaches, is a
+gap. The request waits in G4-34 intake: no mission, no upload.
 
 Second sortie. The operator plans the request and approves every kept target for this vehicle. The
 approved mission is a quality guided revisit of that request with a pass over the cut band; it
@@ -143,7 +143,7 @@ class Fix:
 
 class Track:
     """The observer's position of one vehicle, each new GLOBAL_POSITION_INT stamped with the wall clock
-    when it was first read, and the wall times of the arm and the disarm."""
+    when it was first read, and the wall times of the last arm and the disarm after it."""
 
     def __init__(self, obs, sysid: int) -> None:
         self.obs, self.sysid = obs, sysid
@@ -159,8 +159,8 @@ class Track:
         while not self._stop.is_set():
             now = time.time_ns()
             armed = self.obs.armed(self.sysid)
-            if armed and self.armed_ns is None:
-                self.armed_ns = now
+            if armed and (self.armed_ns is None or self.disarmed_ns is not None):
+                self.armed_ns, self.disarmed_ns = now, None
             if not armed and self.armed_ns is not None and self.disarmed_ns is None:
                 self.disarmed_ns = now
             p = self.obs.position(self.sysid)
@@ -485,21 +485,37 @@ def uploads(gcs: Gcs, sysid: int) -> list[dict]:
 
 
 def fly(gcs: Gcs, obs, sysid: int) -> Track:
-    """Arms in MISSION mode, which takes off into the uploaded mission, and waits for the landing."""
-    accepted(gcs, sysid, {"verb": "set_mode", "mode": "MISSION"}, obs)
-    obs.wait_until(lambda: "MISSION" in obs.mode(sysid), MODE_S, f"sysid {sysid} in MISSION")
+    """The operator's start (spec A-11): arms in LOITER, then a mission_start from the takeoff, and waits
+    for the landing. PX4 armed in MISSION would go on from the item the last mission ended at."""
+    accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
+    obs.wait_until(lambda: "LOITER" in obs.mode(sysid), MODE_S, f"sysid {sysid} in LOITER")
     track = Track(obs, sysid)
     try:
         arm(gcs, obs, sysid)
+        start(gcs, obs, sysid)
+        obs.wait_until(lambda: "MISSION" in obs.mode(sysid), MODE_S, f"sysid {sysid} in MISSION")
         obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} flew its mission and disarmed")
         _until(lambda: track.disarmed_ns is not None, 5.0, "the track saw the disarm")
     finally:
         track.stop()
     if max(f.rel_m for f in track.flown()) <= 20.0:
-        pytest.fail(f"sysid {sysid} armed in MISSION and disarmed without taking off.\n"
+        pytest.fail(f"sysid {sysid} started its mission and disarmed without taking off.\n"
                     f"vehicle said: {said(gcs, sysid)}\non board: {on_board(obs, sysid)}\n"
                     f"mission current: {obs.mission_current(sysid)[-5:]}", pytrace=False)
     return track
+
+
+def start(gcs: Gcs, obs, sysid: int) -> None:
+    """A mission_start from item 0, the takeoff, right after the arm. PX4 disarms a vehicle that does not
+    take off soon after its arm; a start that finds it so arms it again, once."""
+    body = {"verb": "mission_start", "first_item": 0}
+    for again in (True, False):
+        status, answer = gcs.call("POST", f"/api/ops/v1/vehicles/{sysid}/commands", body)
+        if status == 200:
+            assert answer["confirmed_by"] in ("ack", "telemetry"), answer
+            return
+        assert again and (status, answer.get("code")) == (409, "disarmed"), (status, answer)
+        arm(gcs, obs, sysid)
 
 
 def said(gcs: Gcs, sysid: int) -> list[str]:
