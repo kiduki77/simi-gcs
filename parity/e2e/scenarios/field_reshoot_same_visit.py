@@ -495,8 +495,24 @@ def fly(gcs: Gcs, obs, sysid: int) -> Track:
         _until(lambda: track.disarmed_ns is not None, 5.0, "the track saw the disarm")
     finally:
         track.stop()
-    assert max(f.rel_m for f in track.flown()) > 20.0, "the vehicle took off"
+    if max(f.rel_m for f in track.flown()) <= 20.0:
+        pytest.fail(f"sysid {sysid} armed in MISSION and disarmed without taking off.\n"
+                    f"vehicle said: {said(gcs, sysid)}\non board: {on_board(obs, sysid)}\n"
+                    f"mission current: {obs.mission_current(sysid)[-5:]}", pytrace=False)
     return track
+
+
+def said(gcs: Gcs, sysid: int) -> list[str]:
+    """The vehicle's last STATUSTEXT lines the GCS logged, oldest first."""
+    status, page = gcs.call("GET", f"/api/ops/v1/vehicles/{sysid}/messages?limit=40")
+    if status != 200:
+        return [f"{status} {page}"]
+    return [f"{m['severity']}: {m['text']}" for m in reversed(page["messages"])]
+
+
+def on_board(obs, sysid: int) -> list[tuple]:
+    """The mission the vehicle holds: seq, command, frame, z."""
+    return [(i.seq, i.command, i.frame, round(i.z, 1)) for i in obs.mission_items(sysid)]
 
 
 def jobs(gcs: Gcs, sysid: int) -> list[dict]:
