@@ -14,8 +14,9 @@ the sortie onto the agent's shelf as the drone logs one: channels resampled from
 photo per shutter, except along the middle line of the grid, where the trigger never fired. The
 landing job holds the judgment files, and the field analysis then retrieves the photos, joins them
 and plans. The runner has no COLMAP, so the analysis plans from Geometry alone, says so, and stays
-within its time budget. Its quality map shows the cut band as a gap, and no cell outside the cut
-line's footprint lacks views. The request waits in G4-34 intake: no mission, no upload.
+within its time budget. Its quality map counts each cell's views as the logged footprints hold it,
+and the cut band, where no neighbour's footprint reaches, is a gap. The request waits in G4-34
+intake: no mission, no upload.
 
 Second sortie. The operator plans the request and approves every kept target for this vehicle. The
 approved mission is a quality guided revisit of that request with a pass over the cut band; it
@@ -93,8 +94,10 @@ LANDING_S = 180.0
 # The photo job, the join and Geometry, after the landing job verified.
 ANALYSIS_S = 600.0
 TERMINAL = {"planned", "not_analysable", "interrupted", "abandoned"}
-# The track, not the plan, places the photos: a cell this close to a footprint edge is not judged.
+# The track, not the plan, places the photos, and the ground under a cell is not the ground at home: a
+# cell this close to a footprint edge, or a tenth of the footprint, is not judged.
 EDGE_M = 2.0
+EDGE_SHARE = 0.1
 SAMPLE_S = 0.1
 LOG_STEP_NS = 100 * MS
 
@@ -227,10 +230,26 @@ class Logged:
     cut: dict
     across_m: float
     line_spacing_m: float
+    # Each logged photo's latitude, longitude and height above home.
+    shots: list[tuple[float, float, float]]
+    # The nadir footprint's east and north extent per metre of height: the image's width lies east.
+    footprint_per_m: tuple[float, float]
 
     def offset(self, lat: float, lon: float) -> float:
         local = Local(self.cut["from"]["lat_deg"], self.cut["from"]["lon_deg"])
         return line_offset(local, self.cut, local.xy(lat, lon))
+
+    def seen_by(self, lat: float, lon: float) -> tuple[int, int]:
+        """How many logged photos surely hold the point in their footprint, and how many may."""
+        local = Local(lat, lon)
+        sure = may = 0
+        for shot_lat, shot_lon, height in self.shots:
+            east, north = (abs(d) for d in local.xy(shot_lat, shot_lon))
+            half_e, half_n = (k * height / 2.0 for k in self.footprint_per_m)
+            edge_e, edge_n = (EDGE_M + EDGE_SHARE * half for half in (half_e, half_n))
+            sure += east < half_e - edge_e and north < half_n - edge_n
+            may += east < half_e + edge_e and north < half_n + edge_n
+        return sure, may
 
     @property
     def gap_m(self) -> float:
@@ -242,7 +261,7 @@ def gps(epoch_ns: int, fc: int) -> dict:
     return {"t_ns": epoch_ns + fc, "domain": "gps_utc", "method": "fc_telemetry", "sigma_ns": MS}
 
 
-def sortie_files(track: Track, planned: dict, home_ground_m: float) -> tuple[dict, dict, Logged]:
+def sortie_files(track: Track, planned: dict, camera: dict, home_ground_m: float) -> tuple[dict, dict, Logged]:
     """The sortie's files by path with their roles, its manifest, and what was logged. The FC clock
     started a minute before the arm. The join's time sigma is 21 ms plus 100 ppm of the FC clock, and a
     time error past 0.5 m scores a photo below `min_overall`: at 5 m/s that is from about 790 s on."""
@@ -315,7 +334,10 @@ def sortie_files(track: Track, planned: dict, home_ground_m: float) -> tuple[dic
         "files": [{"role": role, "path": p, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
                   for p, (role, data) in files.items()],
     }
-    return files, manifest, Logged(len(kept), cut, across_m, grid["line_spacing_m"])
+    shots = [at_time(fixes, times, shutter) for shutter, _ in kept]
+    footprint = (camera["sensor_width_m"] / camera["focal_length_m"],
+                 camera["sensor_height_m"] / camera["focal_length_m"])
+    return files, manifest, Logged(len(kept), cut, across_m, grid["line_spacing_m"], shots, footprint)
 
 
 def write_sortie(stack, files: dict[str, tuple[str, bytes]], manifest: dict) -> None:
@@ -511,22 +533,27 @@ def analysis_of(gcs: Gcs, sysid: int, device_id: str) -> dict:
 
 
 def check_quality_map(qm: dict, logged: Logged) -> None:
-    """Every photo counted; beside the cut line a gap, and no cell outside its footprint lacks views."""
+    """Every photo counted, and each cell's views as the logged footprints hold it: no more views than
+    photos may see it, a gap where none can, and no lack where at least `min_views` surely do. The
+    cut band, beside the cut line where no neighbour's footprint reaches, holds such gaps."""
     assert qm["counted"] == logged.photos and qm["skipped"] == [], (qm["counted"], qm["skipped"])
     assert qm["stages"] == ["geometry"], qm["stages"]
-    gap = lacking = 0
+    band = lacking = 0
     for cell in qm["cells"]:
-        offset = logged.offset(cell["at"]["lat"], cell["at"]["lon"])
+        lat, lon = cell["at"]["lat"], cell["at"]["lon"]
+        sure, may = logged.seen_by(lat, lon)
         kinds = {reason["kind"] for reason in cell["reasons"]}
-        if offset < logged.gap_m - EDGE_M:
-            gap += 1
-            assert cell["views"] == 0 and "gap" in kinds, f"{offset:.1f} m beside the cut line: {cell}"
-        elif offset > logged.across_m / 2.0 + EDGE_M:
-            assert cell["views"] >= TARGETS["min_views"], f"{offset:.1f} m from the cut line: {cell}"
-            assert not kinds & {"gap", "few_views"}, f"{offset:.1f} m from the cut line: {cell}"
+        where = f"{logged.offset(lat, lon):.1f} m beside the cut line, {sure} sure and {may} possible views"
+        assert cell["views"] <= may, f"{where}: {cell}"
+        if may == 0:
+            assert cell["views"] == 0 and "gap" in kinds, f"{where}: {cell}"
+            band += logged.offset(lat, lon) < logged.gap_m
+        elif sure >= TARGETS["min_views"]:
+            assert cell["views"] >= TARGETS["min_views"], f"{where}: {cell}"
+            assert not kinds & {"gap", "few_views"}, f"{where}: {cell}"
         lacking += bool(kinds & {"gap", "few_views"})
-    assert gap > 0, "the site holds the cut band"
-    print(f"quality map: {len(qm['cells'])} cells, {gap} in the cut band, {lacking} lacking views")
+    assert band > 0, "the cut band holds cells no logged photo sees"
+    print(f"quality map: {len(qm['cells'])} cells, {band} unseen in the cut band, {lacking} lacking views")
 
 
 @pytest.mark.parametrize("name", STACKS)
@@ -564,7 +591,7 @@ def test_field_reshoot_flies_in_the_same_visit(name, sitl, observer, gcs_exe, tm
 
         # First sortie: the capture flies, and the drone's log of it lacks the cut line's photos.
         track = fly(gcs, obs, sysid)
-        files, manifest, logged = sortie_files(track, planned, first["home"]["ground_amsl_m"])
+        files, manifest, logged = sortie_files(track, planned, camera, first["home"]["ground_amsl_m"])
         write_sortie(stack, files, manifest)
         device_id = landing_job(gcs, sysid)["device_id"]
 
