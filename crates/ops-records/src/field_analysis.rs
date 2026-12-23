@@ -677,6 +677,9 @@ struct Inner {
     book: watch::Sender<FieldAnalysisBook>,
     /// One analysis runs at a time, in the order they asked (tokio's semaphore is fair).
     turn: Semaphore,
+    /// Held by a `POST` from its look for a running analysis of the set until its own is
+    /// published, so two requests for one set make one analysis.
+    starting: tokio::sync::Mutex<()>,
     live: Mutex<Live>,
     stopping: Arc<AtomicBool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -814,6 +817,7 @@ impl FieldAnalyses {
             parts,
             book: watch::channel(FieldAnalysisBook::new()).0,
             turn: Semaphore::new(1),
+            starting: tokio::sync::Mutex::new(()),
             live: Mutex::default(),
             stopping: Arc::new(AtomicBool::new(false)),
             tasks: Mutex::default(),
@@ -956,6 +960,7 @@ impl FieldAnalyses {
         members.sort_by(|a, b| a.key.cmp(&b.key));
         let sorties: Vec<AnalysedSortie> = members.iter().map(Member::analysed).collect();
         let same = group::group_key(&sorties);
+        let _starting = self.inner.starting.lock().await;
         let running = self
             .inner
             .book

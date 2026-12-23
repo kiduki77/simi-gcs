@@ -285,7 +285,8 @@ impl Inner {
         answer.ground
     }
 
-    /// Asks the guard before a stage. An auto run stops; a full manual run goes on throttled.
+    /// Asks the guard before a stage or a step. An auto run stops; a full manual run goes on
+    /// throttled.
     async fn gate(&self, analysis: &mut FieldAnalysis) -> Result<(), Stop> {
         if self.is_released(analysis.id) {
             return Err(End::Abandoned.into());
@@ -729,7 +730,8 @@ impl Inner {
 
     /// Runs one step to its end, again on the CPU build when the CUDA build fails to start or
     /// when a full manual run is throttled midway. `None` when no budget is left or a step cannot
-    /// start; an auto run's block or a release stops the run.
+    /// start; an auto run's block or a release stops the run. The guard is asked before every
+    /// child starts, as a vehicle may arm after the last poll of the step before.
     async fn extract(
         &self,
         analysis: &mut FieldAnalysis,
@@ -738,6 +740,7 @@ impl Inner {
         images: &[String],
     ) -> Result<Option<StepExit>, Stop> {
         loop {
+            self.gate(analysis).await?;
             if self.remaining_ms(analysis, progress) == 0 {
                 return Ok(Some(StepExit::TimedOut));
             }
