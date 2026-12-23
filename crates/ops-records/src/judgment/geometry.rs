@@ -6,6 +6,7 @@
 //! Every coordinate is frame metres, x east and y north of the frame origin.
 
 mod camera;
+mod cells;
 mod extent;
 mod grid;
 mod hull;
@@ -14,8 +15,8 @@ mod region;
 
 pub use camera::{
     CameraAxes, CameraMount, CameraPose, CaptureCamera, GimbalAttitude, GimbalFrame, GroundOffset,
-    HORIZON_MARGIN_DEG, Quaternion, camera_axes, camera_pointing, euler_zyx, footprint_offsets,
-    ground_offset, nadir_footprint_size_m, pixel_ray, tan_half,
+    HORIZON_MARGIN_DEG, Quaternion, RegistrySource, camera_axes, camera_pointing, euler_zyx,
+    footprint_offsets, ground_offset, nadir_footprint_size_m, pixel_ray, tan_half,
 };
 pub use extent::{
     AttemptedSpan, JudgmentExtent, NotFlown, SortieAttempt, judgment_extent, photo_reach_m,

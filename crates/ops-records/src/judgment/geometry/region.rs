@@ -111,7 +111,7 @@ impl Region {
         self.overlay(other, OverlayRule::Difference)
     }
 
-    fn overlay(&self, other: &Region, rule: OverlayRule) -> Region {
+    pub(super) fn overlay(&self, other: &Region, rule: OverlayRule) -> Region {
         let (a, b) = (self.contours(), other.contours());
         if a.is_empty() && b.is_empty() {
             return Region::default();

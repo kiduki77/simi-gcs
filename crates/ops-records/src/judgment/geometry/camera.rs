@@ -4,7 +4,7 @@
 //! The ground is a plane at home height (no terrain). Offsets are (east, north) metres from the
 //! point right under the camera. Axes are NED unit vectors.
 
-use crate::judgment::vocabulary::CameraPointing;
+use crate::judgment::vocabulary::{CameraPointing, CameraSource};
 
 /// Below the horizon by less than this, a corner ray does not count as reaching the ground: the
 /// quad would stretch over kilometres and mean nothing.
@@ -24,6 +24,22 @@ pub enum CameraMount {
     Fixed,
 }
 
+/// Where the camera came from: the registry at flight time, or registered after the flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrySource {
+    Registry,
+    RegistryAfterFlight,
+}
+
+impl RegistrySource {
+    pub fn source(self) -> CameraSource {
+        match self {
+            Self::Registry => CameraSource::Registry,
+            Self::RegistryAfterFlight => CameraSource::RegistryAfterFlight,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureCamera {
     pub hfov_deg: f64,
@@ -33,6 +49,10 @@ pub struct CaptureCamera {
     /// The photo scale (f/H) needs it. Unknown without a sensor spec.
     pub focal_length_mm: Option<f64>,
     pub mount: CameraMount,
+    pub source: RegistrySource,
+    /// The registry held only the horizontal field of view; the vertical one is the image
+    /// aspect's guess.
+    pub vfov_assumed: bool,
 }
 
 impl CaptureCamera {

@@ -11,7 +11,7 @@ use ops_records::judgment::capture_overlap::{
 use ops_records::judgment::cell_layers::{BandState, CellBand, Measured};
 use ops_records::judgment::geometry::{
     AttemptedSpan, CameraMount, CaptureCamera, GimbalAttitude, GimbalFrame, LocalMetricFrame,
-    PlanLine, PlanLines, PlanUnitValues, Polygon, Region, Window, Xy,
+    PlanLine, PlanLines, PlanUnitValues, Polygon, Region, RegistrySource, Window, Xy,
 };
 use ops_records::judgment::ground_photos::{
     GroundCells, footprint_grounds, judge_on_ground, place_on_ground, site_relief_ratio,
@@ -20,7 +20,9 @@ use ops_records::judgment::ground_surface::{
     ArmReference, ArmSource, GroundRaster, GroundSurface, TerrainReading, arm_reference,
     ground_heights, read_terrain, terrain_bbox,
 };
-use ops_records::judgment::material::{GnssFix, PathSample, Shutter, ShutterPose, SortieMaterial};
+use ops_records::judgment::material::{
+    GnssFix, PathSample, Shutter, ShutterPose, ShuttersUnavailable, SortieMaterial,
+};
 use ops_records::judgment::photo_usability::{
     JudgedPhoto, PhotoMetric, PhotoReading, PhotoRulings, SortieReading, exclude_rtk_unfixed,
     flag_photos, judge_photos, photo_limits, read_photos, rtk_block, rule_photos, shutter_chains,
@@ -248,6 +250,8 @@ fn gnss(value: &Value) -> Option<GnssFix> {
             .map(|w| GnssFixType::from_word(w).unwrap()),
         h_acc_m: opt_f(&value["h_acc_m"]),
         v_acc_m: opt_f(&value["v_acc_m"]),
+        satellites: None,
+        hdop: None,
     })
 }
 
@@ -281,19 +285,26 @@ fn pose(value: &Value) -> Option<ShutterPose> {
 
 fn material(value: &Value) -> SortieMaterial {
     SortieMaterial {
-        shutters: value["shutters"].as_array().map(|shutters| {
-            shutters
-                .iter()
-                .map(|s| Shutter {
-                    number: s["number"].as_u64().unwrap() as u32,
-                    at_us: s["at_us"].as_i64().unwrap(),
-                    time_method: s["time_method"].as_str().map(str::to_owned),
-                    seq: s["seq"].as_i64(),
-                    pose: pose(&s["pose"]),
-                    gnss: gnss(&s["gnss"]),
-                })
-                .collect()
-        }),
+        bundle_digest: String::new(),
+        sysid: None,
+        armed_at_us: 0,
+        utc_fit: false,
+        shutters: value["shutters"]
+            .as_array()
+            .ok_or(ShuttersUnavailable::NoShutterEvents)
+            .map(|shutters| {
+                shutters
+                    .iter()
+                    .map(|s| Shutter {
+                        number: s["number"].as_u64().unwrap() as u32,
+                        at_us: s["at_us"].as_i64().unwrap(),
+                        time_method: s["time_method"].as_str().map(str::to_owned),
+                        seq: s["seq"].as_i64(),
+                        pose: pose(&s["pose"]),
+                        gnss: gnss(&s["gnss"]),
+                    })
+                    .collect()
+            }),
         path: value["path"]
             .as_array()
             .unwrap()
@@ -302,8 +313,18 @@ fn material(value: &Value) -> SortieMaterial {
                 at_us: p["at_us"].as_i64().unwrap(),
                 lat: f(&p["lat"]),
                 lon: f(&p["lon"]),
+                speed_m_s: None,
             })
             .collect(),
+        gimbal_measured: false,
+        gimbal_observed_rate_hz: None,
+        shutter_time_methods: BTreeSet::new(),
+        shutter_seq_reported: false,
+        photo_pairing: None,
+        gnss_rtk_fixed_share: None,
+        battery: Vec::new(),
+        capture_file_total: None,
+        reached: Vec::new(),
         arm_alt_amsl_m: opt_f(&value["arm_alt_amsl_m"]),
     }
 }
@@ -328,6 +349,8 @@ fn camera(value: &Value) -> CaptureCamera {
         } else {
             CameraMount::Gimbal
         },
+        source: RegistrySource::Registry,
+        vfov_assumed: false,
     }
 }
 

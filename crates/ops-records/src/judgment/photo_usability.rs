@@ -334,7 +334,7 @@ pub fn read_photos(
 ) -> Vec<PhotoReading> {
     let mut first: Vec<(PhotoReading, Option<f64>)> = Vec::new();
     for (sortie, s) in sorties.iter().enumerate() {
-        let Some(shutters) = &s.material.shutters else {
+        let Ok(shutters) = &s.material.shutters else {
             continue;
         };
         let track = track(&s.material.path, frame);
@@ -731,7 +731,7 @@ pub fn shutter_chains(
         .iter()
         .zip(group)
         .map(|(material, photos)| {
-            let Some(shutters) = &material.shutters else {
+            let Ok(shutters) = &material.shutters else {
                 return Vec::new();
             };
             let mut paired: Vec<(&Shutter, &JudgedPhoto)> = shutters.iter().zip(photos).collect();
