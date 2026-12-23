@@ -238,6 +238,7 @@ pub fn assemble(
         agent: agent.clone(),
     });
     let library = ops_mission::Library::new(store.clone());
+    let templates = ops_mission::templates::Templates::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
     let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
     let survey_runs =
@@ -445,12 +446,7 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
-        .nest(
-            OPS_API,
-            ops_mission::templates::http::routes(ops_mission::templates::Templates::new(
-                store.clone(),
-            )),
-        )
+        .nest(OPS_API, ops_mission::templates::http::routes(templates))
         .nest(OPS_API, safety)
         .nest(OPS_API, uploads)
         .nest(OPS_API, reshoots)
