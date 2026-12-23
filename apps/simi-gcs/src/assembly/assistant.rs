@@ -178,6 +178,7 @@ mod tests {
         ("fleet_vehicle_ai", "vehicle_facts_unavailable"),
         ("fleet_vehicle_ai_logs", "vehicle_facts_unavailable"),
         ("fleet_work_profile_revisions", "work_profile_not_found"),
+        ("ops_field_analysis", "sortie_not_held"),
         ("ops_flown_plan", "sortie_not_held"),
         ("ops_get_lineage", "invalid_lineage_node"),
         ("ops_get_survey_run", "survey_run_not_found"),

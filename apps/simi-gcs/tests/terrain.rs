@@ -62,6 +62,16 @@ fn cached_tiles_answer_and_missing_ones_say_why() {
             "terrain": { "online_fallback": true },
             "airspace": { "max_age_days": 28 },
             "altitude": { "default_max_agl_m": 150 },
+            "field_analysis": {
+                "auto": true,
+                "time_budget_s": 600,
+                "reshoot": {
+                    "max_images": 200,
+                    "max_path_m": 3000.0,
+                    "max_time_s": 600.0,
+                    "alt_agl_m": [20.0, 120.0],
+                },
+            },
         })
     );
     let off = json!({
