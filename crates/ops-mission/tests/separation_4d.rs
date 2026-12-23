@@ -258,7 +258,11 @@ fn vehicles_on_the_ground_are_not_in_the_air() {
     assert_eq!(first.samples[0].alt_m, 0.0);
     assert_eq!(last.alt_m, 0.0);
     let flight_s = CROSSING_S + 37.5 + 5.0 + 40.0 / 1.5;
-    assert!((last.t_s - flight_s).abs() < 1e-6, "{}", last.t_s);
+    assert!(
+        (last.t_s - flight_s).abs() < 0.01,
+        "slows down to land at the last waypoint: {} s",
+        last.t_s
+    );
     assert_eq!(line[1].samples[0].t_s, 600.0);
 }
 

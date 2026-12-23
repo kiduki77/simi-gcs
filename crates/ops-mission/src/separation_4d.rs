@@ -49,6 +49,9 @@ const MAX_VISITS: usize = 1_000_000;
 const RAMP_SAMPLE_S: f64 = 1.0;
 /// Start delays are tried in steps this long, then second by second below the first that clears.
 const DELAY_STEP_S: u32 = 10;
+/// Points closer than this are one point: a mission item's 1e-7° position is up to about 1 cm from
+/// where it was planned, so a waypoint over the launch is a leg of millimetres.
+const SAME_POINT_M: f64 = 0.05;
 
 /// One vehicle flying one lane: which lane, from where, how fast, and when it leaves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -494,7 +497,7 @@ impl Flight {
     /// repeated in place is one point: a leg of no length has no heading, so it must not make the
     /// corner before it look straight and spare the vehicle its slow-down.
     fn sample_level(&mut self, mut run: Vec<Xyz>) -> Result<(), NotTimed> {
-        run.dedup_by(|later, kept| dist(later.p, kept.p) < 1e-6);
+        run.dedup_by(|later, kept| dist(later.p, kept.p) < SAME_POINT_M);
         if run.len() < 2 {
             return Ok(());
         }
