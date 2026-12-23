@@ -18,6 +18,8 @@
 //! - [`survey`]: the area, split and corridor survey planners.
 //! - [`separation`]: how close the legs of plans come.
 //! - [`library`]: saved plans and their revisions.
+//! - [`templates`]: runs of commands saved with a reference point and inserted into a plan at
+//!   another, under `/api/ops/v1/mission-templates`.
 //! - [`file`] and [`qgc`]: mission files, Simi JSON v1 and QGroundControl `.plan`.
 //! - [`http`] and [`library_http`]: the routes under `/api/ops/v1/missions`.
 //! - [`shapes`]: boundary and line files (KML, KMZ, shapefiles, GeoJSON, DXF) read into shapes,
@@ -62,6 +64,7 @@ pub mod separation;
 pub mod shapes;
 pub mod support;
 pub mod survey;
+pub mod templates;
 pub mod terrain;
 pub mod terrain_follow;
 pub mod upload;

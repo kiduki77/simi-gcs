@@ -41,7 +41,8 @@ pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
         "0006_mission_upload_cleared",
         "0007_mission_verify",
         "0008_rehearsals",
-        "0009_reshoot"
+        "0009_reshoot",
+        "0010_mission_templates"
     ]
 );
 
@@ -524,7 +525,7 @@ fn check_plan(plan: &MissionPlan) -> Result<(), LibraryError> {
     }
 }
 
-fn check_name(name: &str) -> Option<()> {
+pub(crate) fn check_name(name: &str) -> Option<()> {
     let ok = !name.trim().is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.chars().any(char::is_control);
