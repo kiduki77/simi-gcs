@@ -112,6 +112,21 @@ class Pilot:
         finally:
             conn.close()
 
+    def clear_rally(self) -> int | None:
+        """The autopilot's MISSION_ACK result for clearing its rally points, or None when none came."""
+        conn = self._connect()
+        try:
+            conn.mav.mission_clear_all_send(self.sysid, mavlink.MAV_COMP_ID_AUTOPILOT1, mavlink.MAV_MISSION_TYPE_RALLY)
+            deadline = time.monotonic() + ACK_S
+            while time.monotonic() < deadline:
+                msg = conn.recv_match(type="MISSION_ACK", blocking=True, timeout=0.5)
+                if (msg is not None and msg.get_srcSystem() == self.sysid and msg.target_system == PILOT_SYSID
+                        and msg.mission_type == mavlink.MAV_MISSION_TYPE_RALLY):
+                    return msg.type
+            return None
+        finally:
+            conn.close()
+
 
 def _px4_float(value: int) -> float:
     return struct.unpack("<f", struct.pack("<i", value))[0]
@@ -230,6 +245,9 @@ def test_px4_mission_mode_gate(name, sitl, observer, virtual_rc):
         far = [(150.0, 0.0), (150.0, 100.0), (30.0, 30.0)]
         items = _mission(home.lat, home.lon, far, land_start=True)
         _upload(stack.observer, sysid, items)
+        # RTL_TYPE 1 picks the closest of the mission landing and the rally points; earlier scenarios leave rally points.
+        obs.wait_until(lambda: pilot.clear_rally() == mavlink.MAV_MISSION_ACCEPTED and not obs.rally_items(sysid),
+                       MODE_S, f"sysid {sysid} has no rally points")
         _set_int(pilot, obs, sysid, "RTL_TYPE", 1)
         _pilot_loiter(pilot, obs, sysid)
         _cursor_at(pilot, obs, sysid, 0)
