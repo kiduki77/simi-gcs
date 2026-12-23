@@ -586,6 +586,28 @@ pub async fn patrol_uploads(
         .await
 }
 
+/// One `uploaded` record of a mission key and the time its vehicle held it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadWindow {
+    pub id: i64,
+    pub sysid: Sysid,
+    pub revision: u32,
+    /// Unix milliseconds.
+    pub finished_at_ms: i64,
+    /// As [`PatrolUpload::until_ms`].
+    pub until_ms: Option<i64>,
+}
+
+/// The `uploaded` records of `key` at every revision, with or without a patrol map, newest first:
+/// [`patrol_uploads`] without the map, inside a read the caller already holds. A reinspection
+/// flight of an edited mission flew a later revision of the same key (G6-09, A1).
+pub fn uploads_of(
+    _conn: &rusqlite::Connection,
+    _key: &MissionKey,
+) -> Result<Vec<UploadWindow>, StoreError> {
+    todo!("G6-09c: upload windows of a mission key")
+}
+
 fn corrupt(error: serde_json::Error) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
         0,
