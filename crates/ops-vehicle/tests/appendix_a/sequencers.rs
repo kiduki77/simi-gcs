@@ -533,3 +533,61 @@ async fn a22_pad_order_never_resumes_over_a_failsafe() {
         "released to the failsafe"
     );
 }
+
+/// #126 M20, I4. A PX4 vehicle the pad order holds, its armed gone stale. The start is refused
+/// stale before the pad order's gate, and the order and the hold stay as they were.
+#[tokio::test(start_paused = true)]
+async fn a11_px4_refused_start_keeps_pad_order() {
+    const PX4_MISSION: u32 = (4 << 16) | (4 << 24);
+    let rig = Rig::new();
+    let link = FakeControl::default();
+    let commander = commander(&rig, &link, None);
+    let mut pulses = Vec::new();
+    for id in [1, 2] {
+        rig.identity(id, IdentityState::Ok);
+        pulses.push(rig.pulse_px4(L1, id, PX4_MISSION));
+        rig.send(L1, id, home(HOME_LAT_E7));
+        rig.send(L1, id, report(HOME_LAT_E7, 5.0, 0));
+    }
+    settle().await;
+    commander.register_pad_order(
+        &[
+            Layer {
+                sysid: sysid(1),
+                layer_m: 40.0,
+            },
+            Layer {
+                sysid: sysid(2),
+                layer_m: 20.0,
+            },
+        ],
+        15.0,
+    );
+    settle().await;
+    rig.send(L1, 1, report(HOME_LAT_E7, 25.0, 0));
+    rig.send(L1, 2, report(HOME_LAT_E7, 18.0, 0));
+    settle().await;
+    assert_eq!(hold(&rig, 2), Some(PadHold::Held));
+
+    drop(pulses.pop());
+    run_for(Duration::from_secs(3)).await;
+    let sent = link.sent().len();
+    let refused = operator(
+        &commander,
+        2,
+        Command::MissionStart {
+            first_item: ops_vehicle::ItemNo(0),
+        },
+    )
+    .await;
+    assert_eq!(
+        refused,
+        Err(IssueError::Rejected(RejectReason::Stale(FieldGroup::Armed)))
+    );
+    assert_eq!(link.sent().len(), sent, "nothing went out");
+    assert_eq!(hold(&rig, 2), Some(PadHold::Held), "the hold stays");
+    assert!(
+        rig.vehicle(2).pending.pad_order.is_some(),
+        "the vehicle stays in the order"
+    );
+}

@@ -19,12 +19,13 @@ use crate::command::issue::{CONFIRM_WINDOW, CommandSource, Commander, Internal, 
 use crate::command::lane::InternalKind;
 use crate::command::types::{Command, ItemNo, ModeName};
 use crate::command::validate;
+use crate::fleet::Fleet;
 use crate::fresh::fresh_value;
 use crate::sequencer::land_here::Generation;
 
 /// How long MISSION_CURRENT may take to show the new item: three periods of the 1 Hz stream, as
 /// the old GCS waited.
-const SET_CURRENT_CONFIRM: Duration = Duration::from_secs(3);
+pub(crate) const SET_CURRENT_CONFIRM: Duration = Duration::from_secs(3);
 
 /// How long telemetry may take to show the vehicle armed after the arm's ACK, as the old GCS
 /// waited.
@@ -249,33 +250,41 @@ impl Resume<'_> {
         }
     }
 
-    /// Waits up to `window` for the vehicle's trusted snapshot to show `seen`. False when it did
-    /// not.
     async fn until(
         &self,
         window: Duration,
         seen: impl Fn(&VehicleSnapshot, Instant) -> bool,
     ) -> bool {
-        let mut fleet = self.commander.fleet().subscribe();
-        let give_up = tokio::time::Instant::now() + window;
-        loop {
-            let shown = fleet
-                .borrow_and_update()
-                .get(&self.sysid)
-                .is_some_and(|vehicle| {
-                    vehicle.identity.observations_trusted() && seen(vehicle, now().mono)
-                });
-            if shown {
-                return true;
-            }
-            tokio::select! {
-                changed = fleet.changed() => {
-                    if changed.is_err() {
-                        return false;
-                    }
+        until(self.commander.fleet(), self.sysid, window, seen).await
+    }
+}
+
+/// Waits up to `window` for the trusted snapshot of `sysid` to show `seen`. False when it did not.
+pub(crate) async fn until(
+    fleet: &Fleet,
+    sysid: Sysid,
+    window: Duration,
+    seen: impl Fn(&VehicleSnapshot, Instant) -> bool,
+) -> bool {
+    let mut fleet = fleet.subscribe();
+    let give_up = tokio::time::Instant::now() + window;
+    loop {
+        let shown = fleet
+            .borrow_and_update()
+            .get(&sysid)
+            .is_some_and(|vehicle| {
+                vehicle.identity.observations_trusted() && seen(vehicle, now().mono)
+            });
+        if shown {
+            return true;
+        }
+        tokio::select! {
+            changed = fleet.changed() => {
+                if changed.is_err() {
+                    return false;
                 }
-                () = tokio::time::sleep_until(give_up) => return false,
             }
+            () = tokio::time::sleep_until(give_up) => return false,
         }
     }
 }

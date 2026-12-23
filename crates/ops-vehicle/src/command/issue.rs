@@ -22,8 +22,9 @@ use std::time::Instant;
 use ops_api::link::CommandAnswer;
 use ops_api::{
     AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
-    LinkUnavailable, MissionTransfer, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError,
-    Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
+    LinkUnavailable, MissionError, MissionTransfer, Onboard, PadOrderId, QueuedBy, RejectReason,
+    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
+    VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -127,8 +128,9 @@ pub enum IssueError {
     /// The same request to the vehicle is still deciding (A-17). Nothing was sent for this one,
     /// and nothing was cancelled.
     Repeat,
-    /// Too many requests wait for the vehicle's turn, or the fleet could not take the gimbal
-    /// take-back in time. Nothing was sent. A gimbal request already ended a land_here wait.
+    /// Too many requests wait for the vehicle's turn, the fleet could not take the gimbal
+    /// take-back in time, or a transfer holds the vehicle's mission slot (a PX4 mission_start).
+    /// Nothing was sent. A gimbal request already ended a land_here wait.
     Busy,
     /// No clean ACK came, and telemetry after the send shows a mode that is neither the requested
     /// one nor the one before the send, such as a failsafe RTL, or a PX4 takeoff that left
@@ -138,22 +140,22 @@ pub enum IssueError {
         ack: AckGap,
         mode: Mode,
     },
-    /// A two-frame mission start that ended after its item frame went out to the vehicle, which
-    /// may have moved the vehicle's current item (spec A-11, #125).
+    /// A two-step mission start that ended after its item frame or message may have reached the
+    /// vehicle and moved its current item (spec A-11, #125, #126).
     PartlySent {
         stage: StartStage,
         cause: AfterItem,
     },
 }
 
-/// Which frame of a two-frame start an error is about.
+/// Which step of a two-step start an error is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartStage {
     SetCurrent,
     Start,
 }
 
-/// What ended a two-frame start after its item frame went out to the vehicle.
+/// What ended a two-step start after its item frame or message may have reached the vehicle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterItem {
     Send(SendError),
@@ -177,6 +179,7 @@ pub struct Commander {
     log_yield: Option<Arc<dyn LogYield>>,
     safety: Arc<dyn SafetyVerify>,
     altitude: Arc<dyn AltitudeLimit>,
+    transfer: Arc<dyn MissionTransfer>,
     lanes: Arc<Lanes>,
     land_here: Arc<LandHere>,
     pad_orders: Arc<PadOrders>,
@@ -186,12 +189,30 @@ pub struct Commander {
 enum Frames {
     One(Outgoing),
     /// Spec A-11. Moves the vehicle's current mission item, then enters the mission with a frame
-    /// that does not move it. `start` goes out only after `item`'s clean answer, and only while
-    /// the request would still be admitted.
+    /// that does not move it. `start` goes out only after `item` took, and only while the request
+    /// would still be admitted.
     ItemThenStart {
-        item: Outgoing,
+        item: Item,
         start: Outgoing,
     },
+}
+
+/// How a mission start moves the vehicle's current item (spec A-11, #125, #126).
+enum Item {
+    /// A command with its own ACK: ArduPilot's DO_SET_MISSION_CURRENT.
+    Frame(Outgoing),
+    /// A MISSION_SET_CURRENT message, which MISSION_CURRENT confirms: PX4 refuses command 224.
+    Current(ItemNo),
+}
+
+impl Item {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Frame(frame), Self::Frame(other)) => frame.same(other),
+            (Self::Current(item), Self::Current(other)) => item == other,
+            (Self::Frame(_), Self::Current(_)) | (Self::Current(_), Self::Frame(_)) => false,
+        }
+    }
 }
 
 /// One command ready for the wire.
@@ -251,6 +272,7 @@ impl Commander {
     /// `log_yield` is `None` until a companion can be asked; ArduPilot arms then go out at once.
     /// `safety` checks a mission entry against the last verified safety push (spec C-8).
     /// `altitude` is the limit takeoff, goto and change_altitude are judged against (spec C-9).
+    /// `transfer` moves a PX4 mission start's current item (spec A-11, #126).
     pub fn new(
         fleet: Fleet,
         link: Arc<dyn LinkControl>,
@@ -258,6 +280,7 @@ impl Commander {
         log_yield: Option<Arc<dyn LogYield>>,
         safety: Arc<dyn SafetyVerify>,
         altitude: Arc<dyn AltitudeLimit>,
+        transfer: Arc<dyn MissionTransfer>,
     ) -> Self {
         Self {
             fleet,
@@ -266,6 +289,7 @@ impl Commander {
             log_yield,
             safety,
             altitude,
+            transfer,
             lanes: Arc::default(),
             land_here: Arc::default(),
             pad_orders: Arc::default(),
@@ -408,7 +432,8 @@ impl Commander {
                 keep: snapshot
                     .as_deref()
                     .and_then(|vehicle| frames(vehicle, &command, None).ok())
-                    .map(|frames| frames.first().command),
+                    .and_then(Frames::first)
+                    .map(|first| first.command),
             },
             Reach::Payload => Arrival::Payload,
         };
@@ -452,10 +477,7 @@ impl Commander {
                 turn = lane.enter(false).await?;
             }
         }
-        let (outgoing, then) = match frames(&vehicle, &command, validated.adjusted())? {
-            Frames::One(outgoing) => (outgoing, None),
-            Frames::ItemThenStart { item, start } => (item, Some(start)),
-        };
+        let frames = frames(&vehicle, &command, validated.adjusted())?;
         if let Some(ticket) = &ticket {
             let moved = matches!(command, Command::LandHere { .. })
                 && self.land_here.generation(sysid) != inputs;
@@ -464,19 +486,22 @@ impl Commander {
             }
         }
         self.pad_orders.gate(&self.fleet, sysid, command.verb())?;
-        if let Some(start) = then {
-            let Some(ticket) = &ticket else {
-                unreachable!("a mission start is a flight request, which takes a ticket");
-            };
-            turn.admit(ticket, Rest::More)?;
-            self.item_then_start(lane, turn, sysid, &command, ticket, outgoing, start)
-                .await?;
-            return Ok(CommandOutcome {
-                confirmed_by: Confirmation::Ack,
-                adjusted: validated.adjusted().cloned(),
-                log_download_paused,
-            });
-        }
+        let outgoing = match frames {
+            Frames::One(outgoing) => outgoing,
+            Frames::ItemThenStart { item, start } => {
+                let Some(ticket) = &ticket else {
+                    unreachable!("a mission start is a flight request, which takes a ticket");
+                };
+                turn.admit(ticket, Rest::More)?;
+                self.item_then_start(lane, turn, sysid, &command, ticket, item, start)
+                    .await?;
+                return Ok(CommandOutcome {
+                    confirmed_by: Confirmation::Ack,
+                    adjusted: validated.adjusted().cloned(),
+                    log_download_paused,
+                });
+            }
+        };
         let earlier = match &ticket {
             Some(ticket) => {
                 turn.admit(ticket, Rest::Last)?;
@@ -582,10 +607,11 @@ impl Commander {
         })
     }
 
-    /// Spec A-11, #125. Sends a two-frame mission start whose item frame was admitted in `turn`.
-    /// The start frame goes only after the item frame's clean answer, in the turn taken again and
-    /// judged again as the item frame was: still the newest request, validation, the same frames
-    /// and the pad order's gate. The safety check (C-8) ran once, before the item frame.
+    /// Spec A-11, #125, #126. Sends a two-step mission start whose item step was admitted in
+    /// `turn`. The start frame goes only after the item took (the item frame's clean answer, or
+    /// MISSION_CURRENT showing the message's item), in the turn taken again and judged again as
+    /// the item step was: still the newest request, validation, the same frames and the pad
+    /// order's gate. The safety check (C-8) ran once, before the item step.
     #[expect(
         clippy::too_many_arguments,
         reason = "one request's lane, turn, ticket and frames"
@@ -597,7 +623,7 @@ impl Commander {
         sysid: Sysid,
         command: &Command,
         ticket: &Ticket,
-        item: Outgoing,
+        item: Item,
         start: Outgoing,
     ) -> Result<(), IssueError> {
         debug_assert!(
@@ -612,18 +638,23 @@ impl Commander {
                 .is_none()),
             "telemetry never confirms a mission start, so its frames go without a witness"
         );
-        let answer = self
-            .queue(turn, sysid, &item, QueuedBy::Operator, EarlierCopies::Stop)
-            .await;
-        if let Err(error) = answer.await {
-            return Err(if went_out(error) {
-                IssueError::PartlySent {
-                    stage: StartStage::SetCurrent,
-                    cause: AfterItem::Send(error),
+        match &item {
+            Item::Frame(frame) => {
+                let answer = self
+                    .queue(turn, sysid, frame, QueuedBy::Operator, EarlierCopies::Stop)
+                    .await;
+                if let Err(error) = answer.await {
+                    return Err(if went_out(error) {
+                        IssueError::PartlySent {
+                            stage: StartStage::SetCurrent,
+                            cause: AfterItem::Send(error),
+                        }
+                    } else {
+                        IssueError::Send(error)
+                    });
                 }
-            } else {
-                IssueError::Send(error)
-            });
+            }
+            Item::Current(seq) => self.set_current(turn, sysid, *seq).await?,
         }
         self.start_frame(lane, sysid, command, ticket, &item, start)
             .await
@@ -633,14 +664,40 @@ impl Commander {
             })
     }
 
-    /// The start frame of a two-frame mission start whose item frame was accepted.
+    /// #126. Sends MISSION_SET_CURRENT in `turn`, gives the turn back and waits for a fresh
+    /// MISSION_CURRENT to show `seq`. The message has no ACK; the vehicle's MISSION_CURRENT is its
+    /// answer.
+    async fn set_current(&self, turn: Turn, sysid: Sysid, seq: ItemNo) -> Result<(), IssueError> {
+        let sent = self.transfer.set_mission_current(sysid, seq.0).await;
+        drop(turn);
+        sent.map_err(current_refused)?;
+        let shown = resume::until(
+            &self.fleet,
+            sysid,
+            resume::SET_CURRENT_CONFIRM,
+            |vehicle, at| {
+                fresh_value(&vehicle.mission, at).is_some_and(|mission| mission.seq == seq.0)
+            },
+        )
+        .await;
+        if shown {
+            Ok(())
+        } else {
+            Err(IssueError::PartlySent {
+                stage: StartStage::SetCurrent,
+                cause: AfterItem::Send(SendError::NoAck),
+            })
+        }
+    }
+
+    /// The start frame of a two-step mission start whose item took.
     async fn start_frame(
         &self,
         lane: &Arc<Lane>,
         sysid: Sysid,
         command: &Command,
         ticket: &Ticket,
-        item: &Outgoing,
+        item: &Item,
         start: Outgoing,
     ) -> Result<(), AfterItem> {
         let mut turn = lane.rejoin().await;
@@ -906,18 +963,60 @@ fn went_out(error: SendError) -> bool {
     }
 }
 
+/// #126, spec A-11. A MISSION_SET_CURRENT the transfer refused. One that touched nothing on the
+/// vehicle names no stage, as a refused item frame does; one that may have reached it names
+/// `set_current`.
+fn current_refused(error: MissionError) -> IssueError {
+    match error.onboard() {
+        Onboard::Untouched => match error {
+            MissionError::Busy => IssueError::Busy,
+            MissionError::LinkUnavailable { reason, .. } => {
+                IssueError::Send(SendError::LinkUnavailable(reason))
+            }
+            MissionError::Codec(_)
+            | MissionError::NoResponse { .. }
+            | MissionError::Rejected { .. }
+            | MissionError::IncompleteAck { .. } => {
+                IssueError::Send(SendError::LinkUnavailable(LinkUnavailable::NoRoute))
+            }
+        },
+        Onboard::Unknown => IssueError::PartlySent {
+            stage: StartStage::SetCurrent,
+            cause: AfterItem::Send(match error {
+                MissionError::LinkUnavailable { reason, .. } => SendError::LinkUnavailable(reason),
+                MissionError::Busy
+                | MissionError::Codec(_)
+                | MissionError::NoResponse { .. }
+                | MissionError::Rejected { .. }
+                | MissionError::IncompleteAck { .. } => SendError::NoAck,
+            }),
+        },
+    }
+}
+
 impl Frames {
-    fn first(self) -> Outgoing {
+    /// The first command the request puts on the wire, `None` when it begins with a message. A
+    /// request's arrival keeps the copies of this command only (spec A-19).
+    fn first(self) -> Option<Outgoing> {
         match self {
-            Self::One(outgoing) | Self::ItemThenStart { item: outgoing, .. } => outgoing,
+            Self::One(outgoing)
+            | Self::ItemThenStart {
+                item: Item::Frame(outgoing),
+                ..
+            } => Some(outgoing),
+            Self::ItemThenStart {
+                item: Item::Current(_),
+                ..
+            } => None,
         }
     }
 }
 
-/// The frames of an operator request (spec A-11, #125). ArduPilot ignores or refuses
-/// MISSION_START's items, so its start moves the current item to the first one with a frame of its
-/// own first. A server's own command uses [`encode`]: one frame, so an internal ArduPilot mission
-/// start would need this instead.
+/// The frames of an operator request (spec A-11, #125, #126). A mission start moves the current
+/// item to the first one before it enters the mission: ArduPilot ignores or refuses
+/// MISSION_START's items, so it takes a frame of its own; PX4 refuses that frame and arms on
+/// MISSION_START, so it takes MISSION_SET_CURRENT and then the mission mode. A server's own command
+/// uses [`encode`]: one frame, so an internal ArduPilot mission start would need this instead.
 fn frames(
     vehicle: &VehicleSnapshot,
     command: &Command,
@@ -925,15 +1024,18 @@ fn frames(
 ) -> Result<Frames, IssueError> {
     let last = encode(vehicle, command, adjusted)?;
     match command {
-        Command::MissionStart { .. } => match firmware(vehicle)? {
+        Command::MissionStart { first_item } => match firmware(vehicle)? {
             Firmware::ArduPilot => Ok(Frames::ItemThenStart {
-                item: Outgoing {
+                item: Item::Frame(Outgoing {
                     component: TargetComponent::Autopilot,
                     command: CommandLong::set_mission_current(0).into(),
-                },
+                }),
                 start: last,
             }),
-            Firmware::Px4 => Ok(Frames::One(last)),
+            Firmware::Px4 => Ok(Frames::ItemThenStart {
+                item: Item::Current(*first_item),
+                start: last,
+            }),
         },
         _ => Ok(Frames::One(last)),
     }
@@ -997,8 +1099,14 @@ fn encode(
                     RejectReason::InvalidParam(ops_api::ParamFault::FirstItemUnsupported).into(),
                 );
             }
-            // #126 replaces this with the mission mode and moves PX4 into `frames`.
-            Firmware::Px4 => autopilot(CommandLong::mission_start(first_item.0).into()),
+            // Spec A-11, #126. PX4 arms on MISSION_START, so its start is the mission mode, which
+            // does not; `frames` moves the item first, a resume moved it itself.
+            Firmware::Px4 => {
+                let mission = mode_table(vehicle)?
+                    .settable("MISSION")
+                    .ok_or(RejectReason::FirmwareUnsupported)?;
+                autopilot(CommandLong::set_mode(mission).into())
+            }
         },
         Command::SetCurrent { item } => autopilot(CommandLong::set_mission_current(item.0).into()),
         Command::Goto { alt_m, .. } => {

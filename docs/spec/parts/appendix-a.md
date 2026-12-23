@@ -35,11 +35,12 @@
 
 ### A-2 stale은 모름
 
-- 규칙: 마지막 갱신 뒤 3.0 s 이상 지난 상태는 모름으로 본다. 효과는 여섯 가지다.
+- 규칙: 마지막 갱신 뒤 3.0 s 이상 지난 상태는 모름으로 본다. 효과는 일곱 가지다.
   - arm. armed=true가 신선할 때만 "이미 시동"으로 거부한다. stale이면 보낸다.
   - disarm. armed=false가 신선할 때만 "이미 꺼짐"으로 거부한다. 비행 중 차단(A-1)은 stale이어도 남는다.
-  - takeoff, mission_start. disarmed 거부와 ArduPilot GUIDED 검사(A-8, A-11)는 신선할 때만 한다.
+  - takeoff, ArduPilot mission_start. disarmed 거부와 ArduPilot GUIDED 검사(A-8, A-11)는 신선할 때만 한다.
   - mission_start의 모드 검사. 거꾸로 모드가 신선해야 한다. stale이나 모름은 거부한다(A-11 결정 2026-12-11, #125).
+  - PX4 mission_start의 armed 검사. 거꾸로 MAVLink가 이끄는 armed=true가 신선해야 한다(A-11 결정 2026-12-23, #126).
   - 비행 중 전용 verb. 지상·disarmed·GUIDED 검사(A-3, A-9)는 신선할 때만 한다.
   - motor_test. 거꾸로 stale이면 거부한다(A-10).
 - 이유: stale 텔레메트리는 모름과 같다. 다만 마지막 관측이 공중이면 disarm은 계속 막는다. 다기체 운용에서 오래된 상태를 현재처럼 쓰던 것을 `671fdb7708`(2026-08-20, W-039, PR #144)이 고쳤다. 화면의 `STALE_AFTER_MS = 3000`과 같은 값이다.
@@ -205,12 +206,12 @@
 
 ### A-11 임무 시작(mission_start)
 
-- 규칙: 신선한 armed=false면 거부한다. armed 모름이나 stale은 통과한다. 신선한 모드가 그 펌웨어의 임무 모드(ArduCopter AUTO와 AUTO_RTL, PX4 MISSION)면 409 `vehicle_in_mission_mode { mode }`다. 모드가 stale이거나 모르면 거부한다. `first_item`은 0 이상 정수다. 번호는 MISSION_CURRENT 번호다. ArduPilot은 1부터 세고 0도 첫 항목이다. PX4는 0부터 센다. ArduPilot은 첫 항목(0, 1)만 받고, 2 이상은 400 `invalid_param { field: first_item }`이다. 패드 순서 대기(A-22)는 따로 적용된다.
+- 규칙: ArduPilot은 신선한 armed=false면 거부하고 armed 모름이나 stale은 통과한다. PX4는 armed=true가 신선해야 한다. 신선한 모드가 그 펌웨어의 임무 모드(ArduCopter AUTO와 AUTO_RTL, PX4 MISSION과 RTL)면 409 `vehicle_in_mission_mode { mode }`다. 모드가 stale이거나 모르면 거부한다. `first_item`은 0 이상 정수다. 번호는 MISSION_CURRENT 번호다. ArduPilot은 1부터 세고 0도 첫 항목이다. PX4는 0부터 센다. ArduPilot은 첫 항목(0, 1)만 받고, 2 이상은 400 `invalid_param { field: first_item }`이다. 패드 순서 대기(A-22)는 따로 적용된다.
 - 이유: MISSION_START는 펌웨어가 스스로 AUTO로 바꾼다. "AUTO가 아니면 거부" 초안은 자기모순이라 버렸다. `e17c97fb62`(2026-07-29, W-014, PR #46). stale 완화는 `671fdb7708`(PR #144)이다.
 - 출처: `dispatch.py:245-251`, `:756-758`.
 - 옛 시험: `test_commands.py`의 `test_mission_start_blocked_only_when_certainly_disarmed`, `test_mission_start_does_not_check_mode`, `test_mission_start_passes_when_armed_unknown`.
-- Rust: `crates/ops-vehicle/src/command/validate.rs`의 `not_disarmed`, `outside_mission`, `parameters`. `crates/ops-vehicle/src/command/issue.rs`의 `frames`, `Frames::ItemThenStart`, `StartStage`, `AfterItem`, `IssueError::PartlySent`. `crates/simi-mavlink/src/modes.rs`의 `ModeTable::flies_mission`.
-- 시험: `a11_mission_start_rejected_when_disarmed`, `a11_ardupilot_start_sets_the_first_item_then_starts`, `a11_mission_start_refused_in_the_mission_mode`. 나머지는 아래 #125 결정에 적는다.
+- Rust: `crates/ops-vehicle/src/command/validate.rs`의 `not_disarmed`, `armed_now`, `outside_mission`, `parameters`. `crates/ops-vehicle/src/command/issue.rs`의 `frames`, `Frames::ItemThenStart`, `StartStage`, `AfterItem`, `IssueError::PartlySent`. `crates/simi-mavlink/src/modes.rs`의 `ModeTable::flies_mission`.
+- 시험: `a11_mission_start_rejected_when_disarmed`, `a11_ardupilot_start_sets_the_first_item_then_starts`, `a11_mission_start_refused_in_the_mission_mode`, `a11_px4_mission_start_needs_fresh_armed`, `a11_px4_start_sets_the_item_then_the_mission_mode`. 나머지는 아래 #125, #126 결정에 적는다.
 - PR: G2-14
 - **결정(2026-12-11, G4-22 시작 전 대조)**: GCS가 임무를 시작하거나 임무로 들어가는 명령(`mission_start`, AUTO/MISSION 계열 `set_mode`, `continue`, 임무 모드의 `arm`)은 보내기 전에 마지막으로 검증한 안전 설정을 기체에서 다시 읽어 대조한다(C-8, 최대 13 s). 다르거나 모르면 409 `safety_unverified { cause }`다. 위 규칙(신선한 armed=false만 거부)은 그대로이고 대조는 그 뒤에 더해진다. 비상 명령과의 관계는 A-26의 같은 날 결정이다.
   - 대조는 판마다 전제 표(G4-22 설계 §4.12)의 모든 전제와 `keep_vehicle` 기록 비트, 펜스·집결점 단계의 봉인 값, 펌웨어 종류·판·빌드(AUTOPILOT_VERSION의 `flight_sw_version`, `flight_custom_version` 날 바이트)를 본다. 빌드가 다르면 영구 거부 `board_changed`다.
@@ -224,12 +225,25 @@
   - Rust: `crates/ops-mission/src/safety/verify.rs`의 `verify_safety`, `crates/ops-vehicle/src/command/issue.rs`의 `needs_verify`. 시험: `crates/ops-mission/tests/safety_verify.rs`, `safety_premises.rs`의 `every_premise_change_refuses`, `verify_refuses_other_build`, `crates/ops-vehicle/tests/mission_safety.rs`.
   - PR: G4-22
 - **결정(2026-12-11, #125)**: ArduPilot mission_start는 두 프레임이다. `DO_SET_MISSION_CURRENT(0)`이 링크의 깨끗한 답을 받은 뒤에만 `MISSION_START(0, 0)`을 보낸다. 둘째 프레임 앞에서 요청은 차례를 다시 쥐고, 가장 새 운용자 요청인지, 검증(모드 포함), 같은 프레임인지, 패드 순서 관문을 다시 지난다. 첫 프레임이 기체로 나갔을 수 있는 오류는 `stage`(`set_current`, `start`)를 싣는다. 링크가 첫 프레임을 큐에 넣기 전에 거부했을 때(`request_in_flight`, `link_congested`, `vehicle_identity_restricted`, `link_signing_pending`)만 없다. 첫 프레임의 `link_down`, `vehicle_identity_conflict`는 보낸 뒤에도 나므로 `stage`를 싣는다.
-- **결정(2026-12-11, #125)**: 두 펌웨어 모두 임무를 나는 기체의 mission_start를 거부한다. 운용자는 먼저 pause(ArduCopter BRAKE, PX4 LOITER)하고 시작한다. 서버 자신의 PX4 임무 재개(G4-12)는 일부러 MISSION 모드에서 시작을 보내므로 이 거부를 받지 않는다. 그 단계는 기체가 임무 모드일 때만 나간다.
+- **결정(2026-12-11, #125)**: 두 펌웨어 모두 임무를 나는 기체의 mission_start를 거부한다. 운용자는 먼저 pause(ArduCopter BRAKE, PX4 LOITER)하고 시작한다. 서버 자신의 PX4 임무 재개(G4-12)는 일부러 MISSION 모드에서 시작을 보내므로 이 거부를 받지 않는다. armed 판정(#126)은 받는다. 그 시작은 DO_SET_MODE(MISSION)이다. 그 단계는 기체가 임무 모드일 때만 나간다.
   - 이유: ArduCopter 4.5.7은 MISSION_START의 param1을 읽지 않고, 4.6.3과 4.7.3은 0이 아니면 DENIED다. 어느 판이든 AUTO 진입은 `MIS_RESTART`대로 `start()`나 `resume()`을 부른다(기본 0이면 멈춘 항목에서 이어 간다). 첫 항목에 커서를 둔 뒤 들어가면 두 길이 같은 곳에 닿는다. 2 이상은 MIS_RESTART=1에서 지킬 수 없어 받지 않는다. 임무가 도는 동안에는 커서를 옮기는 프레임 하나가 곧바로 임무를 처음부터 다시 시작한다(`AP_Mission.cpp:623-629`). 둘째 프레임이 막히면 운용자가 실패로 들은 재시작이 남고, AUTO_RTL이면 failsafe 착륙 순서가 지워진다. 멈춘 기체에서는 첫 프레임이 커서만 옮긴다. 옛 W-014가 버린 "AUTO가 아니면 거부"와 반대 방향이다. 그 초안은 MISSION_START가 스스로 AUTO로 바꾸는데 AUTO를 요구했다.
   - 잔여: 다른 도구가 두 프레임 사이에 커서를 옮기거나 새 임무를 올리면 막지 못한다. 마지막 판정 뒤에 RC나 failsafe가 기체를 AUTO로 바꾸면 항목 프레임이 날고 있는 임무를 첫 항목부터 다시 시작한다. 운용자가 고른 위치와 같고, 둘째 프레임 앞 판정이 그 모드를 보면 `vehicle_in_mission_mode { stage: start }`로 알린다. 마지막 판정 뒤 항목 프레임이 닿기 전에 failsafe가 DO_LAND_START나 복귀 경로 순서(AUTO_RTL)에 들어가면 항목 프레임이 착륙 순서를 지우고 임무를 첫 항목부터 다시 시작한다. failsafe 착륙은 버려지고, 둘째 프레임 앞 판정은 AUTO로 보고 알린다. 경합에서 운용자 시작이 failsafe를 이기는 것으로, 아래 failsafe RTL 경우와 같은 부류다. 둘째 프레임이 막히면 기체는 멈춘 모드에서 커서만 첫 항목에 있고, 뒤의 continue는 첫 항목에서 이어 간다. 두 프레임 사이에 임무 모드가 아닌 모드(failsafe RTL 따위)로 바뀌면 시작 프레임이 AUTO로 바꾼다. 한 프레임 시작과 같은 일이고 창이 왕복 한 번 넓어졌다.
   - 시험: `crates/ops-vehicle/tests/mission_start.rs` 전부, `mission_start_lane.rs`의 `a19_a_start_between_frames_holds_no_waiting_place`, `appendix_a.rs`의 `a11_ardupilot_refuses_a_start_past_the_first_item`, `a11_mission_start_refused_in_the_mission_mode`, `a11_mission_start_needs_a_fresh_mode`, `a11_mission_start_preview_follows_the_mode`, `availability.rs`의 `availability_equals_validate`, `command_http.rs`의 `a11_two_frame_start_answers_once`, `a11_stage_only_when_the_item_frame_may_have_gone_out`, `mission_safety.rs`의 `a11_start_verifies_once_before_its_first_frame`, `appendix_a/sequencers.rs`의 `a22_a_hold_between_start_frames_stops_the_start`, `src/command/issue_tests.rs`의 `a11_ardupilot_start_frame_never_carries_an_item`, `src/command/lane_tests.rs`의 `a17_undecided_lasts_until_the_last_frame`, `a17_a_repeat_is_the_same_first_frame`, `simi-mavlink/src/modes.rs`의 `every_mission_mode_is_a_row`. SITL은 `parity/e2e/scenarios/mission_start_first_item.py`다.
   - 결정 전 규칙: 모든 펌웨어에 MISSION_START(first_item) 한 프레임을 보냈다. 모드는 보지 않았다.
   - PR: #125
+- **결정(2026-12-23, #126)**: PX4 mission_start는 시동을 걸지 않는다. PX4 v1.18은 MISSION_START를 받으면 MISSION으로 바꾸고 시동도 건다(`Commander.cpp:1273-1301`, 시동 `:1284-1285`). 그래서 GCS는 PX4에 MISSION_START를 보내지 않는다. PX4 시작은 두 단계다. MISSION_SET_CURRENT 메시지로 커서를 `first_item`에 두고, 신선한 MISSION_CURRENT가 그 번호를 보이기를 3 s까지 기다린 뒤, 차례를 다시 쥐고 #125의 재판정을 지나 DO_SET_MODE(MISSION)을 보낸다. 이 프레임은 시동하지 않는다. PX4를 시동하는 GCS 프레임은 COMPONENT_ARM_DISARM 하나다.
+  - armed 규칙. PX4 시작(운용자, G4-12 재개)은 마지막 판정에서 MAVLink가 이끄는 armed=true가 신선할 때만 나간다. 신선한 armed=false는 409 `disarmed`, stale은 `observation_stale { field: armed }`, 본 적 없음은 `observation_unknown { field: armed }`다. 동반 컴퓨터가 텔레메트리를 이끌면 armed 값과 상관없이 `observation_unknown { field: armed }`다. 판정 순서는 펌웨어별 armed 판정 다음 임무 모드 판정이다. 재개가 건너뛰는 것은 마지막 임무 모드 거부 하나다. armed로 거부된 시작은 프레임도 메시지도 보내지 않고, C-8 읽기를 하지 않고, 패드 순서를 바꾸지 않는다. ArduPilot의 판정과 프레임은 바뀌지 않는다.
+  - 클라이언트는 `arm`의 200을 받은 뒤 mission_start를 보낸다. ACK를 기다리는 `arm` 위에 온 시작은 arm의 사본을 멈추고 관측대로 거부된다. C-8 대조 중인 임무 모드의 `arm`은 뒤 시작에 `overtaken`으로 진다.
+  - 오류. 커서 메시지가 큐에 들어갔을 수 있으면 `stage`를 싣는다. transfer가 메시지 전에 거부하면 `stage`가 없다. 미션 슬롯을 다른 transfer가 쥐었으면 503 `vehicle_busy`다. MISSION_CURRENT가 3 s 안에 번호를 보이지 않으면 504 `ack_timeout { stage: set_current }`다. 커서 확인 뒤 armed가 stale이 되거나 disarm하면 `observation_stale`이나 `disarmed`에 `stage: start`다. 시작 프레임의 ACK를 잃으면 HEARTBEAT가 MISSION을 보여도 504 `ack_timeout { stage: start }`다.
+  - PX4 RTL도 임무 모드다. SITL 관문 G3에서 `RTL_TYPE` 1인 PX4가 RTL 중일 때 MISSION_SET_CURRENT를 받으면 모드는 RTL로 남지만 RTL이 커서를 따라 임무 항목을 다시 날았다. 그래서 PX4 RTL의 mission_start도 `vehicle_in_mission_mode`다.
+  - 잔여. 마지막 판정 뒤 시작 프레임이 닿기 전에 기체가 disarm하면(RC, 자동) ACK는 깨끗하고 기체는 disarmed로 MISSION에 남는다. 그 뒤 어떤 arm이든 임무로 이륙한다. RC arm도 그렇다. 다음 HEARTBEAT가 disarmed와 MISSION을 보인다. 창은 마지막 판정 때 armed 관측의 나이(3 s 미만)에 전달 시간을 더한 것이다. 두 단계 사이에 지상의 armed PX4가 새 임무를 받으면 DO_SET_MODE가 PX4가 쥔 커서에서 새 임무를 난다(#125 ArduPilot 두 프레임과 같은 창).
+  - PRFLT 경합. arm에서 시작 프레임까지 C-8 대조(많아야 13 s)와 커서 확인(많아야 3 s)이 `COM_SPOOLUP_TIME + COM_DISARM_PRFLT`를 넘으면 PX4가 지상에서 스스로 disarm한다. 그러면 시작은 `disarmed`로 거부되거나 위 잔여로 끝나고, 다시 시동하지 않는다. SITL(CI, PX4 v1.18.0, 2026-12-23)에서 `COM_DISARM_PRFLT`는 10.0 s였고, 운용자 arm 뒤 시작은 첫 시도에 200이었으며 자동 disarm은 없었다(`test_px4_mission_start_needs_seen_armed`).
+  - 위협 모형 밖. GCS가 보내지 않는 시동 길이다. PX4 arm-on-boot 파라미터와 전원 재투입, ArduCopter 임무 항목 DO_AUX_FUNCTION(ARMDISARM)과 `AUTO_OPTIONS` 비트 0, 온보드 Lua, RC 스위치.
+  - 이유. PX4 v1.18은 DO_SET_MISSION_CURRENT(224)를 UNSUPPORTED로 거절하므로 커서는 G4-12 재개가 쓰는 메시지 길로 옮긴다. DO_SET_MODE는 모드만 다룬다(`Commander.cpp:930`). SITL 관문(PX4 v1.18.0, 2026-12-23)에서 MISSION_SET_CURRENT(2) 뒤 DO_SET_MODE(MISSION)은 항목 2부터 날았고, disarmed PX4에 DO_SET_MODE(MISSION)은 ACCEPTED였고 10 s 동안 시동하지 않았다. pymavlink의 MISSION_START는 disarmed PX4를 시동했다("Armed by mission start").
+  - Rust: `crates/ops-vehicle/src/command/validate.rs`의 `armed_now`, `crates/ops-vehicle/src/command/issue.rs`의 `frames`, `encode`, `Item`, `Commander::set_current`, `current_refused`, `crates/simi-mavlink/src/modes.rs`의 PX4 `mission`.
+  - 시험: `appendix_a.rs`의 `a11_px4_mission_start_needs_fresh_armed`, `a11_px4_mission_start_freshness_boundary`, `a11_px4_hour_old_snapshot_refuses_mission_start`, `a11_px4_preview_matches_issue`, `a11_px4_companion_armed_never_starts`, `a11_px4_armed_is_judged_before_the_mission_mode`, `issue.rs`의 `a11_px4_mission_start_right_after_arm_ack`, `a11_px4_start_over_an_unanswered_arm`, `mission_safety.rs`의 `a11_px4_stale_mission_start_never_verifies`, `a11_px4_armed_stale_after_verify_refuses`, `a11_px4_start_overtakes_an_arm_in_its_check`, `appendix_a/sequencers.rs`의 `a11_px4_refused_start_keeps_pad_order`, `mission_start.rs`의 `a11_px4_start_sets_the_item_then_the_mission_mode`, `a11_a_px4_item_refused_before_the_vehicle_never_starts`, `a11_an_unshown_px4_item_never_starts`, `a19_a_newer_px4_start_between_steps_wins`, `a17_a_px4_start_while_the_slot_is_held_is_busy`, `a19_a_px4_start_stops_every_earlier_copy`, `mission_start_px4_repeat.rs`의 `a17_the_same_px4_start_between_steps_is_a_repeat`, `src/command/issue_tests.rs`의 `a11_px4_start_frame_is_the_continue_frame`, `a11_a_resume_skips_only_the_mission_mode_refusal`, `resume.rs`의 `a11_a_resume_start_with_stale_armed_stops`. SITL은 `parity/e2e/scenarios/px4_mission_start_arm.py`다.
+  - 결정 전 규칙: PX4에도 MISSION_START(first_item) 한 프레임을 보냈다. armed가 stale이거나 모를 때도 보냈다.
+  - PR: #126
 
 ### A-12 좌표 명령은 COMMAND_INT
 
@@ -412,7 +426,7 @@
   - 시험은 `crates/ops-link/tests/rereview.rs`의 `an_identical_retry_supersedes_the_quarantine_and_resolves_normally`, `hold_goes_out_through_a_quarantined_mode_change_and_is_never_clean`, `an_emergency_command_supersedes_a_waiting_one`, `in_progress_frees_the_key_and_a_later_final_ack_is_ambiguous`, `each_in_progress_keeps_the_running_command_on_its_key`다.
   - 결정 전 규칙: 뒤에 오는 최종 ACK는 대기가 없어 버린다.
 - **결정(2026-12-10, pad_order_swarm 간헐 실패)**: 다시 보내도 뜻이 같은 명령은 첫 ACK를 기다리는 동안 1.0 s마다 같은 명령을 다시 보낸다. MAVLink 명령 규약이 그렇게 하라고 한다.
-  - 대상은 A-26 비상 명령(set_mode, rtl, land, change_speed)과 arm, disarm이다. 두 번째 사본이 닿아도 기체는 이미 그 상태라서 같은 답을 한다. mission_start, takeoff, 사진, 모터 시험처럼 사본마다 다시 움직이는 명령은 한 번만 보낸다.
+  - 대상은 A-26 비상 명령(set_mode, rtl, land, change_speed)과 arm, disarm이다. 두 번째 사본이 닿아도 기체는 이미 그 상태라서 같은 답을 한다. ArduPilot mission_start의 MISSION_START, takeoff, 사진, 모터 시험처럼 사본마다 다시 움직이는 명령은 한 번만 보낸다. PX4 mission_start의 시작 프레임은 PX4 continue와 같은 DO_SET_MODE(MISSION)이라 모드 전환처럼 다시 보낸다. 사본은 시동하지 않는다. PX4 mission_start의 도착은 앞 명령의 사본을 모두 멈춘다. 첫 항목을 옮기는 시작은 옛 커서의 continue와 같은 것을 바라지 않는다(#126).
   - 사본은 0, 1, 2 s에 나간다. 다음 사본은 앞 사본을 보낸 때부터 1.0 s 뒤에 나간다. 그래서 늦게 깬 타이머가 사본 둘을 잇달아 보내지 않는다. COMMAND_LONG은 `confirmation`을 1씩 올린다. 기한 3.0 s와 격리는 그대로다.
   - 사본을 보내는 조건은 신원 규칙이 믿는 링크에서 받은 기체의 최신 HEARTBEAT가 첫 송신 때와 같은 armed 비트와 custom_mode를 보이는 것이다. 믿지 않는 링크의 HEARTBEAT는 다른 보드의 것일 수 있어 세지 않는다. 그 HEARTBEAT는 2.0 s 안에 받은 것이어야 한다. 둘 중 하나라도 바뀌면 그 명령은 그때부터 다시 보내지 않는다. 다시 원래 값으로 돌아와도 보내지 않는다. 첫 송신 때나 사본을 보낼 때 신선한 HEARTBEAT가 없으면 보내지 않는다. 믿는 링크에 대한 시험은 `only_a_heartbeat_from_a_trusted_link_keeps_the_copies_going`이다.
   - (2026-12-10, 넷째 검토 반영) 신원 충돌 중에는 믿는 링크가 없다. 그래서 위 조건대로면 HEARTBEAT를 하나도 세지 않아 충돌 2 s 뒤 비상 명령의 사본이 끊겼다. 충돌 mute를 넘어 보낸 비상 명령(A-15)은 그 명령이 나간 링크마다 HEARTBEAT를 센다. 링크마다 다른 보드일 수 있다.
@@ -605,6 +619,7 @@
   - 신원 충돌(A-15)은 비상 명령을 막지 않는다. 후보 링크 모두로 보낸다. (2026-12-08, 넷째 검토 반영) 보드 하나를 남긴 제한 상태도 비상 명령을 막지 않는다. 남긴 보드를 말하지 않은 후보 링크가 있으면 후보 링크 모두로 보낸다.
   - 단일 비행(A-17)과 ACK 격리(A-19)는 비상 명령을 막지 않는다. 비상 명령은 앞 명령을 대신한다.
   - 서명 대기(A-16), 경로 없음, 링크 끊김은 그대로 적용된다. 보낼 길이 없거나 FC가 버릴 프레임이기 때문이다.
+  - (2026-12-23, #126) PX4 mission_start의 시작 프레임은 링크에서 비상 명령으로 다뤄진다. continue와 같은 DO_SET_MODE(MISSION)이기 때문이다. 차선과 판정에서는 비상 verb가 아니다.
   - 앞 명령과 섞일 수 있는 ACK는 `SendError::AckAmbiguous`로 끝난다. 화면과 G2-15는 이 결과를 수락으로 보지 않고 텔레메트리로 모드와 위치를 확인한다.
   - (2026-12-10) 모드 확인은 A-19의 결정(2026-12-10, #111 텔레메트리 확인)을 따른다. ACK가 없을 때도 확인한다. 응답의 `confirmed_by` 값은 `mode_observed`에서 `telemetry`로 바뀌었다. 요청하지 않은 제3의 모드는 504 `vehicle_in_other_mode`다.
 - **결정(2026-12-08, G2-14 명령 검증)**: 신원을 믿을 수 없는 동안(A-15의 충돌, `routable`이 빈 제한) 허용하는 비상 명령은 rtl, land, change_speed 셋이다. set_mode, pause, continue는 `IdentityUnverified`로 거부한다. 모드 번호가 펌웨어마다 달라서다(A-15 같은 날 결정). 신원을 믿을 수 있으면 위 규칙대로 여섯 모두 비행 상태로 막지 않는다.

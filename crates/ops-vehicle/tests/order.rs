@@ -125,6 +125,7 @@ fn fenced_commander(rig: &Rig, link: &FakeControl) -> Commander {
         None,
         Arc::new(FakeSafety::default()),
         Arc::new(FakeAltitude::default()),
+        Arc::new(FakeTransfer::default()),
     )
 }
 

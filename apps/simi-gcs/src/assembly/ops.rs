@@ -110,6 +110,7 @@ impl Ops {
             Some(Arc::new(LateLogYield(Arc::clone(&log_yield)))),
             Arc::new(LateVerify(Arc::clone(&verify))),
             Arc::new(SettingsAltitudeLimit::new(Settings::new(store.clone()))),
+            Arc::new(manager.clone()),
         );
         let vehicles: Arc<dyn VehicleStates> = Arc::new(fleet.clone());
         let guard = ArmedGuard::new(Arc::clone(&vehicles), Arc::new(SystemClock));

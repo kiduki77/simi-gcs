@@ -354,6 +354,7 @@ async fn a13_a_take_back_never_sends_without_marking_the_override() {
         None,
         Arc::new(support::FakeSafety::default()),
         Arc::new(support::FakeAltitude::default()),
+        Arc::new(support::FakeTransfer::default()),
     );
     let sent = link.sent().len();
     let gimbal = Command::Gimbal {

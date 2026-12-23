@@ -7,19 +7,20 @@ use std::time::{Duration, SystemTime};
 
 use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    AglLimit, AltitudeLimit, EarlierCopies, IdentityState, LimitUnreadable, LinkAdminError,
-    LinkControl, LinkId, LinkSpec, LinkState, LinkStatus, MavlinkFrame, ParamError, ParamName,
-    ParamReading, Priority, QueuedBy, RouteSummary, SafetyVerify, SendError, Stamp, Sysid,
-    TargetComponent, UnverifiedCause, VehicleSnapshot, VehicleStates, VerifyReuse,
+    AglLimit, AltitudeLimit, Downloaded, EarlierCopies, IdentityState, LimitUnreadable,
+    LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus, MavlinkFrame,
+    MissionError, MissionTransfer, ParamError, ParamName, ParamReading, Priority, QueuedBy,
+    RouteSummary, SafetyVerify, SendError, Stamp, Sysid, TargetComponent, UnverifiedCause,
+    VehicleSnapshot, VehicleStates, VerifyReuse,
 };
 use ops_vehicle::fence::FenceSet;
 use ops_vehicle::{Commander, Fences, Fleet, LinkView, LinkViews, LogYield};
 use simi_mavlink::mavlink::MavHeader;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MavAutopilot, MavCmd, MavMessage,
-    MavModeFlag, MavType,
+    GLOBAL_POSITION_INT_DATA, HEARTBEAT_DATA, HOME_POSITION_DATA, MISSION_CURRENT_DATA,
+    MavAutopilot, MavCmd, MavMessage, MavModeFlag, MavType, MissionState,
 };
-use simi_mavlink::{MavCommand, ParamType, Target, Wire};
+use simi_mavlink::{FencePolygon, MavCommand, ParamType, Target, Wire};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 pub const L1: LinkId = LinkId::new(1);
@@ -275,6 +276,16 @@ pub fn home(lat_e7: i32) -> MavMessage {
         longitude: 1_270_000_000,
         altitude: 38_000,
         ..HOME_POSITION_DATA::DEFAULT
+    })
+}
+
+/// MISSION_CURRENT showing item `seq` of a paused mission of eight.
+pub fn mission_at(seq: u16) -> MavMessage {
+    MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA {
+        seq,
+        total: 8,
+        mission_state: MissionState::MISSION_STATE_PAUSED,
+        ..MISSION_CURRENT_DATA::DEFAULT
     })
 }
 
@@ -727,6 +738,79 @@ impl SafetyVerify for FakeSafety {
     }
 }
 
+/// A mission transfer that records each MISSION_SET_CURRENT and answers with the next scripted
+/// fault, `Ok` once the script runs out. The vehicle shows nothing unless built with
+/// [`FakeTransfer::taking`]: then every message it queues shows in the vehicle's MISSION_CURRENT
+/// right after, as an autopilot that took it.
+#[derive(Clone, Default)]
+pub struct FakeTransfer {
+    calls: Arc<Mutex<Vec<(Sysid, u16)>>>,
+    called: Arc<Notify>,
+    faults: Arc<Mutex<VecDeque<MissionError>>>,
+    takes: Option<(broadcast::Sender<MavlinkFrame>, LinkId)>,
+}
+
+impl FakeTransfer {
+    /// The vehicle on `link` shows each item queued for it.
+    pub fn taking(rig: &Rig, link: LinkId) -> Self {
+        Self {
+            takes: Some((rig.frames.clone(), link)),
+            ..Self::default()
+        }
+    }
+
+    pub fn calls(&self) -> Vec<(Sysid, u16)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The next call fails with `fault`.
+    pub fn fail(&self, fault: MissionError) {
+        self.faults.lock().unwrap().push_back(fault);
+    }
+
+    /// Waits until MISSION_SET_CURRENT was asked for `count` times.
+    pub async fn until_called(&self, count: usize) {
+        until(&self.called, || self.calls().len() >= count).await;
+    }
+}
+
+impl MissionTransfer for FakeTransfer {
+    fn upload_fence(
+        &self,
+        _: Sysid,
+        _: Vec<FencePolygon>,
+    ) -> BoxFuture<'_, Result<(), MissionError>> {
+        unimplemented!("the current item only")
+    }
+
+    fn download_fence(
+        &self,
+        _: Sysid,
+    ) -> BoxFuture<'_, Result<Downloaded<Vec<FencePolygon>>, MissionError>> {
+        unimplemented!("the current item only")
+    }
+
+    fn clear_fence(&self, _: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
+        unimplemented!("the current item only")
+    }
+
+    fn set_mission_current(
+        &self,
+        sysid: Sysid,
+        seq: u16,
+    ) -> BoxFuture<'_, Result<(), MissionError>> {
+        self.calls.lock().unwrap().push((sysid, seq));
+        self.called.notify_waiters();
+        let fault = self.faults.lock().unwrap().pop_front();
+        if fault.is_none()
+            && let Some((frames, link)) = &self.takes
+        {
+            let _ = frames.send(frame(*link, sysid.get(), 1, mission_at(seq)));
+        }
+        Box::pin(async move { fault.map_or(Ok(()), Err) })
+    }
+}
+
 /// The altitude limit the issuer reads (spec C-9): a scripted answer, every read counted. While a
 /// hold waits, the next read waits until it is released.
 #[derive(Clone)]
@@ -800,12 +884,36 @@ pub fn commander_safety(
     log_yield: Option<Arc<dyn LogYield>>,
     safety: &FakeSafety,
 ) -> Commander {
-    issuer(rig, link, log_yield, safety, &FakeAltitude::default())
+    issuer(
+        rig,
+        link,
+        log_yield,
+        safety,
+        &FakeAltitude::default(),
+        &FakeTransfer::default(),
+    )
 }
 
 /// [`commander`] reading its altitude limit from `altitude`.
 pub fn commander_altitude(rig: &Rig, link: &FakeControl, altitude: &FakeAltitude) -> Commander {
-    issuer(rig, link, None, &FakeSafety::default(), altitude)
+    issuer(
+        rig,
+        link,
+        None,
+        &FakeSafety::default(),
+        altitude,
+        &FakeTransfer::default(),
+    )
+}
+
+/// [`commander_safety`] moving a PX4 start's current item through `transfer` (#126).
+pub fn commander_transfer(
+    rig: &Rig,
+    link: &FakeControl,
+    safety: &FakeSafety,
+    transfer: &FakeTransfer,
+) -> Commander {
+    issuer(rig, link, None, safety, &FakeAltitude::default(), transfer)
 }
 
 fn issuer(
@@ -814,6 +922,7 @@ fn issuer(
     log_yield: Option<Arc<dyn LogYield>>,
     safety: &FakeSafety,
     altitude: &FakeAltitude,
+    transfer: &FakeTransfer,
 ) -> Commander {
     let no_fences = Fences::Loaded(Arc::new(FenceSet::default()));
     Commander::new(
@@ -823,6 +932,7 @@ fn issuer(
         log_yield,
         Arc::new(safety.clone()),
         Arc::new(altitude.clone()),
+        Arc::new(transfer.clone()),
     )
 }
 

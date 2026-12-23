@@ -61,6 +61,23 @@ def _rally(home_lat: float, home_lon: float) -> list[dict]:
             for i in range(10)]
 
 
+def _clear_rally(url: str, sysid: int) -> int | None:
+    """The autopilot's MISSION_ACK result for clearing its rally points, or None when none came."""
+    conn = mavutil.mavlink_connection(url, source_system=UPLOADER_SYSID,
+                                      source_component=mavlink.MAV_COMP_ID_MISSIONPLANNER)
+    try:
+        conn.mav.mission_clear_all_send(sysid, mavlink.MAV_COMP_ID_AUTOPILOT1, mavlink.MAV_MISSION_TYPE_RALLY)
+        deadline = time.monotonic() + REQUEST_S
+        while time.monotonic() < deadline:
+            msg = conn.recv_match(type="MISSION_ACK", blocking=True, timeout=0.5)
+            if (msg is not None and msg.get_srcSystem() == sysid and msg.target_system == UPLOADER_SYSID
+                    and msg.mission_type == mavlink.MAV_MISSION_TYPE_RALLY):
+                return msg.type
+        return None
+    finally:
+        conn.close()
+
+
 def _push(gcs: Gcs, sysid: int, profile: dict, action: str) -> dict:
     body = {"profile": profile, "link_loss": _choice(action)}
     if action in ("off", "keep_vehicle"):
@@ -206,6 +223,9 @@ def test_safety_push_matches_observer(name, sitl, observer, gcs_exe, tmp_path): 
         assert again["firmware_version"], again
     finally:
         gcs.stop()
+        # Later scenarios on this stack must not inherit the rally points: PX4 RTL_TYPE 1 lands at the closest one.
+        obs.wait_until(lambda: _clear_rally(stack.observer, sysid) == mavlink.MAV_MISSION_ACCEPTED
+                       and not obs.rally_items(sysid), MODE_S, f"sysid {sysid} has no rally points")
 
 
 @pytest.mark.parametrize("name", PX4)

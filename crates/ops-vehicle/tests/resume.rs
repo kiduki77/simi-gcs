@@ -5,24 +5,21 @@
 
 mod support;
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use ops_api::link::BoxFuture;
 use ops_api::{
-    Downloaded, EarlierCopies, IdentityState, MissionError, MissionTransfer, QueuedBy,
-    RejectReason, STALE_AFTER, SendError, Sysid, UnverifiedCause, VehicleResult, VerifyReuse,
+    EarlierCopies, IdentityState, MissionError, MissionTransfer, QueuedBy, RejectReason,
+    STALE_AFTER, SendError, UnverifiedCause, VehicleResult, VerifyReuse,
 };
 use ops_vehicle::{
     Command, CommandSource, Commander, IssueError, ItemNo, Layer, ResumeFault, ResumeStage,
     ResumeStopped,
 };
+use simi_mavlink::Mode;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{
-    GLOBAL_POSITION_INT_DATA, MISSION_CURRENT_DATA, MavCmd, MavMessage, MissionState,
+    GLOBAL_POSITION_INT_DATA, MavCmd, MavMessage,
 };
-use simi_mavlink::{FencePolygon, Mode};
 use support::*;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 const HOME_LAT_E7: i32 = 375_000_000;
@@ -34,69 +31,13 @@ const LOITER: u32 = 5;
 /// The item the resume goes to; the mission stopped at item 1.
 const K: u16 = 3;
 
-/// A mission transfer that records each MISSION_SET_CURRENT and answers with the next scripted
-/// result, `Ok` once the script runs out.
-#[derive(Default)]
-struct Transfer {
-    calls: Mutex<Vec<(Sysid, u16)>>,
-    called: watch::Sender<usize>,
-    faults: Mutex<VecDeque<MissionError>>,
-}
-
-impl Transfer {
-    fn calls(&self) -> Vec<(Sysid, u16)> {
-        self.calls.lock().unwrap().clone()
-    }
-
-    fn fail(&self, fault: MissionError) {
-        self.faults.lock().unwrap().push_back(fault);
-    }
-
-    async fn until_called(&self, count: usize) {
-        let mut called = self.called.subscribe();
-        let _ = called.wait_for(|called| *called >= count).await;
-    }
-}
-
-impl MissionTransfer for Transfer {
-    fn upload_fence(
-        &self,
-        _: Sysid,
-        _: Vec<FencePolygon>,
-    ) -> BoxFuture<'_, Result<(), MissionError>> {
-        unimplemented!("the current item only")
-    }
-
-    fn download_fence(
-        &self,
-        _: Sysid,
-    ) -> BoxFuture<'_, Result<Downloaded<Vec<FencePolygon>>, MissionError>> {
-        unimplemented!("the current item only")
-    }
-
-    fn clear_fence(&self, _: Sysid) -> BoxFuture<'_, Result<(), MissionError>> {
-        unimplemented!("the current item only")
-    }
-
-    fn set_mission_current(
-        &self,
-        sysid: Sysid,
-        seq: u16,
-    ) -> BoxFuture<'_, Result<(), MissionError>> {
-        self.calls.lock().unwrap().push((sysid, seq));
-        self.called.send_modify(|called| *called += 1);
-        let fault = self.faults.lock().unwrap().pop_front();
-        Box::pin(async move { fault.map_or(Ok(()), Err) })
-    }
-}
-
 type Resumed = Result<Vec<ResumeStage>, ResumeStopped>;
 
 struct Bench {
     rig: Rig,
     link: FakeControl,
     safety: FakeSafety,
-    transfer: Arc<Transfer>,
+    transfer: FakeTransfer,
     commander: Commander,
 }
 
@@ -110,7 +51,7 @@ impl Bench {
             rig,
             link,
             safety,
-            transfer: Arc::new(Transfer::default()),
+            transfer: FakeTransfer::default(),
             commander,
         }
     }
@@ -127,7 +68,7 @@ impl Bench {
 
     fn start(&self) -> JoinHandle<Resumed> {
         let commander = self.commander.clone();
-        let transfer = Arc::clone(&self.transfer) as Arc<dyn MissionTransfer>;
+        let transfer = Arc::new(self.transfer.clone()) as Arc<dyn MissionTransfer>;
         tokio::spawn(async move {
             commander
                 .resume_mission(transfer, sysid(1), ItemNo(K))
@@ -195,15 +136,6 @@ fn on_ground() -> MavMessage {
     })
 }
 
-fn mission_at(seq: u16) -> MavMessage {
-    MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA {
-        seq,
-        total: 8,
-        mission_state: MissionState::MISSION_STATE_PAUSED,
-        ..MISSION_CURRENT_DATA::DEFAULT
-    })
-}
-
 fn stopped(result: Resumed) -> ResumeStopped {
     result.expect_err("the resume stopped")
 }
@@ -252,7 +184,11 @@ async fn resume_steps_in_order() {
         [(sysid(1), K)],
         "one MISSION_SET_CURRENT"
     );
-    assert_eq!(bench.commands(), [SET_MODE, ARM, MISSION_START]);
+    assert_eq!(
+        bench.commands(),
+        [SET_MODE, ARM, SET_MODE],
+        "#126: the mission start is DO_SET_MODE(MISSION), never MISSION_START"
+    );
     let messages = bench.link.messages();
     let MavMessage::COMMAND_LONG(mode) = &messages[0] else {
         panic!("{messages:?}")
@@ -262,9 +198,9 @@ async fn resume_steps_in_order() {
         panic!("{messages:?}")
     };
     assert_eq!(
-        start.param1,
-        f32::from(K),
-        "the mission starts at the resume item"
+        (start.param2, start.param3),
+        (4.0, 4.0),
+        "the mission starts in PX4 MISSION at the item the first step set"
     );
     for sent in bench.link.sent() {
         assert_eq!(sent.by, QueuedBy::Operator, "{sent:?}");
@@ -286,7 +222,7 @@ async fn resume_steps_in_order() {
         ],
         "no mode change into the mode the vehicle is in"
     );
-    assert_eq!(bench.commands(), [ARM, MISSION_START]);
+    assert_eq!(bench.commands(), [ARM, SET_MODE]);
     assert!(
         !bench
             .commands()
@@ -708,4 +644,39 @@ async fn resume_yields_to_a_pilot_or_failsafe() {
     );
     assert_eq!(taken_over_to(&result.fault), Some(None), "{result:?}");
     assert!(bench.link.sent().is_empty(), "no arm, nothing undone");
+}
+
+/// #126 M42, I2, I3. The resume's start is judged by the PX4 armed rule before the mission mode.
+/// Telemetry showed the arm; then the heartbeat stops for 3 s while the start's safety check
+/// reads, and the start stops on the stale armed with no frame. Judged the other way round, the
+/// stale mode would be the reason.
+#[tokio::test(start_paused = true)]
+async fn a11_a_resume_start_with_stale_armed_stops() {
+    let bench = Bench::new();
+    bench.landed(PX4_MISSION).await;
+    let mut task = bench.start();
+    bench.confirm_set_current(&mut task).await;
+    reach(&mut task, "the arm", bench.link.until_queued(1)).await;
+    let release = bench.safety.hold();
+    bench.telemetry(px4_heartbeat(PX4_MISSION, true));
+    reach(
+        &mut task,
+        "the mission start's check",
+        bench.safety.until_calls(2),
+    )
+    .await;
+    advance(STALE_AFTER).await;
+    release.notify_one();
+    let result = stopped(task.await.unwrap());
+    assert_eq!(
+        result,
+        ResumeStopped {
+            step: ResumeStage::MissionStart,
+            sent: vec![ResumeStage::SetCurrent, ResumeStage::Arm],
+            fault: ResumeFault::Issue(IssueError::Rejected(RejectReason::Stale(
+                ops_api::FieldGroup::Armed
+            ))),
+        }
+    );
+    assert_eq!(bench.commands(), [ARM], "no mission start");
 }

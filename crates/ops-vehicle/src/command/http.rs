@@ -613,14 +613,20 @@ pub fn routes(commander: Commander) -> Routes {
 /// the same command, and cancels a request still waiting to go out (A-19, A-23). The same request
 /// again while the first still waits to go out answers `request_in_flight` at once. Every
 /// `request_in_flight` names who queued the command in flight in `params.source`: `operator`,
-/// `pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn, or
-/// when a gimbal request cannot take the map pointing back in time, the answer is `vehicle_busy`
-/// and nothing is sent; return, land, mode change, pause, continue and speed change are never
-/// refused so (A-26). A request whose client goes away still runs to its end, and its audit row
-/// records that end. A mission_start goes only while a fresh mode shows the vehicle flying no
-/// mission (`vehicle_in_mission_mode`, `observation_stale`, `observation_unknown`), and on
-/// ArduPilot it is two frames. An error after the first frame may have gone out to the vehicle
-/// carries `params.stage` (`set_current`, `start`); without `stage` no frame went out (A-11).
+/// `pad_order` or `land_here` (A-17). With 16 requests already waiting for the vehicle's turn,
+/// when a gimbal request cannot take the map pointing back in time, or when a transfer holds the
+/// vehicle's mission slot (a PX4 mission_start), the answer is `vehicle_busy` and nothing is sent;
+/// return, land, mode change, pause, continue and speed change are never refused so (A-26). A
+/// request whose client goes away still runs to its end, and its audit row records that end. A
+/// mission_start goes only while a fresh mode shows the vehicle flying no mission
+/// (`vehicle_in_mission_mode`, `observation_stale`, `observation_unknown`). On PX4 it also needs
+/// the autopilot's HEARTBEAT to show the vehicle armed now (`disarmed`, `observation_stale` or
+/// `observation_unknown` with `params.field` `armed`), because PX4 arms on MISSION_START; send it
+/// after `arm` answered. It is two steps. ArduPilot sends DO_SET_MISSION_CURRENT, then
+/// MISSION_START. PX4 sends MISSION_SET_CURRENT, waits up to 3 s for MISSION_CURRENT to show the
+/// item, then enters the MISSION mode, which does not arm. An error after the first step may have
+/// reached the vehicle carries `params.stage` (`set_current`, `start`); without `stage` nothing
+/// went out (A-11).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",
