@@ -283,3 +283,52 @@ async fn a_formation_retrieved_together_has_its_group_prefetched() {
         "the group request is answered from the prefetched row"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guard_is_asked_before_each_concurrent_group() {
+    let gcs = gcs().await;
+    let fakes = Fakes::default();
+    let judging = start_judging(&gcs, &fakes).await;
+    let half = (DISARMED - ARMED_AT) / 2;
+    for (sysid, upload) in [(3, 1), (4, 2), (5, 3)] {
+        let plan = survey_plan(HOME, -90.0, &format!("k{upload:03}"), 1);
+        fakes.context.set_upload(sysid, flown(plan, upload));
+    }
+    // a overlaps b and b overlaps c, but a ends as c arms: groups {a,b}, {a,b,c} and {b,c}.
+    let a = hold_at(&gcs, 1, 3, ARMED_AT).await;
+    let b = hold_at(&gcs, 2, 4, ARMED_AT + half).await;
+    let c = hold_at(&gcs, 3, 5, ARMED_AT + 2 * half).await;
+    for alone in [&a, &b, &c] {
+        judging.judged(alone).await;
+    }
+    assert_eq!(fakes.engine.calls(), 3);
+
+    fakes.engine.hold();
+    (judging.service.waker())();
+    tokio::time::timeout(HANG_GUARD, fakes.engine.entered(4))
+        .await
+        .expect("the first concurrent group is prefetched");
+    fakes.guard.block();
+    let asked = fakes.guard.asks();
+    fakes.engine.release();
+    tokio::select! {
+        () = fakes.guard.asked_beyond(asked) => {}
+        () = fakes.engine.entered(5) => {}
+    }
+    assert_eq!(
+        fakes.engine.calls(),
+        4,
+        "a vehicle armed during one group's judgment holds back the next group"
+    );
+
+    fakes.guard.clear();
+    tokio::time::timeout(HANG_GUARD, fakes.engine.entered(6))
+        .await
+        .expect("the other groups are prefetched once the guard clears");
+    for group in [vec![&a, &b], vec![&a, &b, &c], vec![&b, &c]] {
+        let (status, answer) = judging.group(&group).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["state"], "judged", "{answer}");
+    }
+    assert_eq!(fakes.engine.calls(), 6, "each group was judged once");
+}

@@ -322,15 +322,18 @@ struct Inner {
 struct Queue {
     keys: VecDeque<SortieKey>,
     queued: HashSet<SortieKey>,
-    /// Indexed sorties whose concurrent group is prefetched once `keys` is empty, so that the
+    /// Indexed sorties whose concurrent group is found once `keys` is empty, so that the
     /// sorties of one formation retrieved one after another make one group.
     groups: BTreeSet<SortieKey>,
+    /// Concurrent groups found and not yet prefetched, each its own work behind the guard.
+    together: BTreeSet<Vec<SortieKey>>,
 }
 
-/// What the prefetch task does next.
+/// What the prefetch task does next. Each passes the background guard before it runs.
 enum Work {
     Sortie(SortieKey),
-    Groups,
+    Group(Vec<SortieKey>),
+    FindGroups,
 }
 
 /// A group request after its checks.
@@ -1581,7 +1584,7 @@ impl Judgments {
         notes
     }
 
-    /// Prefetches queued sorties one at a time while the background guard allows it.
+    /// Prefetches queued work one item at a time, each only while the background guard allows it.
     async fn prefetch(self) {
         let mut stopping = self.inner.stopping.subscribe();
         loop {
@@ -1590,9 +1593,12 @@ impl Judgments {
             }
             let work = {
                 let queue = lock(&self.inner.queue);
-                match queue.keys.front() {
-                    Some(next) => Some(Work::Sortie(next.clone())),
-                    None => (!queue.groups.is_empty()).then_some(Work::Groups),
+                if let Some(next) = queue.keys.front() {
+                    Some(Work::Sortie(next.clone()))
+                } else if let Some(group) = queue.together.first() {
+                    Some(Work::Group(group.clone()))
+                } else {
+                    (!queue.groups.is_empty()).then_some(Work::FindGroups)
                 }
             };
             let Some(work) = work else {
@@ -1623,12 +1629,20 @@ impl Judgments {
                         _ = stopping.changed() => return,
                     }
                 }
-                Work::Groups => {
-                    let fresh = std::mem::take(&mut lock(&self.inner.queue).groups);
+                Work::Group(together) => {
+                    lock(&self.inner.queue).together.remove(&together);
                     tokio::select! {
-                        () = self.prefetch_groups(&fresh) => {}
+                        () = self.prefetch_group(&together) => {}
                         _ = stopping.changed() => return,
                     }
+                }
+                Work::FindGroups => {
+                    let fresh = std::mem::take(&mut lock(&self.inner.queue).groups);
+                    let found = tokio::select! {
+                        found = self.concurrent_groups(&fresh) => found,
+                        _ = stopping.changed() => return,
+                    };
+                    lock(&self.inner.queue).together.extend(found);
                 }
             }
         }
@@ -1637,8 +1651,8 @@ impl Judgments {
     /// The old `concurrent_group_refs`: each sortie's group is the sorties among the
     /// [`CONCURRENT_SCAN`] newest whose armed windows overlap its own, a formation that flew
     /// together. Only sorties indexed since start count, as a start queues no backlog. Each
-    /// distinct group of two or more is judged once; a refused one is skipped.
-    async fn prefetch_groups(&self, fresh: &BTreeSet<SortieKey>) {
+    /// distinct group of two or more is found once.
+    async fn concurrent_groups(&self, fresh: &BTreeSet<SortieKey>) -> BTreeSet<Vec<SortieKey>> {
         let start_mark = self.inner.start_mark;
         let recent = self
             .inner
@@ -1651,7 +1665,7 @@ impl Judgments {
             Ok(recent) => recent,
             Err(error) => {
                 tracing::warn!(%error, "concurrent groups not prefetched");
-                return;
+                return BTreeSet::new();
             }
         };
         let mut groups = BTreeSet::new();
@@ -1668,21 +1682,24 @@ impl Judgments {
                 groups.insert(together);
             }
         }
-        for together in groups {
-            let refs: Vec<SortieKeyRef> = together.iter().map(key_ref).collect();
-            match self.group_plan(&refs).await {
-                Ok((GroupPlan::Compute(snapshot, reads), _)) => {
-                    if let Ok(job) = self.job(snapshot, Some(reads)) {
-                        let mut done = job.done.subscribe();
-                        let _ = done.wait_for(Option::is_some).await;
-                    }
+        groups
+    }
+
+    /// Judges one concurrent group once, unless it is stored; a refused one is skipped.
+    async fn prefetch_group(&self, together: &[SortieKey]) {
+        let refs: Vec<SortieKeyRef> = together.iter().map(key_ref).collect();
+        match self.group_plan(&refs).await {
+            Ok((GroupPlan::Compute(snapshot, reads), _)) => {
+                if let Ok(job) = self.job(snapshot, Some(reads)) {
+                    let mut done = job.done.subscribe();
+                    let _ = done.wait_for(Option::is_some).await;
                 }
-                Ok((GroupPlan::Stored(_), _)) => {}
-                Ok((GroupPlan::Refused(refusal), _)) => {
-                    tracing::info!(?refusal, "a concurrent group is not prefetched");
-                }
-                Err(error) => tracing::warn!(?error, "a concurrent group is not prefetched"),
             }
+            Ok((GroupPlan::Stored(_), _)) => {}
+            Ok((GroupPlan::Refused(refusal), _)) => {
+                tracing::info!(?refusal, "a concurrent group is not prefetched");
+            }
+            Err(error) => tracing::warn!(?error, "a concurrent group is not prefetched"),
         }
     }
 
