@@ -2038,4 +2038,102 @@ mod tests {
         assert!(items[1]["param4"].is_null(), "leave as is: {card}");
         assert_eq!(items[1]["x"], 375_010_000);
     }
+
+    fn held_sortie(sortie: &str, sysid: u8, armed_at_ms: i64) -> index::IndexedSortie {
+        index::IndexedSortie {
+            row: index::SortieIndexRow {
+                key: index::SortieKey {
+                    device: DeviceId::parse(DEVICE).unwrap(),
+                    sortie: SortieId::parse(sortie).unwrap(),
+                },
+                generation: NonZeroU64::MIN,
+                origin: ops_records::RecordOrigin::Real,
+                sysid: Some(Sysid::new(sysid).unwrap()),
+                armed_at_ms: Some(armed_at_ms),
+                disarmed_at_ms: Some(armed_at_ms + 600_000),
+                end: EndReason::Disarm,
+                holding: index::Holding::All,
+                archive: index::ArchiveState::Ok,
+            },
+            files: Vec::new(),
+        }
+    }
+
+    /// Design G6-09 S7b: the edge sits on revision 1 of the mission key, the operator saved
+    /// revision 2, and the flight of revision 2 still finds its root and is found from it.
+    #[tokio::test]
+    async fn a_reflight_of_an_edited_revision_attaches_to_its_root() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store
+            .migrate(&[
+                simi_http::MIGRATIONS,
+                catalog::MIGRATIONS,
+                fleet_registry::MIGRATIONS,
+                ops_mission::MIGRATIONS,
+                ops_records::MIGRATIONS,
+                simi_store::lineage::MIGRATIONS,
+            ])
+            .await
+            .unwrap();
+        let root_armed = 1_765_188_900_000;
+        let uploaded = root_armed + 3_600_000;
+        let root = held_sortie(SORTIE, 3, root_armed);
+        let before = held_sortie("4-20261208T104500Z", 4, uploaded - 60_000);
+        let flight = held_sortie("4-20261208T111500Z", 4, uploaded + 60_000);
+        let (root_key, flight_key) = (root.row.key.clone(), flight.row.key.clone());
+        let edge = (
+            revision_node(KEY, 1).unwrap(),
+            sortie_node(&root_key).unwrap(),
+        );
+        let wire = json!([
+            {"seq": 0, "frame": 0, "command": 16, "current": 0, "autocontinue": 1,
+             "param1": 0.0, "param2": 0.0, "param3": 0.0, "param4": 0.0,
+             "x": 375_000_000, "y": 1_274_400_000, "z": 100.0},
+        ]);
+        store
+            .write(Durability::Normal, move |tx| {
+                tx.execute(
+                    "INSERT INTO mission_uploads (sysid, library_key, revision, actor, \
+                     started_at_ms, finished_at_ms, outcome, record_json, wire_json) \
+                     VALUES (4, ?1, 2, 'operator', ?2, ?3, 'uploaded', ?4, ?5)",
+                    simi_store::rusqlite::params![
+                        KEY,
+                        uploaded - 2_000,
+                        uploaded,
+                        json!({"firmware": "ardupilot"}).to_string(),
+                        wire.to_string(),
+                    ],
+                )?;
+                for sortie in [&root, &before, &flight] {
+                    index::put(tx, sortie, 0)?;
+                }
+                simi_store::lineage::link(tx, &edge.0, &edge.1, REINSPECTS, 0)?;
+                Ok::<_, index::PutError>(())
+            })
+            .await
+            .unwrap();
+
+        let reflights = GcsReflights(store);
+        assert_eq!(
+            reflights.root_of(&flight_key).await,
+            Ok(Some(root_key.clone())),
+            "a flight of revision 2 reaches the root through the edge on revision 1"
+        );
+        assert_eq!(
+            reflights.root_of(&root_key).await,
+            Ok(None),
+            "the root flew no reinspection mission"
+        );
+        assert_eq!(
+            reflights.flights_of(&root_key).await,
+            Ok(ReflightKeys {
+                judged: vec![flight_key],
+                total: 1,
+            }),
+            "the root's flights are found by key at any revision; the sortie armed before the \
+             upload is not one"
+        );
+    }
 }
