@@ -64,6 +64,11 @@ dev = []
 allow = ["simi-wire"]
 dev = ["simi-identity"]
 
+# 착륙 뒤 품질 지도와 재촬영 고르기. 순수 계산이고 GCS 현장 분석과 Studio 사무실 분석이 같이 쓴다(G6-19).
+[capture-quality]
+allow = ["world-api", "record-api", "simi-geo"]
+dev = []
+
 [ops-link]
 allow = ["ops-api", "simi-mavlink", "simi-store"]
 dev = []
@@ -73,7 +78,7 @@ allow = ["ops-api", "simi-mavlink", "simi-geo", "simi-store", "simi-http"]
 dev = ["ops-link"]
 
 [ops-records]
-allow = ["catalog-api", "ops-api", "record-api", "simi-geo", "simi-store", "simi-http"]
+allow = ["capture-quality", "catalog-api", "ops-api", "record-api", "simi-geo", "simi-store", "simi-http", "world-api"]
 dev = ["simi-identity"]
 
 [ops-mission]

@@ -1,0 +1,157 @@
+{
+  "id": "01234567-89ab-4def-8123-456789abcdef",
+  "world": null,
+  "capture": "site-a.capture-1",
+  "round": 1,
+  "created_at": 1766000000000,
+  "source": {
+    "kind": "gcs_field",
+    "gcs": "gcs-1",
+    "sorties": [
+      "s-1"
+    ]
+  },
+  "analysis": [
+    "geometry",
+    "preview_sfm"
+  ],
+  "budget": {
+    "max_images": 500,
+    "max_path_m": 5000.0,
+    "max_time_s": 1200.0,
+    "alt_agl_m": [
+      20.0,
+      120.0
+    ]
+  },
+  "basis": {
+    "camera": {
+      "label": "cam-a",
+      "sensor_width_mm": 13.2,
+      "sensor_height_mm": 9.9,
+      "focal_length_mm": 8.8,
+      "image_width_px": 4000,
+      "image_height_px": 3000
+    },
+    "exposure": {
+      "shutter_max_s": 0.001,
+      "iso_max": 800
+    },
+    "targets": {
+      "gsd_m_per_px": 0.025,
+      "front_overlap": 0.8,
+      "side_overlap": 0.4,
+      "min_views": 3,
+      "stereo_angle_deg": [
+        8.0,
+        60.0
+      ]
+    }
+  },
+  "targets": [
+    {
+      "id": "r1-t001",
+      "region": [
+        {
+          "lat": 36.35064911,
+          "lon": 127.379999
+        },
+        {
+          "lat": 36.35065022,
+          "lon": 127.38111349
+        },
+        {
+          "lat": 36.3508125,
+          "lon": 127.38111325
+        },
+        {
+          "lat": 36.35081139,
+          "lon": 127.37999875
+        }
+      ],
+      "centroid": {
+        "lat": 36.35073081,
+        "lon": 127.38055612,
+        "h_ellipsoid_m": 50.0
+      },
+      "reason": {
+        "kind": "gap"
+      },
+      "confidence": 1.0,
+      "min_new_views": 3,
+      "stereo_angle_deg": [
+        8.0,
+        60.0
+      ],
+      "views": [],
+      "strips": [
+        {
+          "start": {
+            "lat": 36.35072983,
+            "lon": 127.37958095,
+            "h_ellipsoid_m": 116.667
+          },
+          "end": {
+            "lat": 36.35073178,
+            "lon": 127.3815313,
+            "h_ellipsoid_m": 116.667
+          },
+          "gimbal_pitch_deg": -90.0,
+          "spacing_m": 15.0
+        }
+      ]
+    },
+    {
+      "id": "r1-t002",
+      "region": [
+        {
+          "lat": 36.35065022,
+          "lon": 127.38111349
+        },
+        {
+          "lat": 36.35065133,
+          "lon": 127.38222798
+        },
+        {
+          "lat": 36.3508136,
+          "lon": 127.38222774
+        },
+        {
+          "lat": 36.3508125,
+          "lon": 127.38111325
+        }
+      ],
+      "centroid": {
+        "lat": 36.35073191,
+        "lon": 127.38167062,
+        "h_ellipsoid_m": 50.0
+      },
+      "reason": {
+        "kind": "gap"
+      },
+      "confidence": 1.0,
+      "min_new_views": 3,
+      "stereo_angle_deg": [
+        8.0,
+        60.0
+      ],
+      "views": [],
+      "strips": [
+        {
+          "start": {
+            "lat": 36.35073094,
+            "lon": 127.38069544,
+            "h_ellipsoid_m": 116.667
+          },
+          "end": {
+            "lat": 36.35073288,
+            "lon": 127.3826458,
+            "h_ellipsoid_m": 116.667
+          },
+          "gimbal_pitch_deg": -90.0,
+          "spacing_m": 15.0
+        }
+      ]
+    }
+  ]
+}

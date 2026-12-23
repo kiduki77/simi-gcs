@@ -1,0 +1,22 @@
+[package]
+name = "capture-quality"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+record-api = { path = "../record-api" }
+serde = { version = "1", features = ["derive"] }
+simi-geo = { path = "../simi-geo" }
+thiserror = "2.0.21"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+utoipa = "6.0.0"
+world-api = { path = "../world-api" }
+
+[dev-dependencies]
+serde_json = "1"
+uuid = { version = "1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
