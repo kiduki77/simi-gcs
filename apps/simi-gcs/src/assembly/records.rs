@@ -395,7 +395,6 @@ impl PatrolUploads for RoutePatrols {
 
 /// The capture judgment service over the archive, the derived cache and this GCS's mission
 /// records. Its prefetch waits while the background guard blocks.
-#[expect(clippy::too_many_arguments, reason = "the ports the judgment reads")]
 pub async fn start_judgments(
     store: &Store,
     var: &Path,

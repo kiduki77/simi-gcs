@@ -2564,6 +2564,36 @@
         ],
         "type": "object"
       },
+      "JudgmentReady": {
+        "description": "One finished computation, once, for the stream message `sortie_judgment_ready`.",
+        "properties": {
+          "input_key": {
+            "type": "string"
+          },
+          "sorties": {
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JudgmentReadyState"
+          }
+        },
+        "required": [
+          "sorties",
+          "input_key",
+          "state"
+        ],
+        "type": "object"
+      },
+      "JudgmentReadyState": {
+        "enum": [
+          "judged",
+          "failed"
+        ],
+        "type": "string"
+      },
       "LandHereWait": {
         "description": "The vehicle flies to `target` and the server lands it on arrival: within 3 m, at 1 m/s or\nless (spec A-5). At `deadline` the server gives up and the vehicle stays over the point.\nAny command to the vehicle ends the wait.",
         "properties": {
@@ -4811,6 +4841,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "A capture judgment finished, once per computation.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/JudgmentReady",
+                "description": "A capture judgment finished, once per computation."
+              },
+              "type": {
+                "enum": [
+                  "sortie_judgment_ready"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -5772,6 +5822,22 @@
           "device_id",
           "sortie_id",
           "generation"
+        ],
+        "type": "object"
+      },
+      "SortieKeyRef": {
+        "description": "A sortie key as a request names it. It may not parse.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id"
         ],
         "type": "object"
       },
