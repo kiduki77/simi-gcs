@@ -154,15 +154,45 @@ async fn instantiate_template(
 
 impl DomainError for TemplateError {
     fn code(&self) -> &'static str {
-        todo!()
+        match self {
+            TemplateError::UnknownTemplate => "unknown_template",
+            TemplateError::RevisionConflict { .. } => "revision_conflict",
+            TemplateError::InvalidTemplate(_) => "invalid_template",
+            TemplateError::InvalidName => "invalid_template_name",
+            TemplateError::InvalidAnchor => "invalid_anchor",
+            TemplateError::Storage => "storage_unavailable",
+        }
     }
 
     fn status(&self) -> StatusCode {
-        todo!()
+        match self {
+            TemplateError::UnknownTemplate => StatusCode::NOT_FOUND,
+            TemplateError::RevisionConflict { .. } => StatusCode::CONFLICT,
+            TemplateError::InvalidTemplate(_)
+            | TemplateError::InvalidName
+            | TemplateError::InvalidAnchor => StatusCode::UNPROCESSABLE_ENTITY,
+            TemplateError::Storage => StatusCode::SERVICE_UNAVAILABLE,
+        }
     }
 
     fn params(&self) -> Params {
-        todo!()
+        let mut params = Params::new();
+        match self {
+            TemplateError::RevisionConflict { current } => {
+                params.insert("current_revision".to_owned(), (*current).into());
+            }
+            TemplateError::InvalidTemplate(problems) => {
+                params.insert(
+                    "problems".to_owned(),
+                    serde_json::to_value(problems).unwrap_or_default(),
+                );
+            }
+            TemplateError::UnknownTemplate
+            | TemplateError::InvalidName
+            | TemplateError::InvalidAnchor
+            | TemplateError::Storage => {}
+        }
+        params
     }
 
     /// The old server had no template routes (MIS-45).

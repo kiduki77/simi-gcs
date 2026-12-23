@@ -525,7 +525,7 @@ fn check_plan(plan: &MissionPlan) -> Result<(), LibraryError> {
     }
 }
 
-fn check_name(name: &str) -> Option<()> {
+pub(crate) fn check_name(name: &str) -> Option<()> {
     let ok = !name.trim().is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.chars().any(char::is_control);

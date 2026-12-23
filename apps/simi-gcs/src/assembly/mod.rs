@@ -445,6 +445,12 @@ pub fn assemble(
             OPS_API,
             missions::library_routes(ops.fences.clone(), library),
         )
+        .nest(
+            OPS_API,
+            ops_mission::templates::http::routes(ops_mission::templates::Templates::new(
+                store.clone(),
+            )),
+        )
         .nest(OPS_API, safety)
         .nest(OPS_API, uploads)
         .nest(OPS_API, reshoots)
