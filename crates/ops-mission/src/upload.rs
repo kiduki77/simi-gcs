@@ -522,6 +522,34 @@ pub async fn mission_at_arm(
         .await
 }
 
+/// The capture manifests upload `id` carries, in flight order (MIS-34), as the field analyser
+/// reads a landed sortie's capture (G6-20). Empty for a record of no world capture, and `None` for
+/// no such record.
+pub async fn upload_capture(
+    store: &Store,
+    id: i64,
+) -> Result<Option<Vec<CaptureManifest>>, StoreError> {
+    store
+        .read(move |conn| {
+            let capture: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT json_extract(record_json, '$.capture') FROM mission_uploads \
+                     WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            capture
+                .map(|capture| {
+                    capture.map_or(Ok(Vec::new()), |text| {
+                        serde_json::from_str(&text).map_err(corrupt)
+                    })
+                })
+                .transpose()
+        })
+        .await
+}
+
 /// One `uploaded` record of a patrol route, as the patrol runs read it (G6-16).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatrolUpload {

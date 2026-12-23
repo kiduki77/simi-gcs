@@ -349,8 +349,27 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             .await?;
     let sortie_archives =
         assembly::records::sortie_archives(&store, &retrievals, &var, &registry, &catalog).await?;
-    let records_tasks =
-        assembly::records::RecordsTasks::start(retrievals.clone(), &registry, &agent, &ops);
+    let field = assembly::field_analysis::open(assembly::field_analysis::FieldParts {
+        store: &store,
+        root,
+        var: &var,
+        registry: &registry,
+        ops: &ops,
+        retrievals: &retrievals,
+        sortie_archives: &sortie_archives,
+        terrain: &terrain,
+        world_packages: &world_packages,
+        vworld: &host.vworld,
+        identity: &identity,
+    })
+    .await?;
+    let records_tasks = assembly::records::RecordsTasks::start(
+        retrievals.clone(),
+        &field.analyses,
+        &registry,
+        &agent,
+        &ops,
+    );
     let landing = records_tasks.auto.landing();
     let video = assembly::video::start(
         root,
@@ -442,6 +461,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             inbox: &inbox,
             derived_cache: &sortie_cache,
             capability_facts: &capability_facts,
+            field: &field,
         },
         &web_dir,
         AllowedHosts::new(&config.hostnames),
@@ -521,6 +541,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     backups.stop().await;
     retention.stop().await;
     ops.recorder.flush().await;
+    field.analyses.stop().await;
     records_tasks.stop().await;
     filler.stop().await;
     if let Err(error) = sortie_cache.close().await {
@@ -907,6 +928,23 @@ async fn print_openapi() -> Result<(), Error> {
         ..RetentionParts::product(store.clone(), dir.path(), ops.recorder.clone())
     })
     .await?;
+    let sortie_archives =
+        assembly::records::sortie_archives(&store, &retrievals, dir.path(), &registry, &catalog)
+            .await?;
+    let field = assembly::field_analysis::open(assembly::field_analysis::FieldParts {
+        store: &store,
+        root: dir.path(),
+        var: dir.path(),
+        registry: &registry,
+        ops: &ops,
+        retrievals: &retrievals,
+        sortie_archives: &sortie_archives,
+        terrain: &terrain,
+        world_packages: &world_packages,
+        vworld: &host.vworld,
+        identity: &identity,
+    })
+    .await?;
     let (router, openapi) = assembly::assemble(
         store.clone(),
         &Domains {
@@ -948,27 +986,22 @@ async fn print_openapi() -> Result<(), Error> {
             world_packages: &world_packages,
             retrievals: &retrievals,
             landing: &watch::channel(ops_records::auto::LandingBook::new()).1,
-            deletions: &assembly::records::deletions(&retrievals),
+            deletions: &assembly::records::deletions(&retrievals, Some(&field.analyses)),
             archive_checks: &assembly::records::archive_checks(&retrievals, &registry, &ops),
             sortie_cache: &filler.handle(),
-            sortie_archives: &assembly::records::sortie_archives(
-                &store,
-                &retrievals,
-                dir.path(),
-                &registry,
-                &catalog,
-            )
-            .await?,
+            sortie_archives: &sortie_archives,
             video: &video,
             basemap: &basemap,
             inbox: &inbox,
             derived_cache: &sortie_cache,
             capability_facts: &assembly::models::registry_facts(registry.clone(), agent.clone()),
+            field: &field,
         },
         dir.path(),
         AllowedHosts::new(&[]),
     );
     drop(router);
+    field.analyses.stop().await;
     backups.stop().await;
     retention.stop().await;
     filler.stop().await;

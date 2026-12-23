@@ -53,6 +53,7 @@ impl Host {
                 var: var.to_owned(),
                 database: var.join("gcs.db"),
                 ports,
+                field_analysis: None,
             },
             install_token: var.join("install-token"),
             vworld: Vworld::new(secrets, vworld::VWORLD_BASE),

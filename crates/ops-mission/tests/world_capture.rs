@@ -249,6 +249,41 @@ async fn manifest_travels_with_upload_record() {
     );
 }
 
+/// G6-20: the field analyser reads a landed sortie's capture from the record it flew.
+#[tokio::test]
+async fn upload_capture_reads_the_records_manifests() {
+    let planned = plan_site(flat, intent(&nadir(), &distance(), &fixed()))
+        .await
+        .expect("planned");
+    let up = UploadRig::new(Vehicle::px4(), ground(flat)).await;
+    let key = up.save(capture_plan(&planned)).await;
+    let (status, record) = up.upload(&request(&key, 1)).await;
+    assert_eq!(status, 200, "{record}");
+    let id = record["id"].as_i64().expect("an id");
+
+    let read = ops_mission::upload::upload_capture(&up.rig.store, id)
+        .await
+        .unwrap()
+        .expect("the record is kept");
+    assert_eq!(serde_json::to_value(&read).unwrap(), record["capture"]);
+    assert_eq!(read.len(), 1, "one world capture flown");
+
+    let hop = up.save(upload_support::hop()).await;
+    let (status, plain) = up.upload(&request(&hop, 1)).await;
+    assert_eq!(status, 200, "{plain}");
+    let none = ops_mission::upload::upload_capture(&up.rig.store, plain["id"].as_i64().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(none, Some(Vec::new()), "a record of no world capture");
+    assert_eq!(
+        ops_mission::upload::upload_capture(&up.rig.store, id + 100)
+            .await
+            .unwrap(),
+        None,
+        "no such record"
+    );
+}
+
 fn warning_codes(record: &Value) -> Vec<&str> {
     record["warnings"]
         .as_array()

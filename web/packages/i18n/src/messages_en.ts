@@ -289,4 +289,8 @@ export const en = {
   'system_check.clock_synced': 'The clock is synchronized with a time server.',
   'system_check.clock_unsynced': 'The clock is not synchronized with a time server. Flight record times may drift.',
   'system_check.clock_unknown': 'Whether the clock is synchronized is unknown.',
+  'system_check.field_analysis_gpu': 'Field analysis runs CUDA COLMAP on the GPU {name} ({vram_bytes} bytes of memory).',
+  'system_check.field_analysis_cpu_only': 'No NVIDIA GPU with 4 GiB or more: field analysis runs CPU COLMAP, at a lower resolution and slower.',
+  'system_check.colmap_missing': 'COLMAP is not installed. Field analysis judges from recorded poses only. Reinstall the GCS.',
+  'system_check.colmap_mismatch': 'COLMAP is not the pinned build, so it never runs. Field analysis judges from recorded poses only. Reinstall the GCS.',
 } as const satisfies Record<MessageKey, string>

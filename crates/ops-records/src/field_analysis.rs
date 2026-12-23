@@ -25,7 +25,9 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use capture_quality::{GroundModel, QualityMap, QualityPredictor, SparseModel};
+/// What [`FieldGround`] answers with, for the assembly.
+pub use capture_quality::GroundModel;
+use capture_quality::{QualityMap, QualityPredictor, SparseModel};
 pub use cli_sandbox::{Limits, Priority};
 use ops_api::{
     ArmedGuard, BlockReason, Blocker, Clock, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet,
@@ -38,9 +40,10 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 use world_api::ReshootRequestId;
-/// What [`ReshootSink`] takes, for the assembly that has no `world-api` of its own.
-pub use world_api::reshoot::ReshootRequest;
-use world_api::reshoot::{AnalysisStage, ReshootBasis, ReshootBudget};
+use world_api::reshoot::{AnalysisStage, ReshootBudget};
+/// What [`ReshootSink`] takes and [`FieldPlans`] answers, for the assembly that has no
+/// `world-api` of its own.
+pub use world_api::reshoot::{ReshootBasis, ReshootCamera, ReshootExposure, ReshootRequest};
 
 use crate::RecordsError;
 use crate::archive_io::ContextPort;
@@ -234,6 +237,23 @@ pub struct FieldAnalysisProgress {
     /// The stage running, `null` outside `geometry`, `preview_sfm` and `predictor`.
     pub stage: Option<AnalysisStage>,
     pub notes: Vec<AnalysisNote>,
+}
+
+impl FieldAnalysisProgress {
+    pub fn of(analysis: &FieldAnalysis) -> FieldAnalysisProgress {
+        FieldAnalysisProgress {
+            id: analysis.id,
+            sorties: analysis.sorties.clone(),
+            state: analysis.state,
+            stage: match analysis.state {
+                FieldState::Geometry => Some(AnalysisStage::Geometry),
+                FieldState::PreviewSfm => Some(AnalysisStage::PreviewSfm),
+                FieldState::Predictor => Some(AnalysisStage::Predictor),
+                _ => None,
+            },
+            notes: analysis.notes.clone(),
+        }
+    }
 }
 
 /// A sortie a `POST` names besides the one in its path.
@@ -491,6 +511,69 @@ impl Default for FieldAnalysisSettings {
                 alt_agl_m: (20.0, 120.0),
             },
         }
+    }
+}
+
+/// One setting outside its range: its path under `field_analysis` and the bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingOutOfRange {
+    pub field: &'static str,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl FieldAnalysisSettings {
+    pub const TIME_BUDGET_S: std::ops::RangeInclusive<u32> = 60..=3600;
+
+    /// Every setting outside the range intake accepts a request's budget in.
+    pub fn out_of_range(&self) -> Vec<SettingOutOfRange> {
+        let mut out = Vec::new();
+        let mut within = |field: &'static str, value: f64, min: f64, max: f64| {
+            if !(value >= min && value <= max) {
+                out.push(SettingOutOfRange { field, min, max });
+            }
+        };
+        let budget = Self::TIME_BUDGET_S;
+        within(
+            "time_budget_s",
+            f64::from(self.time_budget_s),
+            f64::from(*budget.start()),
+            f64::from(*budget.end()),
+        );
+        let reshoot = &self.reshoot;
+        within(
+            "reshoot.max_images",
+            f64::from(reshoot.max_images),
+            1.0,
+            f64::from(u32::MAX),
+        );
+        within(
+            "reshoot.max_path_m",
+            reshoot.max_path_m,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        );
+        within(
+            "reshoot.max_time_s",
+            reshoot.max_time_s,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        );
+        let (low, high) = reshoot.alt_agl_m;
+        let low_range = world_api::reshoot::ALT_LOW_M;
+        within(
+            "reshoot.alt_agl_m.0",
+            low,
+            *low_range.start(),
+            *low_range.end(),
+        );
+        within(
+            "reshoot.alt_agl_m.1",
+            high,
+            low,
+            world_api::reshoot::ALT_HIGH_MAX_M,
+        );
+        out
     }
 }
 

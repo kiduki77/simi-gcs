@@ -8,7 +8,7 @@ pub mod assistant;
 pub mod basemap;
 mod deploy_feed;
 pub mod detections;
-mod field_analysis;
+pub mod field_analysis;
 mod fleet;
 mod links;
 mod missions;
@@ -141,6 +141,8 @@ pub struct Domains<'a> {
     pub derived_cache: &'a ops_records::cache::SortieCache,
     /// Each paired companion's capabilities, asked by the mission upload gate.
     pub capability_facts: &'a Arc<models::RegistryFacts>,
+    /// The kept V-World layers, the reshoot handles and the field analyser.
+    pub field: &'a field_analysis::FieldDomain,
 }
 
 /// The router to serve and the OpenAPI document it serves at
@@ -193,6 +195,7 @@ pub fn assemble(
         inbox,
         derived_cache,
         capability_facts,
+        field,
     } = *domains;
     let document = Arc::new(OnceLock::new());
     // One reader, so the stream and the vehicle routes count `mono_ms` from the same zero.
@@ -240,7 +243,7 @@ pub fn assemble(
     });
     let library = ops_mission::Library::new(store.clone());
     let settings = platform::settings::Settings::new(store.clone());
-    let spatial = spatial::spatial(store.clone(), host.vworld.clone(), settings.clone());
+    let spatial = field.spatial.clone();
     let survey_runs =
         ops_mission::survey::fleet_run::SurveyRuns::new(Arc::new(terrain.clone()), None);
     let roads: Arc<dyn ops_mission::road_zones::RoadData> =
@@ -291,15 +294,7 @@ pub fn assemble(
         },
     );
     let uploads = ops_mission::upload::http::routes(upload_api.clone());
-    let reshoots = reshoot::routes(reshoot::ReshootParts {
-        store: store.clone(),
-        library: library.clone(),
-        terrain: terrain.clone(),
-        buildings: Arc::clone(&buildings),
-        spatial_host: spatial::host(host.vworld.clone(), settings.clone()),
-        fences: missions::fence_source(ops.fences.clone()),
-        limit: Arc::new(ops::SettingsAltitudeLimit::new(settings.clone())),
-    });
+    let reshoots = reshoot::routes(&field.reshoots);
     let rehearsals = rehearsal::rehearsals(
         upload_api,
         accounts.clone(),
@@ -350,6 +345,7 @@ pub fn assemble(
                     deploy: deploy.subscribe(),
                     vehicle_ai: ai_control.vehicle_ai.clone(),
                     rehearsals: rehearsals.subscribe(),
+                    field_analyses: field.analyses.subscribe(),
                     notices: inbox.notices(),
                     accounts: accounts.clone(),
                 },
@@ -480,6 +476,10 @@ pub fn assemble(
         .nest(OPS_API, ops_records::deletion_routes(deletions.clone()))
         .nest(
             OPS_API,
+            ops_records::field_analysis_routes(field.analyses.clone()),
+        )
+        .nest(
+            OPS_API,
             ops_records::archive_check_routes(archive_checks.clone()),
         )
         .nest(OPS_API, ops_records::cache_routes(sortie_cache.clone()))
@@ -502,7 +502,16 @@ pub fn assemble(
             PLATFORM_API,
             platform::model_files::routes(model_files.clone()),
         )
-        .nest(PLATFORM_API, platform::host_routes(host.clone()))
+        .nest(
+            PLATFORM_API,
+            platform::host_routes(platform::Host {
+                system_check: platform::system_check::SystemCheck {
+                    field_analysis: Some(field.analyses.clone()),
+                    ..host.system_check.clone()
+                },
+                ..host.clone()
+            }),
+        )
         .nest(PLATFORM_API, platform::first_run::routes(first_run.clone()))
         .nest(PLATFORM_API, accounts.service_token_routes())
         .nest(PLATFORM_API, studio_link.admin_routes())

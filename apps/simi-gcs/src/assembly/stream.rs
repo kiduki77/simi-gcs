@@ -52,7 +52,7 @@ use ops_mission::vworld::SpatialFetch;
 use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
 use ops_records::delete::{DeletionBook, SortieDeleted};
-use ops_records::field_analysis::FieldAnalysisBook;
+use ops_records::field_analysis::{FieldAnalysisBook, FieldAnalysisProgress, FieldState};
 use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
 use ops_vehicle::alerts::AlertList;
@@ -116,6 +116,8 @@ pub enum RecordsMessage {
     ArchiveCheck(ArchiveCheckProgress),
     /// The derived cache fill, on change, at most every `FRAME_EVERY`.
     CacheFill(CacheFill),
+    /// A field analysis whose state changed, and every one this process moved on connect.
+    FieldAnalysisProgress(FieldAnalysisProgress),
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -261,6 +263,7 @@ pub struct Feeds {
     /// Each vehicle's open deploy job and cached model slots.
     pub vehicle_ai: watch::Receiver<VehicleAiBook>,
     pub rehearsals: watch::Receiver<RehearsalBook>,
+    pub field_analyses: watch::Receiver<FieldAnalysisBook>,
     /// The inbox's published notices, filtered per connection by its user's role and
     /// preferences.
     pub notices: watch::Receiver<NoticeBook>,
@@ -312,7 +315,7 @@ pub fn routes(
         deploy: feeds.deploy,
         vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
-        field_analyses: watch::channel(FieldAnalysisBook::new()).1,
+        field_analyses: feeds.field_analyses,
     };
     let state = StreamState {
         frames,
@@ -577,6 +580,31 @@ pub(crate) fn rehearsal_messages(
                 .expect("a rehearsal serializes");
                 batch.push(Message::Text(text.into()));
             }
+        }
+        Some((stream::iter(batch), (book, sent)))
+    });
+    Box::pin(batches.flatten())
+}
+
+/// Each field analysis whose state differs from the one this connection last sent for it, as
+/// `records` `field_analysis_progress`, and every one this process moved on connect.
+fn field_analysis_messages(
+    mut book: watch::Receiver<FieldAnalysisBook>,
+) -> BoxStream<'static, Message> {
+    book.mark_changed();
+    let sent: BTreeMap<i64, FieldState> = BTreeMap::new();
+    let batches = stream::unfold((book, sent), |(mut book, mut sent)| async move {
+        book.changed().await.ok()?;
+        let mut batch = Vec::new();
+        for (id, analysis) in book.borrow_and_update().iter() {
+            if sent.insert(*id, analysis.state) == Some(analysis.state) {
+                continue;
+            }
+            let message = GcsStreamMessage::Records(RecordsMessage::FieldAnalysisProgress(
+                FieldAnalysisProgress::of(analysis),
+            ));
+            let text = serde_json::to_string(&message).expect("a field analysis serializes");
+            batch.push(Message::Text(text.into()));
         }
         Some((stream::iter(batch), (book, sent)))
     });
@@ -856,7 +884,7 @@ fn connection(
         deploy,
         vehicle_ai,
         rehearsals,
-        field_analyses: _unwired,
+        field_analyses,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -941,7 +969,12 @@ fn connection(
                                                                                     deploy,
                                                                                     vehicle_ai,
                                                                                 ),
-                                                                                notices,
+                                                                                stream::select(
+                                                                                    field_analysis_messages(
+                                                                                        field_analyses,
+                                                                                    ),
+                                                                                    notices,
+                                                                                ),
                                                                             ),
                                                                         ),
                                                                     ),
@@ -2309,6 +2342,31 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let sortie_archives = crate::assembly::records::sortie_archives(
+            &store,
+            &retrievals,
+            dir.path(),
+            &registry,
+            &Catalog::new(store.clone()),
+        )
+        .await
+        .unwrap();
+        let field =
+            crate::assembly::field_analysis::open(crate::assembly::field_analysis::FieldParts {
+                store: &store,
+                root: dir.path(),
+                var: dir.path(),
+                registry: &registry,
+                ops: &ops,
+                retrievals: &retrievals,
+                sortie_archives: &sortie_archives,
+                terrain: &terrain,
+                world_packages: &world_packages,
+                vworld: &host.vworld,
+                identity: &identity,
+            })
+            .await
+            .unwrap();
         let (router, _) = assemble(
             store.clone(),
             &Domains {
@@ -2379,22 +2437,14 @@ pub(crate) mod tests {
                 world_packages: &world_packages,
                 retrievals: &retrievals,
                 landing: &tokio::sync::watch::channel(ops_records::auto::LandingBook::new()).1,
-                deletions: &crate::assembly::records::deletions(&retrievals),
+                deletions: &crate::assembly::records::deletions(&retrievals, Some(&field.analyses)),
                 archive_checks: &crate::assembly::records::archive_checks(
                     &retrievals,
                     &registry,
                     &ops,
                 ),
                 sortie_cache: &filler.handle(),
-                sortie_archives: &crate::assembly::records::sortie_archives(
-                    &store,
-                    &retrievals,
-                    dir.path(),
-                    &registry,
-                    &Catalog::new(store.clone()),
-                )
-                .await
-                .unwrap(),
+                sortie_archives: &sortie_archives,
                 video: &crate::assembly::video::start(
                     dir.path(),
                     &crate::config::GcsConfig::default(),
@@ -2423,6 +2473,7 @@ pub(crate) mod tests {
                     registry.clone(),
                     agent.clone(),
                 ),
+                field: &field,
             },
             dir.path(),
             AllowedHosts::new(&[]),

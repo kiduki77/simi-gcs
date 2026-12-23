@@ -33,7 +33,8 @@ use ops_records::cache::{
 use ops_records::capture_join::AnchorLog;
 use ops_records::check::{ArchiveChecks, CheckParts, HASH_GUARD_EVERY};
 use ops_records::clearance::ClearanceStep;
-use ops_records::delete::{DeletionParts, Deletions};
+use ops_records::delete::{DeletionParts, Deletions, ReleaseReaders};
+use ops_records::field_analysis::FieldAnalyses;
 use ops_records::index::{self, ARCHIVE_DIR, Archive, DeviceId, EndReason, SortieId};
 use ops_records::listing::{
     CompanionListing, CompanionSortiesPort, ListingError, OfferRejection, OfferState,
@@ -142,10 +143,18 @@ pub async fn start_sortie_cache(
     Ok((cache, filler))
 }
 
-/// Sortie deletion, over the retrievals' slots.
-pub fn deletions(retrievals: &Retrievals) -> Deletions {
+/// Sortie deletion, over the retrievals' slots. A deletion releases the field analyser's COLMAP
+/// readers of the sortie before it moves the files (G6-20 I9).
+pub fn deletions(retrievals: &Retrievals, analyses: Option<&FieldAnalyses>) -> Deletions {
+    let release_readers = analyses.cloned().map(|readers| -> ReleaseReaders {
+        Arc::new(move |key: index::SortieKey| {
+            let readers = readers.clone();
+            Box::pin(async move { readers.release(&key).await })
+        })
+    });
     Deletions::new(DeletionParts {
         retrievals: retrievals.clone(),
+        release_readers,
         after_commit: None,
     })
 }
@@ -371,7 +380,7 @@ impl PatrolUploads for RoutePatrols {
 }
 
 /// The registered sysids, read at each check.
-fn registered(registry: &Registry) -> Registered {
+pub(crate) fn registered(registry: &Registry) -> Registered {
     let roster = registry.subscribe();
     Arc::new(move || roster.borrow().keys().copied().collect())
 }
@@ -389,6 +398,7 @@ impl RecordsTasks {
     /// paired companion's yield, and starts the quick archive check every start runs.
     pub fn start(
         retrievals: Retrievals,
+        field_analyses: &FieldAnalyses,
         registry: &Registry,
         agent: &FleetAgent,
         ops: &Ops,
@@ -417,7 +427,7 @@ impl RecordsTasks {
             }),
             signals: receiver,
         });
-        let deletions = deletions(&retrievals);
+        let deletions = deletions(&retrievals, Some(field_analyses));
         let checks = archive_checks(&retrievals, registry, ops);
         checks.spawn_startup();
         RecordsTasks {
@@ -430,7 +440,7 @@ impl RecordsTasks {
 
     /// Stops the auto watcher first, so no landing start races the retrievals' drain, then the
     /// archive check, then the retrieval, release and deletion tasks, and last the deletion
-    /// batches, which end once every slot is refused.
+    /// batches, which end once every slot is refused. The field analyser stops before this.
     pub async fn stop(&self) {
         self.auto.stop().await;
         self.checks.stop().await;
@@ -1382,7 +1392,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let deletions = deletions(&retrievals);
+        let deletions = deletions(&retrievals, None);
         let checks = ArchiveChecks::new(CheckParts {
             retrievals: retrievals.clone(),
             guard: ArmedGuard::new(fleet.clone(), Arc::new(SystemClock)),
