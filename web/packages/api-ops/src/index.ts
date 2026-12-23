@@ -1418,6 +1418,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/reinspection-mission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reinspection_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/sorties/{device_id}/{sortie_id}/release": {
         parameters: {
             query?: never;
@@ -6781,6 +6797,28 @@ export interface components {
         };
         /** @enum {string} */
         RehearsedState: "none" | "passed" | "failed";
+        ReinspectionAnswer: {
+            /** @description `false` when an earlier request for the same judgment made the mission. */
+            created: boolean;
+            mission: components["schemas"]["ReinspectionMission"];
+        };
+        ReinspectionMission: {
+            key: components["schemas"]["MissionKey"];
+            name: string;
+            /** Format: int32 */
+            revision: number;
+        };
+        /** @description `POST /sorties/{device_id}/{sortie_id}/reinspection-mission` body. */
+        ReinspectionRequest: {
+            /** @description The library folder; absent is the top level. */
+            folder?: string | null;
+            /** @description The `input_key` of the judgment the operator read. */
+            input_key: string;
+            /** @description The mission name. The server names it after the sortie when it is absent. */
+            name?: string | null;
+            /** Format: int32 */
+            vehicles: number;
+        };
         RejectBody: {
             /** @description At most 500 characters. */
             note?: string | null;
@@ -13479,6 +13517,87 @@ export interface operations {
                 content?: never;
             };
             /** @description records_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reinspection_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                sortie_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReinspectionRequest"];
+            };
+        };
+        responses: {
+            /** @description an earlier request for the same judgment made the mission */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReinspectionAnswer"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReinspectionAnswer"];
+                };
+            };
+            /** @description sortie_not_held */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description judgment_changed, judgment_pending, judgment_failed, judgment_incomplete, reinspection_plan_unavailable, reinspect_root_instead */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid_sortie_key, invalid_vehicle_count, nothing_to_reinspect, invalid_mission, invalid_mission_name, invalid_folder */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description records_unavailable, storage_unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

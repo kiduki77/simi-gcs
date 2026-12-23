@@ -275,6 +275,18 @@ pub struct GroupJudgmentRequest {
     pub sorties: Vec<SortieKeyRef>,
 }
 
+/// An input a port could not read now. An answer judged without it is not stored, and no
+/// reinspection mission is made from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadInput {
+    /// The upload an own sortie flew, from this GCS's mission records.
+    FlownUpload,
+    /// The lineage and uploads that tell a sortie's root or its reinspection flights.
+    ReinspectionFlights,
+    Terrain,
+}
+
 /// One finished computation, once, for the stream message `sortie_judgment_ready`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct JudgmentReady {
@@ -345,7 +357,7 @@ enum GroupPlan {
 
 /// A neighbour of a sortie in its vehicle's arm order, against the sortie's upload.
 enum Sibling {
-    Same(Box<Member>, bool),
+    Same(Box<Member>, BTreeSet<UnreadInput>),
     Other,
     /// Its upload could not be read now.
     Unknown,
@@ -360,8 +372,15 @@ struct Job {
 
 #[derive(Debug, Clone)]
 enum Outcome {
-    Judged { body: Arc<str>, computed_at_ms: i64 },
-    Failed { failed_at_ms: i64, retried: bool },
+    Judged {
+        body: Arc<str>,
+        computed_at_ms: i64,
+        unread: BTreeSet<UnreadInput>,
+    },
+    Failed {
+        failed_at_ms: i64,
+        retried: bool,
+    },
 }
 
 /// An answer before it takes its route's shape.
@@ -370,6 +389,8 @@ enum Answer {
         input_key: String,
         computed_at_ms: i64,
         body: Arc<str>,
+        /// Empty for a stored answer.
+        unread: BTreeSet<UnreadInput>,
     },
     Pending {
         input_key: String,
@@ -393,6 +414,7 @@ impl From<Answer> for SortieJudgmentAnswer {
                 input_key,
                 computed_at_ms,
                 body,
+                ..
             } => SortieJudgmentAnswer::Judged {
                 input_key,
                 computed_at_ms,
@@ -425,6 +447,7 @@ impl Answer {
                 input_key,
                 computed_at_ms,
                 body,
+                ..
             } => GroupJudgmentAnswer::Judged {
                 input_key,
                 computed_at_ms,
@@ -482,8 +505,8 @@ struct Snapshot {
     sources_key: String,
     /// The judged sortie's vehicle has RTK in the registry (sortie judgments only).
     rtk_registered: bool,
-    /// A port could not answer now.
-    transient: bool,
+    /// The inputs a port could not read now.
+    transient: BTreeSet<UnreadInput>,
     input_key: String,
 }
 
@@ -646,11 +669,24 @@ impl Judgments {
     /// A sortie's judgment: stored for its current inputs, or the computation it joins or starts,
     /// waited for at most `answer_wait`.
     pub async fn sortie(&self, key: &SortieKey) -> Result<SortieJudgmentAnswer, RecordsError> {
+        Ok(self.sortie_and_unread(key).await?.0)
+    }
+
+    /// [`Judgments::sortie`] for a write that acts on the answer: also the inputs a judged answer
+    /// was judged without, empty when it is stored or could be.
+    pub async fn sortie_and_unread(
+        &self,
+        key: &SortieKey,
+    ) -> Result<(SortieJudgmentAnswer, BTreeSet<UnreadInput>), RecordsError> {
         let snapshot = self.sortie_snapshot(key).await?;
         let answer = self
             .answer(snapshot, None, self.inner.parts.answer_wait)
             .await?;
-        Ok(answer.into())
+        let unread = match &answer {
+            Answer::Judged { unread, .. } => unread.clone(),
+            Answer::Pending { .. } | Answer::Failed { .. } => BTreeSet::new(),
+        };
+        Ok((answer.into(), unread))
     }
 
     /// A group's judgment or refusal.
@@ -717,13 +753,13 @@ impl Judgments {
 
         let mut originals = Vec::new();
         let mut flights = Vec::new();
-        let mut transient = false;
+        let mut transient = BTreeSet::new();
         for key in &chosen {
             let (member, port_failed) = self
                 .member(key)
                 .await
                 .map_err(|error| for_sortie(key, error))?;
-            transient |= port_failed;
+            transient.extend(port_failed);
             if member.root.is_some() {
                 flights.push(member);
             } else {
@@ -744,7 +780,7 @@ impl Judgments {
                 .resume_chain(member, GROUP_MAX + 1)
                 .await
                 .map_err(|error| for_sortie(&key, error))?;
-            transient |= chain_transient;
+            transient.extend(chain_transient);
             let fresh: Vec<Member> = chain
                 .into_iter()
                 .filter(|member| seen.insert(member.held.row.key.clone()))
@@ -939,8 +975,11 @@ impl Judgments {
             .await
     }
 
-    /// One held sortie as a judgment reads it now, and whether a port failed while reading it.
-    async fn member(&self, key: &SortieKey) -> Result<(Member, bool), RecordsError> {
+    /// One held sortie as a judgment reads it now, and the inputs a port could not read for it.
+    async fn member(
+        &self,
+        key: &SortieKey,
+    ) -> Result<(Member, BTreeSet<UnreadInput>), RecordsError> {
         let ports = &self.inner.parts.ports;
         let wanted = key.clone();
         let found = ports
@@ -988,8 +1027,8 @@ impl Judgments {
             }
         };
         let (root, port_failed) = match ports.reflights.root_of(key).await {
-            Ok(root) => (root.filter(|root| root != key), false),
-            Err(PortFailed) => (None, true),
+            Ok(root) => (root.filter(|root| root != key), BTreeSet::new()),
+            Err(PortFailed) => (None, BTreeSet::from([UnreadInput::ReinspectionFlights])),
         };
         let dir = ports
             .archive
@@ -1008,7 +1047,7 @@ impl Judgments {
         let ports = &self.inner.parts.ports;
         let (member, mut transient) = self.member(key).await?;
         let (chain, chain_transient) = self.resume_chain(member, RESUME_CHAIN_MAX).await?;
-        transient |= chain_transient;
+        transient.extend(chain_transient);
         let mut flights = Vec::new();
         let mut flights_total = 0;
         match ports.reflights.flights_of(key).await {
@@ -1020,7 +1059,7 @@ impl Judgments {
                     }
                     match self.member(flight).await {
                         Ok((mut flight, port_failed)) => {
-                            transient |= port_failed;
+                            transient.extend(port_failed);
                             flight.root = Some(sortie_ref(key));
                             flights.push(flight);
                         }
@@ -1029,7 +1068,9 @@ impl Judgments {
                     }
                 }
             }
-            Err(PortFailed) => transient = true,
+            Err(PortFailed) => {
+                transient.insert(UnreadInput::ReinspectionFlights);
+            }
         }
         let sources_key = ports.terrain.sources_key().await;
         Ok(self.snapshot(
@@ -1050,13 +1091,13 @@ impl Judgments {
         &self,
         member: Member,
         limit: usize,
-    ) -> Result<(Vec<Member>, bool), RecordsError> {
+    ) -> Result<(Vec<Member>, BTreeSet<UnreadInput>), RecordsError> {
         let (Some(upload), Some(sysid), Some(armed)) = (
             member.upload_id(),
             member.held.row.sysid,
             member.held.row.armed_at_ms,
         ) else {
-            return Ok((vec![member], false));
+            return Ok((vec![member], BTreeSet::new()));
         };
         let key = member.held.row.key.clone();
         let (before, after) = self
@@ -1067,18 +1108,18 @@ impl Judgments {
             .read(move |conn| resume_neighbours(conn, &key, sysid, armed, limit))
             .await
             .map_err(|error| unavailable(&error))?;
-        let mut transient = false;
+        let mut transient = BTreeSet::new();
         let mut earlier = Vec::new();
         for neighbour in &before {
             match self.sibling(neighbour, upload).await? {
                 Sibling::Same(sibling, port_failed) => {
-                    transient |= port_failed;
+                    transient.extend(port_failed);
                     earlier.push(*sibling);
                 }
                 Sibling::Gone => {}
                 Sibling::Other => break,
                 Sibling::Unknown => {
-                    transient = true;
+                    transient.insert(UnreadInput::FlownUpload);
                     break;
                 }
             }
@@ -1095,13 +1136,13 @@ impl Judgments {
             }
             match self.sibling(neighbour, upload).await? {
                 Sibling::Same(sibling, port_failed) => {
-                    transient |= port_failed;
+                    transient.extend(port_failed);
                     chain.push(*sibling);
                 }
                 Sibling::Gone => {}
                 Sibling::Other => break,
                 Sibling::Unknown => {
-                    transient = true;
+                    transient.insert(UnreadInput::FlownUpload);
                     break;
                 }
             }
@@ -1130,7 +1171,7 @@ impl Judgments {
         flights: Vec<Member>,
         flights_total: usize,
         sources_key: String,
-        transient: bool,
+        mut transient: BTreeSet<UnreadInput>,
     ) -> Snapshot {
         let parts = &self.inner.parts;
         let (kind, judged) = match judged {
@@ -1162,12 +1203,14 @@ impl Judgments {
             "sources": sources_key,
             "rtk_registered": rtk_registered,
         });
-        let transient = transient
-            || units
-                .iter()
-                .flatten()
-                .chain(&flights)
-                .any(Member::transient);
+        if units
+            .iter()
+            .flatten()
+            .chain(&flights)
+            .any(Member::transient)
+        {
+            transient.insert(UnreadInput::FlownUpload);
+        }
         Snapshot {
             kind,
             judged,
@@ -1227,6 +1270,7 @@ impl Judgments {
             input_key: input_key.to_owned(),
             computed_at_ms,
             body: Arc::from(body),
+            unread: BTreeSet::new(),
         }))
     }
 
@@ -1262,10 +1306,12 @@ impl Judgments {
             Some(Outcome::Judged {
                 body,
                 computed_at_ms,
+                unread,
             }) => Answer::Judged {
                 input_key,
                 computed_at_ms,
                 body,
+                unread,
             },
             Some(Outcome::Failed {
                 failed_at_ms,
@@ -1320,11 +1366,13 @@ impl Judgments {
             Some(reads) => Some(reads),
             None => read_materials(&snapshot).await,
         };
-        let mut ground_transient = false;
+        let mut unread = snapshot.transient.clone();
         let mut body = None;
         if let Some(reads) = reads {
-            let (inputs, transient) = self.inputs(&snapshot, reads).await;
-            ground_transient = transient;
+            let (inputs, ground_transient) = self.inputs(&snapshot, reads).await;
+            if ground_transient {
+                unread.insert(UnreadInput::Terrain);
+            }
             let engine = Arc::clone(&self.inner.parts.engine);
             let planner = Arc::clone(&self.inner.parts.ports.planner);
             let pool = Arc::clone(&self.inner.pool);
@@ -1346,12 +1394,13 @@ impl Judgments {
         let outcome = match body {
             Some(body) => {
                 let computed_at_ms = now_ms();
-                if unchanged && !snapshot.transient && !ground_transient {
+                if unchanged && unread.is_empty() {
                     self.keep(&snapshot, &body, computed_at_ms).await;
                 }
                 Outcome::Judged {
                     body,
                     computed_at_ms,
+                    unread,
                 }
             }
             None => {

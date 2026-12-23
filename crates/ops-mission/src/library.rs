@@ -17,9 +17,14 @@
 //!
 //! The library name is the plan's `name`. Renaming is a save; moving between folders is not.
 
+use std::num::NonZeroU32;
+
+use ops_api::Sysid;
+use ops_api::lineage;
 use serde::Serialize;
 use serde_json::json;
 use simi_http::{Actor, EventKind, record_audit};
+use simi_store::lineage::NodeKey;
 use simi_store::rusqlite::{self, OptionalExtension, Transaction, params};
 use simi_store::{Durability, MigrationSet, Store, StoreError};
 use utoipa::ToSchema;
@@ -244,6 +249,48 @@ impl Library {
         self.store
             .write(Durability::Normal, move |tx| {
                 insert_mission(tx, &key, &plan.name, folder.as_deref(), &revision)?;
+                record_audit(tx, &actor, CREATE, &target(&key), &audited)?;
+                read_mission(tx, &key)
+            })
+            .await
+    }
+
+    /// Stores `plan` as a new mission made to reinspect sortie `of` (spec REC-15): the mission,
+    /// its revision 1, the lineage edge `reinspects` from that revision to the sortie, and the
+    /// audit row commit together or not at all. `sysid` is the source sortie's vehicle.
+    pub async fn create_reinspection(
+        &self,
+        folder: Option<String>,
+        plan: MissionPlan,
+        of: lineage::Sortie,
+        sysid: Option<Sysid>,
+        actor: Actor,
+    ) -> Result<Mission, LibraryError> {
+        check_name(&plan.name).ok_or(LibraryError::InvalidName)?;
+        check_folder(folder.as_deref())?;
+        check_plan(&plan)?;
+        let key = MissionKey::fresh();
+        let first = lineage::MissionRevision::new(key.as_str(), NonZeroU32::MIN)
+            .expect("a library key names a mission revision");
+        let edge = lineage::Edge::reinspects(first, of.clone());
+        let child = NodeKey::parse(&edge.child().key()).expect("a revision node key parses");
+        let parent = NodeKey::parse(&edge.parent().key()).expect("a sortie node key parses");
+        let revision = revision_of(&plan, &actor);
+        let audited = json!({
+            "key": key.as_str(), "name": plan.name, "folder": folder, "revision": 1,
+            "reinspects": format!("{}.{}", of.device_id(), of.sortie_id()),
+            "sysid": sysid.map(Sysid::get),
+        });
+        self.store
+            .write(Durability::Normal, move |tx| {
+                insert_mission(tx, &key, &plan.name, folder.as_deref(), &revision)?;
+                simi_store::lineage::link(
+                    tx,
+                    &child,
+                    &parent,
+                    edge.relation().as_str(),
+                    revision.at,
+                )?;
                 record_audit(tx, &actor, CREATE, &target(&key), &audited)?;
                 read_mission(tx, &key)
             })
