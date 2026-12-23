@@ -56,6 +56,7 @@ use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 pub mod captures;
+pub mod judgment;
 
 pub const PREFIX: &str = "/api/ops/v1";
 pub const DEVICE: &str = "dx-0123456789ABCDEF";

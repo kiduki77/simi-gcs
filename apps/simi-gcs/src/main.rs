@@ -344,9 +344,28 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         ),
     );
     let world_packages = assembly::terrain::world_packages(store.clone(), &var, &terrain).await?;
-    let retrievals =
-        assembly::records::retrievals(&store, &var, &registry, &agent, &ops, filler.waker())
-            .await?;
+    let judgments = assembly::records::start_judgments(
+        &store,
+        &var,
+        &registry,
+        &catalog,
+        &ops,
+        &sortie_cache,
+        Arc::new(assembly::terrain::SortieGround {
+            terrain: terrain.clone(),
+            packages: world_packages.clone(),
+        }),
+    )
+    .await?;
+    let retrievals = assembly::records::retrievals(
+        &store,
+        &var,
+        &registry,
+        &agent,
+        &ops,
+        assembly::records::chained(filler.waker(), judgments.waker()),
+    )
+    .await?;
     let sortie_archives =
         assembly::records::sortie_archives(&store, &retrievals, &var, &registry, &catalog).await?;
     let records_tasks =
@@ -441,6 +460,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
             basemap: &basemap,
             inbox: &inbox,
             derived_cache: &sortie_cache,
+            judgments: &judgments,
             capability_facts: &capability_facts,
         },
         &web_dir,
@@ -522,6 +542,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     retention.stop().await;
     ops.recorder.flush().await;
     records_tasks.stop().await;
+    judgments.stop().await;
     filler.stop().await;
     if let Err(error) = sortie_cache.close().await {
         tracing::error!(%error, "sortie cache not closed cleanly");
@@ -879,6 +900,19 @@ async fn print_openapi() -> Result<(), Error> {
             .await?;
     let (sortie_cache, filler) =
         assembly::records::start_sortie_cache(&store, dir.path(), &registry, &ops).await?;
+    let judgments = assembly::records::start_judgments(
+        &store,
+        dir.path(),
+        &registry,
+        &catalog,
+        &ops,
+        &sortie_cache,
+        Arc::new(assembly::terrain::SortieGround {
+            terrain: terrain.clone(),
+            packages: world_packages.clone(),
+        }),
+    )
+    .await?;
     let inbox = Inbox::open(store.clone(), accounts.clone(), ops.recorder.clone()).await?;
     let backups = Backups::open(BackupParts::product(
         store.clone(),
@@ -963,6 +997,7 @@ async fn print_openapi() -> Result<(), Error> {
             basemap: &basemap,
             inbox: &inbox,
             derived_cache: &sortie_cache,
+            judgments: &judgments,
             capability_facts: &assembly::models::registry_facts(registry.clone(), agent.clone()),
         },
         dir.path(),
@@ -971,6 +1006,7 @@ async fn print_openapi() -> Result<(), Error> {
     drop(router);
     backups.stop().await;
     retention.stop().await;
+    judgments.stop().await;
     filler.stop().await;
     sortie_cache.close().await?;
     basemap.close().await?;

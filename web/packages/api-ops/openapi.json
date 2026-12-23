@@ -6908,6 +6908,361 @@
         ],
         "type": "object"
       },
+      "GroupJudgmentAnswer": {
+        "description": "`POST /sorties/judgments`.",
+        "oneOf": [
+          {
+            "properties": {
+              "computed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "input_key": {
+                "type": "string"
+              },
+              "judgment": {
+                "type": "object"
+              },
+              "members": {
+                "items": {
+                  "$ref": "#/components/schemas/GroupMemberNote"
+                },
+                "type": "array"
+              },
+              "state": {
+                "enum": [
+                  "judged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "computed_at_ms",
+              "judgment",
+              "members",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "input_key": {
+                "type": "string"
+              },
+              "members": {
+                "items": {
+                  "$ref": "#/components/schemas/GroupMemberNote"
+                },
+                "type": "array"
+              },
+              "started_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "started_at_ms",
+              "members",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "failed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "input_key": {
+                "type": "string"
+              },
+              "members": {
+                "items": {
+                  "$ref": "#/components/schemas/GroupMemberNote"
+                },
+                "type": "array"
+              },
+              "retried": {
+                "type": "boolean"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "failed_at_ms",
+              "retried",
+              "members",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "members": {
+                "items": {
+                  "$ref": "#/components/schemas/GroupMemberNote"
+                },
+                "type": "array"
+              },
+              "refusal": {
+                "$ref": "#/components/schemas/GroupRefusal"
+              },
+              "state": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "refusal",
+              "members",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GroupJudgmentRequest": {
+        "description": "`POST /sorties/judgments` body.",
+        "properties": {
+          "sorties": {
+            "items": {
+              "$ref": "#/components/schemas/SortieKeyRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sorties"
+        ],
+        "type": "object"
+      },
+      "GroupMemberNote": {
+        "description": "One chosen sortie of a group request, filled per request.",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "expanded_sortie_ids": {
+            "description": "The battery-resume siblings judged with it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reinspection_flights_not_in_group": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sortie_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "sortie_id",
+          "expanded_sortie_ids",
+          "reinspection_flights_not_in_group"
+        ],
+        "type": "object"
+      },
+      "GroupRefusal": {
+        "description": "Why a group is not judged together, in check order: the first failing check answers.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "group_too_small"
+                ],
+                "type": "string"
+              },
+              "minimum": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "minimum",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Checked on the chosen sorties, then again after resume expansion.",
+            "properties": {
+              "count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "group_too_large"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "limit",
+              "count",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "group_member_without_plan"
+                ],
+                "type": "string"
+              },
+              "sorties": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieKeyRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sorties",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "group_member_without_camera"
+                ],
+                "type": "string"
+              },
+              "sorties": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieKeyRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sorties",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "group_too_many_photos"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "limit",
+              "count",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "group_not_connected"
+                ],
+                "type": "string"
+              },
+              "sorties": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieKeyRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sorties",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "extent_m": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "group_too_wide"
+                ],
+                "type": "string"
+              },
+              "limit_m": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "limit_m",
+              "extent_m",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "group_oblique_mixed_with_nadir"
+                ],
+                "type": "string"
+              },
+              "sorties": {
+                "items": {
+                  "$ref": "#/components/schemas/SortieKeyRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "sorties",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "HealthReading": {
         "description": "Observed values.",
         "oneOf": [
@@ -16773,6 +17128,88 @@
         ],
         "type": "object"
       },
+      "SortieJudgmentAnswer": {
+        "description": "`GET /sorties/{device_id}/{sortie_id}/judgment`.",
+        "oneOf": [
+          {
+            "properties": {
+              "computed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "input_key": {
+                "type": "string"
+              },
+              "judgment": {
+                "type": "object"
+              },
+              "state": {
+                "enum": [
+                  "judged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "computed_at_ms",
+              "judgment",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "input_key": {
+                "type": "string"
+              },
+              "started_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "started_at_ms",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "failed_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "input_key": {
+                "type": "string"
+              },
+              "retried": {
+                "type": "boolean"
+              },
+              "state": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "input_key",
+              "failed_at_ms",
+              "retried",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "SortieKeyRef": {
         "description": "A sortie key as a request names it. It may not parse.",
         "properties": {
@@ -25450,6 +25887,66 @@
         "summary": "Imports a `.simisortie` file. Nothing is published before the signature and every entry\nverified; each sortie then commits on its own and answers its outcome."
       }
     },
+    "/api/ops/v1/sorties/judgments": {
+      "post": {
+        "operationId": "group_judgment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupJudgmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupJudgmentAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "422": {
+            "description": "sortie_keys_too_many, invalid_sortie_key"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/ops/v1/sorties/tracks": {
       "get": {
         "operationId": "sortie_tracks",
@@ -25935,6 +26432,74 @@
           },
           "404": {
             "description": "sortie_not_held"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "503": {
+            "description": "records_unavailable"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/ops/v1/sorties/{device_id}/{sortie_id}/judgment": {
+      "get": {
+        "operationId": "sortie_judgment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sortie_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SortieJudgmentAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "sortie_not_held"
+          },
+          "422": {
+            "description": "invalid_sortie_key"
           },
           "4XX": {
             "content": {

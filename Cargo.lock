@@ -3573,6 +3573,7 @@ dependencies = [
  "i_overlay",
  "kamadak-exif",
  "ops-api",
+ "rayon",
  "record-api",
  "serde",
  "serde_json",

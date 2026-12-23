@@ -191,6 +191,7 @@ mod tests {
         ("ops_sortie_calendar", "invalid_query"),
         ("ops_sortie_channel", "sortie_not_held"),
         ("ops_sortie_inefficiency", "sortie_not_held"),
+        ("ops_sortie_judgment", "sortie_not_held"),
         ("ops_sortie_tracks", "sortie_keys_empty"),
         ("ops_sortie_view", "sortie_not_held"),
         ("ops_terrain_clearance", "sortie_not_held"),

@@ -20,6 +20,8 @@ i_overlay = "9.3.0"
 # EXIF of capture photos (exposure, ISO, camera clock). BSD-2-Clause, no unsafe code.
 kamadak-exif = "0.6.1"
 ops-api = { path = "../ops-api" }
+# The judgment pool: one judgment runs its engine there, a panic stays in it. The line ops-mission uses.
+rayon = "1.12.0"
 record-api = { path = "../record-api" }
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: map tracks are kept pre-serialized and spliced into answers as is.

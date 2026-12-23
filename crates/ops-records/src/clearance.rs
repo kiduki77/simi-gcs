@@ -285,7 +285,7 @@ impl Ground {
     }
 
     /// Whether the answer may change while the sources stay the same.
-    fn transient(&self) -> bool {
+    pub(crate) fn transient(&self) -> bool {
         matches!(self, Ground::Offline | Ground::Unreadable)
     }
 }

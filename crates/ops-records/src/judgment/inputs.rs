@@ -108,6 +108,9 @@ pub struct JudgmentInputs {
     /// The vehicle's registry entry has RTK (sortie judgments only).
     pub rtk_registered: bool,
     pub reflights: Option<Reflights>,
+    /// The capture records name an orbit or facade profile. The site analyzer (G6-20) judges
+    /// those photos; here every geometric check answers `profile_not_supported`.
+    pub world_capture: bool,
 }
 
 impl JudgmentInputs {

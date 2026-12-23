@@ -134,6 +134,30 @@ pub fn review_routes(
         })
 }
 
+/// `GET /sorties/{device_id}/{sortie_id}/judgment` and `POST /sorties/judgments`, to nest under
+/// `/api/ops/v1`. The group judgment computes and writes no record, and a POST may not be an
+/// assistant read.
+pub fn judgment_routes(judgments: judgment::service::Judgments) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(judgment::http::sortie_judgment),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .route(
+            simi_http::handler!(judgment::http::group_judgment),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("computes, writes no record"),
+                assistant: AssistantClass::Forbidden,
+            },
+        )
+        .with_state(judgments)
+}
+
 /// `GET /patrols/{route_key}/runs`, `/runs/{device_id}/{sortie_id}` and `/compare`, to nest under
 /// `/api/ops/v1`. They read the index, the derived cache and the archive, and ask `context` for
 /// each candidate's plan card and `uploads` for the route's upload records. Nothing is written.

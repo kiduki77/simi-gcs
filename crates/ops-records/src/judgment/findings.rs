@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use super::answer::{FindingRow, MeasuredWhy, MissingInput, Unavailable};
 use super::capture_geometry::CaptureGeometry;
-use super::geometry::PlanLines;
 use super::ledger::{AreaCells, ClosedLedger, Layer};
 use super::photo_usability::{MIN_SHUTTER_ALT_M, Systematic};
 use super::py::py_round;
@@ -443,13 +442,13 @@ pub fn share_finding(geometry: &CaptureGeometry) -> Option<Finding> {
 )]
 pub fn sortie_findings(
     geometry: &CaptureGeometry,
-    lines: Option<&PlanLines>,
     camera_known: bool,
     blur: (UnjudgedReason, Option<Capability>),
     missing: usize,
     rugged: bool,
     available: &HashSet<Capability>,
     rtk_unused: bool,
+    profile_unsupported: bool,
 ) -> Vec<Finding> {
     let unjudged =
         |metric, reason, needs| Finding::sortie_unjudged(metric, reason, needs, available);
@@ -476,7 +475,7 @@ pub fn sortie_findings(
             Some(Capability::GimbalAttitude),
         ));
     }
-    if lines.is_some_and(|l| l.oblique() == Some(true)) {
+    if profile_unsupported {
         rows.push(unjudged(
             Metric::CameraTilt,
             UnjudgedReason::ProfileNotSupported,
