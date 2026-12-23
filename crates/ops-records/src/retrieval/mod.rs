@@ -161,6 +161,11 @@ impl RetrievalState {
         Self::ALL.into_iter().find(|state| state.as_str() == text)
     }
 
+    /// It stopped short of verified, and a start may resume it.
+    pub(crate) fn is_stopped(self) -> bool {
+        matches!(self, RetrievalState::Interrupted | RetrievalState::Failed)
+    }
+
     /// A person can still resume it, so it holds the sortie's one open slot.
     fn is_open(self) -> bool {
         matches!(
@@ -270,6 +275,8 @@ pub enum RetrievalTrigger {
     Manual,
     /// The auto watcher, after a landing.
     Landing,
+    /// The field analyser (G6-20), for the photos of a landed world capture.
+    FieldAnalysis,
 }
 
 impl RetrievalTrigger {
@@ -277,13 +284,27 @@ impl RetrievalTrigger {
         match self {
             RetrievalTrigger::Manual => "manual",
             RetrievalTrigger::Landing => "landing",
+            RetrievalTrigger::FieldAnalysis => "field_analysis",
         }
     }
 
     fn parse(text: &str) -> Option<Self> {
-        [RetrievalTrigger::Manual, RetrievalTrigger::Landing]
-            .into_iter()
-            .find(|trigger| trigger.as_str() == text)
+        [
+            RetrievalTrigger::Manual,
+            RetrievalTrigger::Landing,
+            RetrievalTrigger::FieldAnalysis,
+        ]
+        .into_iter()
+        .find(|trigger| trigger.as_str() == text)
+    }
+
+    /// A start no person made: it never takes a sortie a person owns, and resumes only what a
+    /// retry may cure.
+    fn is_automatic(self) -> bool {
+        matches!(
+            self,
+            RetrievalTrigger::Landing | RetrievalTrigger::FieldAnalysis
+        )
     }
 }
 
@@ -452,13 +473,19 @@ pub(crate) enum Starter {
     Landing {
         stopping: Arc<AtomicBool>,
     },
+    /// The field analyser, under the landing rules. Set once it is stopping, as for a landing.
+    Field {
+        stopping: Arc<AtomicBool>,
+    },
 }
 
 impl Starter {
     fn stopping(&self) -> bool {
         match self {
             Starter::Person(_) => false,
-            Starter::Landing { stopping } => stopping.load(Ordering::SeqCst),
+            Starter::Landing { stopping } | Starter::Field { stopping } => {
+                stopping.load(Ordering::SeqCst)
+            }
         }
     }
 }
@@ -585,7 +612,7 @@ impl Stop {
                 RetrievalTrigger::Manual => {
                     (RetrievalState::Failed, RetrievalReason::SortieChanged)
                 }
-                RetrievalTrigger::Landing => {
+                RetrievalTrigger::Landing | RetrievalTrigger::FieldAnalysis => {
                     (RetrievalState::Superseded, RetrievalReason::SortieChanged)
                 }
             },
@@ -775,6 +802,7 @@ impl Retrievals {
                 let trigger = match starter {
                     Starter::Person(_) => RetrievalTrigger::Manual,
                     Starter::Landing { .. } => RetrievalTrigger::Landing,
+                    Starter::Field { .. } => RetrievalTrigger::FieldAnalysis,
                 };
                 let plan = plan_job(tx, &key, sysid, origin, trigger, &offer, &chosen, now)?;
                 if let (Starter::Person(actor), Plan::Job { job, .. }) = (&starter, &plan) {
@@ -1450,6 +1478,44 @@ pub(crate) fn open_jobs(
         .into_iter()
         .map(|job| (job.key, job.generation, job.id))
         .collect())
+}
+
+/// A sortie's jobs as the field analyser waits on them, read in one go.
+#[derive(Debug, Clone)]
+pub(crate) struct PhotoJobs {
+    /// A person started, widened or cancelled a job of the sortie, or deleted it.
+    pub(crate) person_owned: bool,
+    /// The job `own` named, as stored.
+    pub(crate) own: Option<RetrievalJob>,
+    /// The sortie's newest job a person started, widened or cancelled.
+    pub(crate) person: Option<RetrievalJob>,
+    /// The sortie's open job, whoever started it.
+    pub(crate) open: Option<RetrievalJob>,
+}
+
+pub(crate) fn photo_jobs(
+    conn: &simi_store::rusqlite::Connection,
+    key: &SortieKey,
+    own: Option<i64>,
+) -> Result<PhotoJobs, StoreError> {
+    let person_owned = jobs::person_owned(conn, key)?;
+    let own = match own {
+        Some(id) => load(conn, id)?.map(|job| job.view()),
+        None => None,
+    };
+    let person = jobs::newest_person_job(conn, key)?.map(|job| job.view());
+    let open = open_job(conn, key)?.map(|job| job.view());
+    Ok(PhotoJobs {
+        person_owned,
+        own,
+        person,
+        open,
+    })
+}
+
+/// Whether an automatic start resumes a job stopped so: only when a retry may cure it.
+pub(crate) fn retry_may_cure(state: RetrievalState, reason: Option<RetrievalReason>) -> bool {
+    jobs::landing_resumes(state, reason)
 }
 
 /// The directories under `dir` whose names `parse` reads.

@@ -690,6 +690,7 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     let pause: PauseSlot = Arc::default();
     let deletions = Deletions::new(DeletionParts {
         retrievals: retrievals.clone(),
+        release_readers: None,
         after_commit: Some(after_commit(Arc::clone(&pause))),
     });
     let recorder = Recorder::spawn(store.clone());

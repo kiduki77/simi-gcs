@@ -1318,10 +1318,6 @@ async fn open(kept: Kept) -> Field {
     })
     .await
     .unwrap();
-    let deletions = Deletions::new(DeletionParts {
-        retrievals: retrievals.clone(),
-        after_commit: None,
-    });
     let registered = Arc::clone(&kept.registered);
     let settings = Arc::clone(&kept.settings);
     let analyses = FieldAnalyses::open(FieldAnalysisParts {
@@ -1352,6 +1348,15 @@ async fn open(kept: Kept) -> Field {
     })
     .await
     .unwrap();
+    let readers = analyses.clone();
+    let deletions = Deletions::new(DeletionParts {
+        retrievals: retrievals.clone(),
+        release_readers: Some(Arc::new(move |key: SortieKey| {
+            let readers = readers.clone();
+            Box::pin(async move { readers.release(&key).await })
+        })),
+        after_commit: None,
+    });
     let role = Arc::new(Mutex::new(Role::Operator));
     let api = Api::new(ApiContext::new(
         kept.store.clone(),

@@ -916,6 +916,7 @@ async fn retention_respects_unretrieved() {
     .unwrap();
     let deletions = Deletions::new(DeletionParts {
         retrievals: retrievals.clone(),
+        release_readers: None,
         after_commit: None,
     });
     let (records, _) = Api::new(ApiContext::new(w.store.clone(), Arc::new(Admin)))
