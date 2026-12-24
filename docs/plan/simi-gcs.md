@@ -1315,7 +1315,8 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
   - 촬영 중에 빈 곳을 찾아 같은 비행 안에서 재방문을 제안한다. 동반 컴퓨터의 촬영 스트림(G5 채널)과 `CaptureRecord` 실시간 판으로 `capture-quality`의 `Geometry` 단계를 돌리고 출처 `InFlight` 요청을 G4-34 `intake`에 넣는다.
   - 비행 중 임무 바꾸기는 G2-10의 비행 중 업로드 거부 규칙을 바꾸는 안전 결정이 먼저다. 그 결정 없이는 착륙 뒤 재방문만 한다. G6-20 뒤에 만든다.
 - **검증.** 안전·계약. `inflight_proposal_requires_operator_approval`, `inflight_append_refused_without_safety_decision`.
-- **끝.** SITL에서 일부러 끊은 트리거 구간이 비행 중 제안으로 나오고, 승인하면 덧붙인 경유점을 관찰자가 본다.
+- 비행 중 업로드 거부(명세 결정 2)는 바꾸지 않는다(사용자 결정 2026-12-24). 비행 중에는 분석, 제안, 승인까지만 하고 업로드는 착륙 뒤 같은 방문 안에서 한다. 비행 중 덧붙이기가 필요해지면 따로 계획 단위로 만든다.
+- **끝.** SITL에서 일부러 끊은 트리거 구간이 비행 중 제안으로 나오고, 비행 중 승인한 임무가 착륙 뒤 같은 방문에서 올라가 관찰자가 그 경유점을 본다.
 
 ## G5. 카탈로그, 플릿, 배포, 설정 마법사
 
