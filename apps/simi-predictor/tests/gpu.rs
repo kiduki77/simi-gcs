@@ -160,9 +160,44 @@ fn onnx_export_matches_pytorch_scores() {
 #[ignore = "needs the sim PC GPU and SIMI_PREDICTOR_MODELS"]
 fn models_load_with_cpu_fallback_disabled() {
     let models = pinned_models();
-    for name in MODELS {
-        if let Err(error) = simi_predictor::session::cuda_session(&models.join(name)) {
-            panic!("{name} does not load on CUDA alone: {error}");
+    let table = PredictorParams::v1();
+    // 5472 x 3648 pistachio photos: the long edge is the width.
+    for level in &table.levels {
+        let width = i64::from(level.long_edge_px / 14 * 14);
+        let height = i64::from(level.long_edge_px * 3648 / 5472 / 14 * 14);
+        let views = i64::from(level.views_per_chunk);
+        let dims: [(&str, &[(&str, i64)]); 3] = [
+            (
+                "dino.onnx",
+                &[("views", views), ("height", height), ("width", width)],
+            ),
+            (
+                "backbone.onnx",
+                &[
+                    ("views", views),
+                    ("rows", height / 14),
+                    ("columns", width / 14),
+                ],
+            ),
+            (
+                "head.onnx",
+                &[
+                    ("regions", 7),
+                    ("views", i64::from(table.max_views_per_region)),
+                ],
+            ),
+        ];
+        for (name, dims) in dims {
+            if let Err(error) = simi_predictor::session::cuda_session(&models.join(name), dims) {
+                panic!(
+                    "{name} at {} px does not load on CUDA alone: {error}",
+                    level.long_edge_px
+                );
+            }
         }
     }
+    assert!(
+        simi_predictor::session::cuda_session(&models.join("backbone.onnx"), &[]).is_err(),
+        "without the dimensions the shape nodes need the CPU, and the fallback is off"
+    );
 }
