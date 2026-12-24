@@ -595,6 +595,19 @@ pub(crate) fn rehearsal_messages(
     Box::pin(batches.flatten())
 }
 
+/// Each vehicle's in-flight analysis whose state differs from the one this connection last sent
+/// for it, as `records` `in_flight_analysis_progress`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "G4-35 frozen tests; the implementation wires it")
+)]
+pub(crate) fn in_flight_messages(
+    book: watch::Receiver<ops_records::in_flight::InFlightBook>,
+) -> BoxStream<'static, Message> {
+    drop(book);
+    todo!("G4-35: in-flight progress frames")
+}
+
 /// Each field analysis whose state differs from the one this connection last sent for it, as
 /// `records` `field_analysis_progress`, and every one this process moved on connect.
 fn field_analysis_messages(
