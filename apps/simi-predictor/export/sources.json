@@ -1,0 +1,33 @@
+{
+  "openflyscan": {
+    "repo": "https://github.com/mistletoe235/OpenFlyScan.git",
+    "commit": "c58f83e1ab7466868afc1bc726e67f180a96773a",
+    "license": "Apache-2.0",
+    "files": {
+      "weights/quality_predictor.pt": "b91a61a841f978c895431a2cac3aa609da6aaf0cf7ec352ca4f8b0dc93692824",
+      "examples/quality_predictor/expo_west_sample_inputs.npz": "983a3f8c09e28ee8b4d99290703855836a7d4aaa1fc3b0633607675a7df6f3bc",
+      "examples/quality_predictor/expo_west_sample_scores.npy": "b2298f72b5a7728859185f664dc74ec4bfe38690030c410c69829f363001b96a"
+    }
+  },
+  "pi3": {
+    "repo": "https://github.com/yyfz/Pi3.git",
+    "commit": "a65e87ee9fb84ee4fd7a15ff8d8a26d16119da99",
+    "license": "BSD-2-Clause (code)"
+  },
+  "pi3x_weights": {
+    "hf_repo": "yyfz233/Pi3X",
+    "revision": "bb1deea4d7423de5b30691739cb451a3f57dc1d5",
+    "file": "model.safetensors",
+    "sha256": "69972d6e1c4492cb4d737a84fe940e357087d81c52f5c9b7c160b49c1f41669a",
+    "license": "CC-BY-NC-4.0",
+    "note": "Public base Pi3X (user decision 2026-12-24). The OpenFlyScan head was trained on UAVFF3D fine-tuned Pi3X features, which have no public pinned source."
+  },
+  "pistachio": {
+    "zenodo_record": 7271542,
+    "license": "CC-BY-4.0",
+    "files": {
+      "images_nadir_RGB.zip": "md5:e6d3aaf277c47cbfefe5a1d96d98bebf",
+      "images_oblique_RGB.zip": "md5:00c684f12447e6664d9725a980fcd4d6"
+    }
+  }
+}
