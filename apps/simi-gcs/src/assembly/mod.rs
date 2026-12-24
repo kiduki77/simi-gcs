@@ -361,6 +361,7 @@ pub fn assemble(
                     vehicle_ai: ai_control.vehicle_ai.clone(),
                     rehearsals: rehearsals.subscribe(),
                     field_analyses: field.analyses.subscribe(),
+                    in_flight: field.in_flight.subscribe(),
                     notices: inbox.notices(),
                     accounts: accounts.clone(),
                 },
@@ -495,6 +496,10 @@ pub fn assemble(
         .nest(
             OPS_API,
             ops_records::field_analysis_routes(field.analyses.clone()),
+        )
+        .nest(
+            OPS_API,
+            ops_records::in_flight_routes(field.in_flight.clone()),
         )
         .nest(
             OPS_API,

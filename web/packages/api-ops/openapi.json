@@ -2061,6 +2061,37 @@
           }
         ]
       },
+      "CellCounts": {
+        "properties": {
+          "covered": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gap": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_flown": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "covered",
+          "gap",
+          "unknown",
+          "not_flown"
+        ],
+        "type": "object"
+      },
       "CellQuality": {
         "additionalProperties": false,
         "properties": {
@@ -8011,6 +8042,196 @@
           "properties"
         ],
         "type": "object"
+      },
+      "InFlightAnalysis": {
+        "description": "A vehicle's newest flight as this process saw it.",
+        "properties": {
+          "armed_at_ms": {
+            "description": "Unix milliseconds of the arm this process saw.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "cells": {
+            "$ref": "#/components/schemas/CellCounts"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/InFlightNote"
+            },
+            "type": "array"
+          },
+          "quality_map": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QualityMap",
+                "description": "Judged cells only."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InFlightReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InFlightRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shutters": {
+            "$ref": "#/components/schemas/ShutterCounts"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InFlightState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sysid",
+          "armed_at_ms",
+          "state",
+          "shutters",
+          "cells",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "InFlightNote": {
+        "oneOf": [
+          {
+            "properties": {
+              "count": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "shutters_lost"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "count",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "pose_confidence_low"
+                ],
+                "type": "string"
+              },
+              "skipped": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "skipped",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "frames": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "feed_lagged"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "frames",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "InFlightReason": {
+        "enum": [
+          "arm_not_seen",
+          "auto_off",
+          "mission_unknown",
+          "no_capture",
+          "reshoot_mission",
+          "trigger_not_distance",
+          "site_unknown",
+          "ground_unknown",
+          "no_shutter_feed",
+          "fc_rebooted",
+          "too_many_shutters",
+          "capture_end_not_seen",
+          "nothing_judged"
+        ],
+        "type": "string"
+      },
+      "InFlightRequest": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ReshootRequestId"
+          },
+          "intake": {
+            "$ref": "#/components/schemas/IntakeState"
+          },
+          "targets": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "targets",
+          "intake"
+        ],
+        "type": "object"
+      },
+      "InFlightState": {
+        "enum": [
+          "waiting_capture",
+          "capturing",
+          "proposed",
+          "no_reshoot_needed",
+          "not_analysable"
+        ],
+        "type": "string"
       },
       "InefficiencyAnswer": {
         "oneOf": [
@@ -17265,6 +17486,31 @@
           "point"
         ],
         "type": "string"
+      },
+      "ShutterCounts": {
+        "properties": {
+          "counted": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lost": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "received": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "received",
+          "counted",
+          "lost"
+        ],
+        "type": "object"
       },
       "SignerTrust": {
         "enum": [
@@ -29075,6 +29321,64 @@
           }
         ],
         "summary": "Ends an identity conflict (spec A-15) by trusting `board` as `sysid`. The board must be one a\nlink hearing the sysid reported, as `boards` lists it."
+      }
+    },
+    "/api/ops/v1/vehicles/{sysid}/in-flight-analysis": {
+      "get": {
+        "operationId": "in_flight_analysis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InFlightAnalysis"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_sysid"
+          },
+          "404": {
+            "description": "in_flight_analysis_not_found"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The vehicle's newest in-flight analysis in this process."
       }
     },
     "/api/ops/v1/vehicles/{sysid}/messages": {

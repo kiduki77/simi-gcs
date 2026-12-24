@@ -1904,6 +1904,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/vehicles/{sysid}/in-flight-analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The vehicle's newest in-flight analysis in this process. */
+        get: operations["in_flight_analysis"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/vehicles/{sysid}/messages": {
         parameters: {
             query?: never;
@@ -2908,6 +2925,16 @@ export interface components {
             kind: "time";
             /** Format: double */
             s: number;
+        };
+        CellCounts: {
+            /** Format: int32 */
+            covered: number;
+            /** Format: int32 */
+            gap: number;
+            /** Format: int32 */
+            not_flown: number;
+            /** Format: int32 */
+            unknown: number;
         };
         CellQuality: {
             /**
@@ -4709,6 +4736,51 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @description A vehicle's newest flight as this process saw it. */
+        InFlightAnalysis: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the arm this process saw.
+             */
+            armed_at_ms: number;
+            cells: components["schemas"]["CellCounts"];
+            notes: components["schemas"]["InFlightNote"][];
+            quality_map?: components["schemas"]["QualityMap"] | null;
+            reason?: components["schemas"]["InFlightReason"] | null;
+            request?: components["schemas"]["InFlightRequest"] | null;
+            shutters: components["schemas"]["ShutterCounts"];
+            state: components["schemas"]["InFlightState"];
+            /** Format: int32 */
+            sysid: number;
+            /** Format: int64 */
+            upload_id?: number | null;
+        };
+        InFlightNote: {
+            /** Format: int32 */
+            count: number;
+            /** @enum {string} */
+            kind: "shutters_lost";
+        } | {
+            /** @enum {string} */
+            kind: "pose_confidence_low";
+            /** Format: int32 */
+            skipped: number;
+        } | {
+            /** Format: int64 */
+            frames: number;
+            /** @enum {string} */
+            kind: "feed_lagged";
+        };
+        /** @enum {string} */
+        InFlightReason: "arm_not_seen" | "auto_off" | "mission_unknown" | "no_capture" | "reshoot_mission" | "trigger_not_distance" | "site_unknown" | "ground_unknown" | "no_shutter_feed" | "fc_rebooted" | "too_many_shutters" | "capture_end_not_seen" | "nothing_judged";
+        InFlightRequest: {
+            id: components["schemas"]["ReshootRequestId"];
+            intake: components["schemas"]["IntakeState"];
+            /** Format: int32 */
+            targets: number;
+        };
+        /** @enum {string} */
+        InFlightState: "waiting_capture" | "capturing" | "proposed" | "no_reshoot_needed" | "not_analysable";
         InefficiencyAnswer: {
             /** Format: double */
             airborne_s: number;
@@ -7579,6 +7651,14 @@ export interface components {
         };
         /** @enum {string} */
         ShapeKind: "polygon" | "polyline" | "point";
+        ShutterCounts: {
+            /** Format: int32 */
+            counted: number;
+            /** Format: int32 */
+            lost: number;
+            /** Format: int32 */
+            received: number;
+        };
         /** @enum {string} */
         SignerTrust: "own" | "accepted";
         SimEvent: {
@@ -14769,6 +14849,59 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    in_flight_analysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sysid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InFlightAnalysis"];
+                };
+            };
+            /** @description invalid_sysid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description in_flight_analysis_not_found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

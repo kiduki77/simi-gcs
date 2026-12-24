@@ -53,6 +53,7 @@ use ops_records::cache::CacheFill;
 use ops_records::check::ArchiveCheckProgress;
 use ops_records::delete::{DeletionBook, SortieDeleted};
 use ops_records::field_analysis::{FieldAnalysisBook, FieldAnalysisProgress, FieldState};
+use ops_records::in_flight::{InFlightAnalysisProgress, InFlightBook, InFlightState};
 use ops_records::judgment::service::JudgmentReady;
 use ops_records::retrieval::{RetrievalBook, RetrievalJob, RetrievalReason, RetrievalState};
 use ops_vehicle::Fences;
@@ -121,6 +122,9 @@ pub enum RecordsMessage {
     FieldAnalysisProgress(FieldAnalysisProgress),
     /// A capture judgment finished, once per computation.
     SortieJudgmentReady(JudgmentReady),
+    /// A vehicle's in-flight analysis whose state changed, and every one this process holds on
+    /// connect.
+    InFlightAnalysisProgress(InFlightAnalysisProgress),
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -242,6 +246,7 @@ struct Frames {
     vehicle_ai: watch::Receiver<VehicleAiBook>,
     rehearsals: watch::Receiver<RehearsalBook>,
     field_analyses: watch::Receiver<FieldAnalysisBook>,
+    in_flight: watch::Receiver<InFlightBook>,
 }
 
 /// A new subscription to the finished judgments, one per connection.
@@ -272,6 +277,7 @@ pub struct Feeds {
     pub vehicle_ai: watch::Receiver<VehicleAiBook>,
     pub rehearsals: watch::Receiver<RehearsalBook>,
     pub field_analyses: watch::Receiver<FieldAnalysisBook>,
+    pub in_flight: watch::Receiver<InFlightBook>,
     /// The inbox's published notices, filtered per connection by its user's role and
     /// preferences.
     pub notices: watch::Receiver<NoticeBook>,
@@ -325,6 +331,7 @@ pub fn routes(
         vehicle_ai: feeds.vehicle_ai,
         rehearsals: feeds.rehearsals,
         field_analyses: feeds.field_analyses,
+        in_flight: feeds.in_flight,
     };
     let state = StreamState {
         frames,
@@ -597,15 +604,27 @@ pub(crate) fn rehearsal_messages(
 
 /// Each vehicle's in-flight analysis whose state differs from the one this connection last sent
 /// for it, as `records` `in_flight_analysis_progress`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "G4-35 frozen tests; the implementation wires it")
-)]
 pub(crate) fn in_flight_messages(
-    book: watch::Receiver<ops_records::in_flight::InFlightBook>,
+    mut book: watch::Receiver<InFlightBook>,
 ) -> BoxStream<'static, Message> {
-    drop(book);
-    todo!("G4-35: in-flight progress frames")
+    book.mark_changed();
+    let sent: BTreeMap<u8, InFlightState> = BTreeMap::new();
+    let batches = stream::unfold((book, sent), |(mut book, mut sent)| async move {
+        book.changed().await.ok()?;
+        let mut batch = Vec::new();
+        for (sysid, analysis) in book.borrow_and_update().iter() {
+            if sent.insert(*sysid, analysis.state) == Some(analysis.state) {
+                continue;
+            }
+            let message = GcsStreamMessage::Records(RecordsMessage::InFlightAnalysisProgress(
+                InFlightAnalysisProgress::of(analysis),
+            ));
+            let text = serde_json::to_string(&message).expect("an in-flight analysis serializes");
+            batch.push(Message::Text(text.into()));
+        }
+        Some((stream::iter(batch), (book, sent)))
+    });
+    Box::pin(batches.flatten())
 }
 
 /// Each field analysis whose state differs from the one this connection last sent for it, as
@@ -930,6 +949,7 @@ fn connection(
         vehicle_ai,
         rehearsals,
         field_analyses,
+        in_flight,
     } = frames;
     snapshot.mark_changed();
     fences.mark_changed();
@@ -1020,7 +1040,10 @@ fn connection(
                                                                                     ),
                                                                                     stream::select(
                                                                                         field_analysis_messages(field_analyses),
-                                                                                        notices,
+                                                                                        stream::select(
+                                                                                            in_flight_messages(in_flight),
+                                                                                            notices,
+                                                                                        ),
                                                                                     ),
                                                                                 ),
                                                                             ),
@@ -1230,6 +1253,8 @@ pub(crate) mod tests {
         std::mem::forget(rehearsals_tx);
         let (field_tx, field_analyses) = watch::channel(FieldAnalysisBook::new());
         std::mem::forget(field_tx);
+        let (in_flight_tx, in_flight) = watch::channel(InFlightBook::new());
+        std::mem::forget(in_flight_tx);
         Frames {
             snapshot,
             fences,
@@ -1253,6 +1278,7 @@ pub(crate) mod tests {
             vehicle_ai,
             rehearsals,
             field_analyses,
+            in_flight,
         }
     }
 

@@ -19,9 +19,9 @@ use ops_mission::plan::{MissionIntent, MissionItem, MissionPlan};
 use ops_mission::reshoot::{Arrival, IntakeError, ReshootIntake, ReshootStatus};
 use ops_mission::survey::capture_manifest::CaptureManifest;
 use ops_mission::survey::profiles::ProfileTag;
-use ops_mission::survey::world_capture::{CapturePath, CaptureProfile};
+use ops_mission::survey::world_capture::{CapturePath, CaptureProfile, WorldCaptureStep};
 use ops_mission::terrain::{Elevation, Terrain};
-use ops_mission::upload::{MissionAtArm, mission_at_arm, upload_capture};
+use ops_mission::upload::{HeldUpload, MissionAtArm, mission_at_arm, upload_capture};
 use ops_mission::vworld::Spatial;
 use ops_mission::world_import::WorldPackages;
 use ops_records::Retrievals;
@@ -33,6 +33,7 @@ use ops_records::field_analysis::{
     ReshootBasis, ReshootCamera, ReshootExposure, ReshootRequest, ReshootSink, SinkAnswer,
     SortiePart,
 };
+use ops_records::in_flight::InFlightAnalyses;
 use simi_geo::raster::{Bounds, Grid, bilinear};
 use simi_geo::{LonLat, ValidPolygon};
 use simi_http::BoxFuture;
@@ -74,11 +75,13 @@ pub struct FieldParts<'a> {
 }
 
 /// One per process: the kept V-World layers, the reshoot intake and decisions, and the field
-/// analyser that files into that intake.
+/// and in-flight analysers that file into that intake.
 pub struct FieldDomain {
     pub spatial: Spatial,
     pub reshoots: Reshoots,
     pub analyses: FieldAnalyses,
+    /// The in-flight analyser (G4-35), filing into the same intake.
+    pub in_flight: InFlightAnalyses,
 }
 
 /// Opens the analyser: an unfinished row of the last run is moved on, every work directory is
@@ -101,20 +104,24 @@ pub async fn open(parts: FieldParts<'_>) -> Result<FieldDomain, StoreError> {
         limit: Arc::new(super::ops::SettingsAltitudeLimit::new(settings.clone())),
     });
     let pin = ColmapPin::parse(PIN).expect("the shipped COLMAP pin parses");
+    let plans = Arc::new(UploadPlans {
+        store: parts.store.clone(),
+        library,
+        intake: reshoots.intake.clone(),
+    });
+    let ground: Arc<dyn FieldGround> = Arc::new(TerrainGround(parts.terrain.clone()));
+    let sink: Arc<dyn ReshootSink> = Arc::new(FieldReshootSink::new(reshoots.intake.clone()));
+    let settings = settings_feed(settings).await;
     let analyses = FieldAnalyses::open(FieldAnalysisParts {
         store: parts.store.clone(),
         retrievals: parts.retrievals.clone(),
         guard: parts.ops.guard.clone(),
         registered: super::records::registered(parts.registry),
         context: parts.sortie_archives.context(),
-        plans: Arc::new(UploadPlans {
-            store: parts.store.clone(),
-            library,
-            intake: reshoots.intake.clone(),
-        }),
-        ground: Arc::new(TerrainGround(parts.terrain.clone())),
+        plans: Arc::clone(&plans) as Arc<dyn FieldPlans>,
+        ground: Arc::clone(&ground),
         machine: Arc::new(HostMachine::detect().await),
-        sink: Arc::new(FieldReshootSink::new(reshoots.intake.clone())),
+        sink: Arc::clone(&sink),
         runner: Arc::new(ColmapRunner),
         predictor: None,
         colmap: ColmapInstall::under(
@@ -123,15 +130,27 @@ pub async fn open(parts: FieldParts<'_>) -> Result<FieldDomain, StoreError> {
         ),
         work_root: parts.var.join("field-analysis"),
         gcs_id: parts.identity.gcs_id().to_owned(),
-        settings: settings_feed(settings).await,
+        settings: Arc::clone(&settings),
         clock: Arc::new(SystemClock),
         on_state: None,
     })
     .await?;
+    let in_flight = super::in_flight::start(
+        super::in_flight::InFlightWiring {
+            store: parts.store.clone(),
+            plans: Arc::clone(&plans),
+            ground: Arc::clone(&ground),
+            sink: Arc::clone(&sink),
+            gcs_id: parts.identity.gcs_id().to_owned(),
+            settings: Arc::clone(&settings),
+        },
+        &parts.ops.manager,
+    );
     Ok(FieldDomain {
         spatial,
         reshoots,
         analyses,
+        in_flight,
     })
 }
 
@@ -201,25 +220,40 @@ impl ReshootSink for FieldReshootSink {
 }
 
 /// A sortie's capture as this GCS's upload records and mission library tell it.
-struct UploadPlans {
+pub(super) struct UploadPlans {
     store: Store,
     library: Library,
     intake: ReshootIntake,
 }
 
+/// The upload a vehicle held when it armed and the first world capture it flies.
+pub(super) enum Flown {
+    NoCapture,
+    Capture(Box<FlownCapture>),
+}
+
+pub(super) struct FlownCapture {
+    pub(super) held: HeldUpload,
+    /// The step of the flown revision that planned the capture's sortie.
+    pub(super) step: WorldCaptureStep,
+    pub(super) plan: CapturePlan,
+}
+
 impl FieldPlans for UploadPlans {
     fn of_sortie(&self, sysid: Sysid, armed_at_ms: i64, _: i64) -> BoxFuture<'_, FieldPlan> {
         Box::pin(async move {
-            self.plan(sysid, armed_at_ms)
-                .await
-                .unwrap_or(FieldPlan::Unknown)
+            match self.flown(sysid, armed_at_ms).await {
+                Some(Flown::NoCapture) => FieldPlan::NoCapture,
+                Some(Flown::Capture(flown)) => FieldPlan::Capture(Box::new(flown.plan)),
+                None => FieldPlan::Unknown,
+            }
         })
     }
 }
 
 impl UploadPlans {
     /// `None` when a record, the revision it names, or its site cannot be read.
-    async fn plan(&self, sysid: Sysid, armed_at_ms: i64) -> Option<FieldPlan> {
+    pub(super) async fn flown(&self, sysid: Sysid, armed_at_ms: i64) -> Option<Flown> {
         let unreadable = |error: &StoreError| tracing::warn!(%error, "upload records unreadable");
         let held = match mission_at_arm(&self.store, sysid, armed_at_ms)
             .await
@@ -227,7 +261,7 @@ impl UploadPlans {
             .ok()?
         {
             MissionAtArm::Uploaded(held) => held,
-            MissionAtArm::NoUpload => return Some(FieldPlan::NoCapture),
+            MissionAtArm::NoUpload => return Some(Flown::NoCapture),
             MissionAtArm::Unknown => return None,
         };
         let capture = upload_capture(&self.store, held.id)
@@ -236,7 +270,7 @@ impl UploadPlans {
             .ok()??;
         // A lane that flies two world captures in one sortie is analysed as its first.
         let Some(manifest) = capture.into_iter().next() else {
-            return Some(FieldPlan::NoCapture);
+            return Some(Flown::NoCapture);
         };
         let key = MissionKey::parse(&held.library_key)?;
         let revision = self
@@ -247,7 +281,8 @@ impl UploadPlans {
                 tracing::warn!(?error, upload_id = held.id, "flown revision unreadable");
             })
             .ok()?;
-        let path = capture_path(&revision.plan, &manifest)?;
+        let step = capture_step(&revision.plan, &manifest)?.clone();
+        let path = step.path.as_ref()?;
         let site = ValidPolygon::from_ring(
             path.planned_for
                 .site
@@ -274,7 +309,7 @@ impl UploadPlans {
             Some(request) => self.intake.round_of(request).await.ok()?,
             None => None,
         };
-        Some(FieldPlan::Capture(Box::new(CapturePlan {
+        let plan = CapturePlan {
             upload_id: held.id,
             site,
             basis: basis(path, &manifest),
@@ -290,23 +325,44 @@ impl UploadPlans {
                 .contains(&ProfileTag::QualityGuidedRevisit),
             reshoot_round,
             intent_digest: manifest.intent_digest,
-        })))
+        };
+        Some(Flown::Capture(Box::new(FlownCapture { held, step, plan })))
     }
 }
 
-/// The planned world capture of `plan` the manifest was made for.
-fn capture_path<'a>(plan: &'a MissionPlan, manifest: &CaptureManifest) -> Option<&'a CapturePath> {
-    plan.head
+/// The planned world capture step of `plan` the manifest was made for: the one flying its
+/// sortie, or any step of its path when none says.
+fn capture_step<'a>(
+    plan: &'a MissionPlan,
+    manifest: &CaptureManifest,
+) -> Option<&'a WorldCaptureStep> {
+    let mut steps = plan
+        .head
         .iter()
         .chain(plan.lanes.iter().flat_map(|lane| lane.steps.iter()))
         .chain(plan.tail.iter())
         .filter_map(|step| match &step.item {
             MissionItem::Intent {
                 intent: MissionIntent::WorldCapture(capture),
-            } => capture.path.as_ref(),
+            } => Some(capture.as_ref()),
             _ => None,
         })
-        .find(|path| path.manifest.intent_digest == manifest.intent_digest)
+        .filter(|capture| {
+            capture
+                .path
+                .as_ref()
+                .is_some_and(|path| path.manifest.intent_digest == manifest.intent_digest)
+        });
+    let sortie = manifest.sortie.map_or(0, |of| of.index);
+    let first = steps.next()?;
+    if first.sortie == sortie {
+        return Some(first);
+    }
+    Some(
+        steps
+            .find(|capture| capture.sortie == sortie)
+            .unwrap_or(first),
+    )
 }
 
 fn basis(path: &CapturePath, manifest: &CaptureManifest) -> ReshootBasis {
