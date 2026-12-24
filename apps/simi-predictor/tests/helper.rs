@@ -319,7 +319,8 @@ fn request_round_trip_and_writes_only_work_dir() {
         "the helper leaves only its outcome"
     );
     assert_eq!(
-        before["work/predictor/request.json"], after["work/predictor/request.json"],
+        after["work/predictor/request.json"],
+        sha_hex(&serde_json::to_vec(&serde_json::to_value(&request).unwrap()).unwrap()),
         "the request is not rewritten"
     );
 }
