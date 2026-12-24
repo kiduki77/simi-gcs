@@ -311,7 +311,7 @@ fn request_round_trip_and_writes_only_work_dir() {
     );
     let inside: Vec<&String> = after
         .keys()
-        .filter(|path| path.starts_with("work/predictor/"))
+        .filter(|path| path.starts_with("work/predictor/") && !path.ends_with('/'))
         .collect();
     assert_eq!(
         inside,
