@@ -76,7 +76,7 @@ def main():
     fixture = {"views": int(mask.shape[1]), "regions": regions, "total": [short_float(v) for v in want]}
     path = CRATE / "tests/fixtures/expo_west.json"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps(fixture, separators=(",", ":")) + "\n")
+    path.write_text(json.dumps(fixture, separators=(",", ":")) + "\n", newline="\n")
     print(f"wrote {out} and {path}")
 
 
