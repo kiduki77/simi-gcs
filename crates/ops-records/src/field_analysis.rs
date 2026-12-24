@@ -408,6 +408,10 @@ pub type FieldPredictor = Arc<dyn PredictorRunner>;
 pub trait PredictorRunner: Send + Sync + 'static {
     /// The resolution ladder, largest first.
     fn levels(&self) -> &[PredictorLevel];
+    /// The helper the steps name. The default is a bare name, which no product runner starts.
+    fn executable(&self) -> PathBuf {
+        PathBuf::from("simi-predictor")
+    }
     fn start(&self, step: PredictorStep) -> Result<Box<dyn SfmChild>, SfmStartError>;
     /// `<dir>/outcome.json`, read up to its byte cap and parsed.
     fn outcome(&self, dir: &Path) -> Result<PredictorOutcome, SfmReadError>;

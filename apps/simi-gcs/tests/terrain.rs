@@ -71,6 +71,7 @@ fn cached_tiles_answer_and_missing_ones_say_why() {
                     "max_time_s": 600.0,
                     "alt_agl_m": [20.0, 120.0],
                 },
+                "predictor": true,
             },
         })
     );

@@ -9,7 +9,14 @@
 //! writes `<dir>/outcome.json` ([`capture_quality::PredictorOutcome`]). It exits 0 only for `ok`.
 //! It writes nothing outside `<dir>`.
 
+pub mod chunks;
+pub mod features;
+pub mod geometry;
 pub mod head;
+pub mod helper;
+pub mod photo;
+pub mod request;
+pub mod run;
 pub mod session;
 
 pub use capture_quality::{PredictorOutcome, PredictorRequest};

@@ -298,6 +298,14 @@ pub struct FieldAnalysisSettings {
     pub time_budget_s: u32,
     /// What a reshoot request this GCS files may ask of one flight.
     pub reshoot: ReshootBudgetSettings,
+    /// Run the learned quality predictor on a GPU machine (G6-21). A document saved before it
+    /// existed reads `true`.
+    #[serde(default = "predictor_on")]
+    pub predictor: bool,
+}
+
+fn predictor_on() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -326,6 +334,7 @@ impl Default for FieldAnalysisSettings {
                 max_time_s: analyser.reshoot.max_time_s,
                 alt_agl_m: [analyser.reshoot.alt_agl_m.0, analyser.reshoot.alt_agl_m.1],
             },
+            predictor: analyser.predictor,
         }
     }
 }
@@ -336,6 +345,7 @@ impl FieldAnalysisSettings {
         let mut analyser = ops_records::field_analysis::FieldAnalysisSettings {
             auto: self.auto,
             time_budget_s: self.time_budget_s,
+            predictor: self.predictor,
             ..Default::default()
         };
         analyser.reshoot.max_images = self.reshoot.max_images;

@@ -1,0 +1,13 @@
+# ONNX Runtime that the predictor helper (G6-21) loads. The installer puts it beside
+# simi-predictor.exe under <install>/tools/predictor/, with the CUDA 12 and cuDNN 9 libraries the
+# CUDA execution provider loads, and the models under <install>/tools/predictor/models/. The model
+# pins live in crates/capture-quality/predictor@1.toml, not here.
+# Release https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2 archive:
+# onnxruntime-win-x64-gpu-1.23.2.zip e77afdbbc2b8cb6da4e5a50d89841b48c44f3e47dce4fb87b15a2743786d0bb9
+version 1.23.2
+onnxruntime.dll c6025322130f27a72dca766fd006d9dd0617b74e576e70f4c8c30978f9cda82c
+onnxruntime_providers_cuda.dll cfbc1a2695c0a8ece2a9ab353ceacdab6c1e8b6dee49c754c2aef20963f41c82
+onnxruntime_providers_shared.dll 00c2b097fd23ead95b202b6be5754db5522f668466935f79a0cd170d8feed712
+# The CUDA execution provider of this release needs these, from CUDA 12.x and cuDNN 9.x.
+cuda cudart64_12.dll cublas64_12.dll cublasLt64_12.dll cufft64_11.dll
+cudnn cudnn64_9.dll
