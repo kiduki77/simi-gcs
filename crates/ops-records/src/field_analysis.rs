@@ -27,7 +27,9 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 /// What [`FieldGround`] answers with, for the assembly.
 pub use capture_quality::GroundModel;
-use capture_quality::{QualityMap, QualityPredictor, SparseModel};
+use capture_quality::{PredictorLevel, QualityMap, SparseModel};
+/// What [`PredictorRunner`] is given and reads back, for the assembly.
+pub use capture_quality::{PredictorOutcome, PredictorRequest};
 pub use cli_sandbox::{Limits, Priority};
 use ops_api::{
     ArmedGuard, BlockReason, Blocker, Clock, GuardDecision, GuardScope, GuardSite, Sysid, SysidSet,
@@ -177,6 +179,15 @@ pub enum AnalysisNote {
     PredictorUnavailable,
     CudaUnavailable,
     PredictorSkippedThrottled,
+    PredictorDisabled,
+    PredictorLowVram,
+    PredictorReducedResolution,
+    PredictorOverMemory,
+    PredictorTimedOut,
+    PredictorOverBudget,
+    PredictorModelMismatch,
+    PredictorFailed,
+    PredictorNoScores,
     TooManyPhotosForPreview,
     TerrainPartial,
     NoReshootNeeded,
@@ -340,6 +351,8 @@ pub trait Machine: Send + Sync + 'static {
     fn resources(&self) -> MachineResources;
     /// A running child's memory now.
     fn sample(&self, pid: u32) -> ChildSample;
+    /// The usable GPU's free memory now, or `None` when it cannot be read.
+    fn free_vram(&self) -> Option<u64>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,8 +399,31 @@ pub enum SinkAnswer {
     Unavailable,
 }
 
-/// A predictor run in a helper process (G6-21).
-pub type FieldPredictor = Arc<dyn QualityPredictor + Send + Sync>;
+/// The OpenFlyScan predictor run in a helper process (G6-21), one start per attempt, through the
+/// same guarded child loop as COLMAP.
+pub type FieldPredictor = Arc<dyn PredictorRunner>;
+
+/// Starts the predictor helper and reads what it left in its directory. The product's runner is
+/// [`HelperPredictorRunner`].
+pub trait PredictorRunner: Send + Sync + 'static {
+    /// The resolution ladder, largest first.
+    fn levels(&self) -> &[PredictorLevel];
+    fn start(&self, step: PredictorStep) -> Result<Box<dyn SfmChild>, SfmStartError>;
+    /// `<dir>/outcome.json`, read up to its byte cap and parsed.
+    fn outcome(&self, dir: &Path) -> Result<PredictorOutcome, SfmReadError>;
+}
+
+/// One helper run: `<executable>` over `<dir>/request.json`, writing `<dir>/outcome.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PredictorStep {
+    pub executable: PathBuf,
+    /// `<work_dir>/predictor`.
+    pub dir: PathBuf,
+    /// The archive root the request's image paths are relative to.
+    pub archive_root: PathBuf,
+    pub request: PredictorRequest,
+    pub limits: Limits,
+}
 
 /// Runs one COLMAP subcommand of a build, and reads what the steps left in a work directory. The
 /// product's runner goes through `cli-sandbox`.
@@ -497,6 +533,8 @@ pub struct FieldAnalysisSettings {
     /// 60..=3600.
     pub time_budget_s: u32,
     pub reshoot: ReshootBudget,
+    /// Run the predictor on a GPU machine (G6-21).
+    pub predictor: bool,
 }
 
 impl Default for FieldAnalysisSettings {
@@ -504,6 +542,7 @@ impl Default for FieldAnalysisSettings {
         FieldAnalysisSettings {
             auto: true,
             time_budget_s: 600,
+            predictor: true,
             reshoot: ReshootBudget {
                 max_images: 200,
                 max_path_m: 3000.0,
@@ -609,10 +648,12 @@ pub struct FieldAnalysisParts {
 mod colmap;
 mod group;
 mod photos;
+mod predictor;
 mod rows;
 mod runner;
 
 pub use colmap::{ColmapRunner, PosePrior};
+pub use predictor::{HelperPredictorRunner, MAX_OUTCOME_BYTES};
 
 const START: EventKind = EventKind::setting("records.field_analysis_start");
 const THROTTLE: EventKind = EventKind::setting("records.field_analysis_throttle");

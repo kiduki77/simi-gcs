@@ -115,6 +115,35 @@ pub struct PreviewDevice {
     pub match_neighbors: u32,
 }
 
+/// `predictor@1.toml`: the OpenFlyScan predictor's resolution ladder, how its raw error maps to
+/// a cell score, the model pins, and the request caps (G6-21). The field runner and Studio read
+/// it; it is the one place the model pins live.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PredictorParams {
+    pub version: u32,
+    /// Largest first.
+    pub levels: Vec<crate::PredictorLevel>,
+    pub score_map: ScoreMap,
+    pub models: crate::ModelPins,
+    pub max_regions: u32,
+    pub max_views_per_region: u32,
+}
+
+impl PredictorParams {
+    pub fn v1() -> &'static PredictorParams {
+        todo!("G6-21 PR A writes predictor@1.toml")
+    }
+}
+
+/// `score = clamp((e_bad - e) / (e_bad - e_good), 0, 1)` for a raw error `e`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreMap {
+    pub e_good: f64,
+    pub e_bad: f64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

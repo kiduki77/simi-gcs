@@ -1,0 +1,168 @@
+//! G6-21 GPU rows P16 and P22 of `designs/G6-21.md`, run on the sim PC with
+//! `cargo test -p simi-predictor --test gpu -- --include-ignored`. A missing GPU, model or photo
+//! fails; nothing skips.
+//!
+//! - `SIMI_PREDICTOR_MODELS` names the directory of the exported `backbone.onnx`, `dino.onnx`
+//!   and `head.onnx`, whose sha256s `predictor@1.toml` pins.
+//! - `SIMI_PISTACHIO_ROOT` names the archive root holding the 16 `public_pistachio_oblique`
+//!   photos at the paths of `export/reference/pistachio_request.json`.
+//! - `ORT_DYLIB_PATH` names the pinned ONNX Runtime GPU library when it is not on the path.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use capture_quality::{
+    PredictorOutcome, PredictorParams, PredictorRequest, PredictorResult, RegionError,
+};
+use sha2::{Digest, Sha256};
+
+const REQUEST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/export/reference/pistachio_request.json"
+);
+/// The PyTorch pipeline's raw errors on the CPU in fp32, per region of the request.
+const REFERENCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/export/reference/pistachio_errors.json"
+);
+const MODELS: [&str; 3] = ["backbone.onnx", "dino.onnx", "head.onnx"];
+/// fp16 drift after the score map, per region.
+const MAX_SCORE_DIFF: f64 = 0.05;
+const MIN_SPEARMAN: f64 = 0.95;
+
+fn env_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(
+        std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a directory; see gpu.rs")),
+    );
+    assert!(dir.is_dir(), "{name}: {} is a directory", dir.display());
+    dir
+}
+
+fn sha_hex(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The exported models, checked against the pins.
+fn pinned_models() -> PathBuf {
+    let models = env_dir("SIMI_PREDICTOR_MODELS");
+    let pins = &PredictorParams::v1().models;
+    for (name, pin) in MODELS.iter().zip([&pins.backbone, &pins.dino, &pins.head]) {
+        assert_eq!(
+            &sha_hex(&models.join(name)),
+            pin,
+            "{name} is the pinned export"
+        );
+    }
+    models
+}
+
+fn ranks(values: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
+    let mut ranks = vec![0.0; values.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i;
+        while j + 1 < order.len() && values[order[j + 1]] == values[order[i]] {
+            j += 1;
+        }
+        let rank = (i + j) as f64 / 2.0;
+        for k in &order[i..=j] {
+            ranks[*k] = rank;
+        }
+        i = j + 1;
+    }
+    ranks
+}
+
+fn spearman(a: &[f64], b: &[f64]) -> f64 {
+    let (ra, rb) = (ranks(a), ranks(b));
+    let n = ra.len() as f64;
+    let (ma, mb) = (ra.iter().sum::<f64>() / n, rb.iter().sum::<f64>() / n);
+    let cov: f64 = ra.iter().zip(&rb).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    let va: f64 = ra.iter().map(|x| (x - ma).powi(2)).sum();
+    let vb: f64 = rb.iter().map(|y| (y - mb).powi(2)).sum();
+    cov / (va * vb).sqrt()
+}
+
+#[test]
+#[ignore = "needs the sim PC GPU, SIMI_PREDICTOR_MODELS and SIMI_PISTACHIO_ROOT"]
+fn onnx_export_matches_pytorch_scores() {
+    let models = pinned_models();
+    let archive = env_dir("SIMI_PISTACHIO_ROOT");
+    let request: PredictorRequest =
+        serde_json::from_slice(&std::fs::read(REQUEST).unwrap()).unwrap();
+    assert_eq!(request.images.len(), 16, "the 16-photo pistachio subset");
+    let table = PredictorParams::v1();
+    assert_eq!(request.models, table.models);
+    let reference: Vec<RegionError> =
+        serde_json::from_slice(&std::fs::read(REFERENCE).unwrap()).unwrap();
+
+    let work = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        work.path().join("request.json"),
+        serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_simi-predictor"))
+        .arg("--dir")
+        .arg(work.path())
+        .arg("--archive-root")
+        .arg(&archive)
+        .arg("--models")
+        .arg(&models)
+        .status()
+        .unwrap();
+    let outcome: PredictorOutcome =
+        serde_json::from_slice(&std::fs::read(work.path().join("outcome.json")).unwrap()).unwrap();
+    assert!(status.success(), "exit {status}: {:?}", outcome.result);
+    let PredictorResult::Ok { regions, .. } = outcome.result else {
+        panic!("{:?}", outcome.result);
+    };
+
+    let score = |e: f64| {
+        let map = table.score_map;
+        ((map.e_bad - e) / (map.e_bad - map.e_good)).clamp(0.0, 1.0)
+    };
+    let onnx: HashMap<u32, Option<f64>> = regions.iter().map(|r| (r.id, r.error)).collect();
+    assert_eq!(onnx.len(), reference.len(), "every region once");
+    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    for want in &reference {
+        let got = onnx
+            .get(&want.id)
+            .unwrap_or_else(|| panic!("region {} missing", want.id));
+        match (got, want.error) {
+            (Some(got), Some(want_e)) => {
+                let (a, b) = (score(*got), score(want_e));
+                assert!(
+                    (a - b).abs() <= MAX_SCORE_DIFF,
+                    "region {}: ONNX {a}, PyTorch {b}",
+                    want.id
+                );
+                ours.push(*got);
+                theirs.push(want_e);
+            }
+            (None, None) => {}
+            (got, want_e) => panic!("region {}: ONNX {got:?}, PyTorch {want_e:?}", want.id),
+        }
+    }
+    assert!(ours.len() >= 2, "regions to rank");
+    let rho = spearman(&ours, &theirs);
+    assert!(rho >= MIN_SPEARMAN, "Spearman {rho}");
+}
+
+#[test]
+#[ignore = "needs the sim PC GPU and SIMI_PREDICTOR_MODELS"]
+fn models_load_with_cpu_fallback_disabled() {
+    let models = pinned_models();
+    for name in MODELS {
+        if let Err(error) = simi_predictor::session::cuda_session(&models.join(name)) {
+            panic!("{name} does not load on CUDA alone: {error}");
+        }
+    }
+}

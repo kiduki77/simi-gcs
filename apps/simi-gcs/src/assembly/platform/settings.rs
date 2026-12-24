@@ -1220,6 +1220,45 @@ mod tests {
     }
 
     #[test]
+    fn field_analysis_settings_without_predictor_read() {
+        let saved = |field_analysis: serde_json::Value| {
+            let parsed = SectionSettings::parse(
+                SettingsSection::Map,
+                json!({
+                    "terrain": { "online_fallback": true },
+                    "field_analysis": field_analysis,
+                }),
+            );
+            let SectionSettings::Map(map) = parsed.unwrap() else {
+                panic!("map settings");
+            };
+            map.field_analysis
+        };
+        let before = json!({
+            "auto": true,
+            "time_budget_s": 600,
+            "reshoot": {
+                "max_images": 200, "max_path_m": 3000.0, "max_time_s": 600.0,
+                "alt_agl_m": [20.0, 120.0],
+            },
+        });
+        let older = saved(before.clone());
+        assert!(
+            older.analyser().predictor,
+            "a document saved before G6-21 runs the predictor"
+        );
+        assert_eq!(
+            serde_json::to_value(&older).unwrap()["predictor"],
+            json!(true),
+            "and saves the field"
+        );
+        let mut off = before;
+        off["predictor"] = json!(false);
+        assert!(!saved(off).analyser().predictor, "off reaches the analyser");
+        assert!(FieldAnalysisSettings::default().analyser().predictor);
+    }
+
+    #[test]
     fn changes_list_each_leaf_that_differs() {
         let before = json!({ "a": 1, "b": { "c": "x", "d": [1, 2] }, "gone": true });
         let after = json!({ "a": 1, "b": { "c": "y", "d": [1, 3] }, "new": 2 });

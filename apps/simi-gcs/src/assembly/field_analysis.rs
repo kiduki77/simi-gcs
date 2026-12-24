@@ -469,6 +469,10 @@ impl Machine for HostMachine {
             vram_used_bytes: None,
         }
     }
+
+    fn free_vram(&self) -> Option<u64> {
+        todo!("G6-21: nvidia-smi memory.free of the usable GPU")
+    }
 }
 
 /// The NVIDIA GPU with the most memory, from `nvidia-smi`, or `None` without one.

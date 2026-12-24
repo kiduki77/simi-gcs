@@ -553,14 +553,14 @@ impl Inner {
             note(analysis, AnalysisNote::PredictorSkippedThrottled);
             return Ok(());
         }
-        let predictor = match (&self.parts.predictor, analysis.machine) {
-            (Some(predictor), MachineKind::Gpu) => Arc::clone(predictor),
-            _ => {
-                progress.predicted = true;
-                note(analysis, AnalysisNote::PredictorUnavailable);
-                return Ok(());
-            }
-        };
+        if !matches!(
+            (&self.parts.predictor, analysis.machine),
+            (Some(_), MachineKind::Gpu)
+        ) {
+            progress.predicted = true;
+            note(analysis, AnalysisNote::PredictorUnavailable);
+            return Ok(());
+        }
         self.gate(analysis).await?;
         progress.predicted = true;
         if analysis.mode == FieldMode::Throttled {
@@ -568,45 +568,7 @@ impl Inner {
             return Ok(());
         }
         self.set_state(analysis, FieldState::Predictor).await;
-        let started = self.mono_ms();
-        let joined = Arc::clone(&progress.joined);
-        let predicted = blocking(move || {
-            let images: Vec<_> = joined.set.records.iter().map(|r| r.image.clone()).collect();
-            predictor.predict(&images, &joined.set.records)
-        })
-        .await;
-        let predictions = match predicted {
-            Some(Ok(predictions)) => predictions,
-            Some(Err(error)) => {
-                tracing::warn!(%error, "predictor did not run");
-                note(analysis, AnalysisNote::PredictorUnavailable);
-                return Ok(());
-            }
-            None => return Ok(()),
-        };
-        let Ok(model) = self.parts.runner.model(&self.work_dir(analysis.id)) else {
-            return Ok(());
-        };
-        let narrowed = analysis.notes.contains(&AnalysisNote::OverBudgetNarrowed);
-        let mut input = self.assess_input(progress);
-        input.model = Some((model, narrowed.then(|| progress.chosen.clone())));
-        input.predicted = Some(predictions);
-        let Some(map) = blocking(move || input.run()).await else {
-            return Ok(());
-        };
-        let elapsed_ms = self.mono_ms().saturating_sub(started);
-        progress.active_ms += elapsed_ms;
-        analysis.stages.push(StageRecord {
-            stage: AnalysisStage::Predictor,
-            build: None,
-            elapsed_ms,
-            peak_ram_bytes: None,
-            peak_vram_bytes: None,
-            long_edge_px: None,
-            photos: u32::try_from(progress.joined.images.len()).unwrap_or(u32::MAX),
-        });
-        analysis.quality_map = Some(map);
-        self.save_with_map(analysis).await;
+        // G6-21: the helper runs here through the guarded child loop.
         Ok(())
     }
 
