@@ -1,0 +1,25 @@
+simi-predictor runs the OpenFlyScan quality predictor on the base Pi3X backbone. It carries or
+is derived from the works below. Each keeps its own licence; nothing here relicenses them.
+
+OpenFlyScan (https://github.com/mistletoe235/OpenFlyScan @ c58f83e1ab7466868afc1bc726e67f180a96773a)
+  Apache License 2.0.
+  - models/head.onnx is exported from weights/quality_predictor.pt.
+  - src/features.rs and src/chunks.rs port surface_reprojection_check.py, region_features.py,
+    view_supervision.py, geometry_evidence.py and reconstruction/runner.py.
+  - tests/fixtures/expo_west.json is drawn from
+    examples/quality_predictor/expo_west_sample_inputs.npz and expo_west_sample_scores.npy.
+
+Pi3 and Pi3X (https://github.com/yyfz/Pi3 @ a65e87ee9fb84ee4fd7a15ff8d8a26d16119da99)
+  Code: BSD 3-Clause License, Copyright (c) 2025, the authors.
+  Weights: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0),
+  Hugging Face yyfz233/Pi3X @ bb1deea4d7423de5b30691739cb451a3f57dc1d5, model.safetensors.
+  - backbone.onnx and dino.onnx are exported from these weights by export/export_backbone.py.
+    They are not in this repository; the installer places them under models/.
+
+DINOv2 (part of Pi3X, https://github.com/facebookresearch/dinov2)
+  Apache License 2.0, Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Pistachio orchard UAV images (Zenodo record 7271542)
+  Creative Commons Attribution 4.0 International (CC BY 4.0).
+  - export/reference/pistachio_request.json names 16 oblique photos by path and sha256 and
+    carries their EXIF positions. The photos are not in this repository.

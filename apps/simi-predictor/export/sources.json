@@ -12,7 +12,7 @@
   "pi3": {
     "repo": "https://github.com/yyfz/Pi3.git",
     "commit": "a65e87ee9fb84ee4fd7a15ff8d8a26d16119da99",
-    "license": "BSD-2-Clause (code)"
+    "license": "BSD-3-Clause (code)"
   },
   "pi3x_weights": {
     "hf_repo": "yyfz233/Pi3X",

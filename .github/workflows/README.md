@@ -1,6 +1,6 @@
 # CI 작업 규칙
 
-- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
+- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`, `predictor.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업도 모든 PR, `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`)에서 돈다. 저장소가 공개라 Actions 시간 제한이 없다.
@@ -29,6 +29,10 @@
 - `field-analysis.yml`은 Windows에서 판 고정한 CPU 판 COLMAP으로 `ops-records`의 `field_colmap` 시험을 돈다(G6-20). 현장 분석 코드, `field_support`, `capture-quality`, `cli-sandbox`, `deploy/windows/colmap.version`을 바꾼 PR과 매일 밤(04:00 KST)에 돈다.
   - `deploy/windows/colmap.version`의 판으로 release의 `colmap-x64-windows-nocuda.zip`을 받고, 주석 줄의 archive sha256과 `cpu` 줄의 `bin/colmap.exe` sha256을 맞춰 본다. 다르면 작업이 실패한다. 받은 archive는 Actions 캐시에 둔다.
   - 시험은 `#[ignore]`라 `rust.yml`에서는 돌지 않는다. 이 작업이 `SIMI_COLMAP_CPU`에 실행 파일 경로를 두고 `--include-ignored`로 돈다. GPU 없는 기계에서 그린 사진 120장이 시간 예산 안에 Preview 정합까지 가는지, `sparse/0`에 정합된 사진만 남는지 본다.
+- `predictor.yml`은 Ubuntu에서 예측기 도우미 `simi-predictor`의 `helper`와 `head_parity` 시험을 돈다(G6-21). 도우미, `capture-quality`, `deploy/windows/predictor.version`을 바꾼 PR에서 돈다.
+  - `deploy/windows/predictor.version`의 판으로 release의 CPU 판 `onnxruntime-linux-x64-<판>.tgz`를 받고, 주석 줄의 sha256과 맞춰 본다. 다르면 작업이 실패한다. 받은 archive는 Actions 캐시에 둔다.
+  - 이 기계에는 GPU가 없다. 그래서 도우미는 `no_cuda`로 끝나야 한다. CPU 세션은 `head_parity` 시험이 스스로 만든다. 도우미에는 CPU 세션을 만드는 길이 없다.
+  - `head_parity`는 ONNX Runtime이 있어야 해서 `rust.yml`의 nextest `ci` 프로필에서 뺀다(`.config/nextest.toml`).
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
 - 로컬에서는 같은 명령을 그대로 돌린다. `cargo xtask <gen|graph>`는 `.cargo/config.toml`의 별칭이다.

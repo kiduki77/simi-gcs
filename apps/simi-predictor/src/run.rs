@@ -20,9 +20,11 @@ use crate::session::{Options, cuda_session_with};
 
 /// Regions per head run.
 pub const HEAD_BATCH: usize = 64;
-/// A region's centre is lifted to the median height of the chunk's points within this fraction
-/// of its cell across, when at least [`MIN_SURFACE_POINTS`] are there.
-const SURFACE_RADIUS: f64 = 0.5;
+/// A region's centre is lifted to the median height of the chunk's points within the first of
+/// these fractions of its cell across that holds at least [`MIN_SURFACE_POINTS`]. Widening, not
+/// giving up, keeps a region at the cloud's thin edge on the surface: a centre left at the
+/// request's ground height can sit metres off Pi3X's surface and lose every point of its query.
+const SURFACE_RADII: [f64; 3] = [0.5, 1.0, 2.0];
 const MIN_SURFACE_POINTS: usize = 3;
 
 /// Why a run gave no scores.
@@ -400,14 +402,15 @@ fn line_fit(pairs: &[(f64, f64)]) -> Option<(f64, f64)> {
     (focal.is_finite() && focal > 0.0).then_some((focal, mu - focal * ma))
 }
 
-/// The region's centre on the chunk's surface: its height the median of the points within half
-/// its cell across, when there are enough of them.
+/// The region's centre on the chunk's surface: its height the median of the points near it
+/// across, when there are enough of them within [`SURFACE_RADII`].
 fn surface(chunk: &features::Chunk<'_>, centre: Vec3, size_m: f64) -> Vec3 {
-    let heights = chunk.heights_near(centre.x, centre.y, SURFACE_RADIUS * size_m);
-    match median(&heights) {
-        Some(z) if heights.len() >= MIN_SURFACE_POINTS => Vec3::new(centre.x, centre.y, z),
-        _ => centre,
-    }
+    SURFACE_RADII
+        .iter()
+        .map(|factor| chunk.heights_near(centre.x, centre.y, factor * size_m))
+        .find(|heights| heights.len() >= MIN_SURFACE_POINTS)
+        .and_then(|heights| median(&heights))
+        .map_or(centre, |z| Vec3::new(centre.x, centre.y, z))
 }
 
 #[cfg(test)]

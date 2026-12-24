@@ -1,10 +1,12 @@
 //! Which photos Pi3X sees together, and which chunk scores a region.
 //!
 //! The split is upstream's `spatial_groups` (`reconstruction/runner.py`) with the rung's chunk
-//! size for its 30: the camera positions are halved along their longer horizontal extent until
+//! size for its 30: the camera positions are halved along their principal horizontal axis until
 //! a part has at most `size` photos, and each part is filled up to `size` with the photos
-//! nearest its mean. A region is scored in the chunk whose own part holds the camera nearest to
-//! it across the ground.
+//! nearest its mean. Upstream halves along the longer of east and north; on flight lines that
+//! run diagonally that cuts one line from the next, and a chunk of a few photos along one line
+//! cannot be placed (`geometry::umeyama`). A region is scored in the chunk whose own part holds
+//! the camera nearest to it across the ground.
 
 /// One chunk: its own photos first, then the ones that fill it, as indices into the positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,19 +50,28 @@ fn split(xy: &[[f64; 2]], mut indices: Vec<usize>, size: usize, leaves: &mut Vec
         leaves.push(indices);
         return;
     }
-    let extent = |k: usize| {
-        let (low, high) = indices
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), i| {
-                (l.min(xy[*i][k]), h.max(xy[*i][k]))
-            });
-        high - low
-    };
-    let axis = if extent(1) > extent(0) { 1 } else { 0 };
-    indices.sort_by(|a, b| xy[*a][axis].total_cmp(&xy[*b][axis]));
+    let axis = principal_axis(xy, &indices);
+    let along = |i: &usize| xy[*i][0] * axis[0] + xy[*i][1] * axis[1];
+    indices.sort_by(|a, b| along(a).total_cmp(&along(b)));
     let second = indices.split_off(indices.len() / 2);
     split(xy, indices, size, leaves);
     split(xy, second, size, leaves);
+}
+
+/// The unit direction of the positions' largest spread.
+fn principal_axis(xy: &[[f64; 2]], indices: &[usize]) -> [f64; 2] {
+    let n = indices.len() as f64;
+    let mean = |k: usize| indices.iter().map(|i| xy[*i][k]).sum::<f64>() / n;
+    let (mx, my) = (mean(0), mean(1));
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    for i in indices {
+        let (dx, dy) = (xy[*i][0] - mx, xy[*i][1] - my);
+        a += dx * dx;
+        b += dx * dy;
+        c += dy * dy;
+    }
+    let angle = 0.5 * (2.0 * b).atan2(a - c);
+    [angle.cos(), angle.sin()]
 }
 
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -97,6 +108,29 @@ mod tests {
         let few = super::chunks(&xy[..3], 8);
         assert_eq!(few.len(), 1);
         assert_eq!(few[0].views, [0, 1, 2]);
+    }
+
+    #[test]
+    fn chunks_of_diagonal_flight_lines_span_both_lines() {
+        // Two lines 25 m apart running south-south-east, eight photos 15 m apart on each.
+        let (along, across) = ([0.4, -0.92], [0.92, 0.4]);
+        let xy: Vec<[f64; 2]> = (0..16)
+            .map(|i| {
+                let (line, step) = (f64::from(i / 8) * 25.0, f64::from(i % 8) * 15.0);
+                [
+                    along[0] * step + across[0] * line,
+                    along[1] * step + across[1] * line,
+                ]
+            })
+            .collect();
+        for chunk in chunks(&xy, 4) {
+            let lines: Vec<usize> = chunk.views.iter().map(|i| i / 8).collect();
+            assert!(
+                lines.contains(&0) && lines.contains(&1),
+                "{:?} spans both lines",
+                chunk.views
+            );
+        }
     }
 
     #[test]
