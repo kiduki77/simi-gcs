@@ -621,6 +621,10 @@
             "description": "Analyse a world capture sortie when its vehicle lands.",
             "type": "boolean"
           },
+          "predictor": {
+            "description": "Run the learned quality predictor on a GPU machine (G6-21). A document saved before it\nexisted reads `true`.",
+            "type": "boolean"
+          },
           "reshoot": {
             "$ref": "#/components/schemas/ReshootBudgetSettings",
             "description": "What a reshoot request this GCS files may ask of one flight."

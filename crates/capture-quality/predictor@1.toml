@@ -25,20 +25,24 @@ head = "ebce968930961356b308d96b4f0b19928db3606759dcfb92a5afd6a5a941cfa2"
 # 시작할 때 비어 있어야 하는 GPU 메모리, s_per_photo는 사진 한 장의 시간(초)이다. 메모리는 시뮬 PC
 # (RTX 3060 Ti 8 GB, ONNX Runtime 1.23.2 CUDA 12)에서 DINO와 backbone을 함께 올리고 잰 최고치에
 # 10 %를 더했다. 518 px 4장 5071 MiB, 392 px 6장 4485 MiB, 266 px 8장 3571 MiB.
+# s_per_photo는 같은 PC에서 사진 64장 요청 하나의 벽시계 시간을 64로 나누고 0.05초 단위로 올렸다.
+# 이틀 잰 값 가운데 느린 쪽이다(2026-12-24 0.31, 0.31, 0.22초, 2026-12-26 0.81, 0.62, 0.43초,
+# 뒤의 날은 다른 프로그램이 GPU를 함께 썼다). 모델 해시와 세션 생성의 고정 시간(9~13초)이
+# 따로 없으므로 사진이 적은 소티에서는 조금 모자라게, 많은 소티에서는 넉넉하게 어림한다.
 [[levels]]
 long_edge_px = 518
 views_per_chunk = 4
 vram_bytes = 5905580032
-s_per_photo = 1.0
+s_per_photo = 0.8
 
 [[levels]]
 long_edge_px = 392
 views_per_chunk = 6
 vram_bytes = 5100273664
-s_per_photo = 0.6
+s_per_photo = 0.65
 
 [[levels]]
 long_edge_px = 266
 views_per_chunk = 8
 vram_bytes = 4026531840
-s_per_photo = 0.4
+s_per_photo = 0.45

@@ -2336,7 +2336,7 @@ export interface components {
          * @description Every shortcut an analysis took. Closed.
          * @enum {string}
          */
-        AnalysisNote: "over_budget_geometry_only" | "over_budget_narrowed" | "sfm_timed_out" | "sfm_over_memory" | "sfm_failed" | "sfm_no_model" | "colmap_missing" | "colmap_mismatch" | "colmap_schema_unknown" | "predictor_unavailable" | "cuda_unavailable" | "predictor_skipped_throttled" | "too_many_photos_for_preview" | "terrain_partial" | "no_reshoot_needed" | "nothing_fits_budget";
+        AnalysisNote: "over_budget_geometry_only" | "over_budget_narrowed" | "sfm_timed_out" | "sfm_over_memory" | "sfm_failed" | "sfm_no_model" | "colmap_missing" | "colmap_mismatch" | "colmap_schema_unknown" | "predictor_unavailable" | "cuda_unavailable" | "predictor_skipped_throttled" | "predictor_disabled" | "predictor_low_vram" | "predictor_reduced_resolution" | "predictor_over_memory" | "predictor_timed_out" | "predictor_over_budget" | "predictor_model_mismatch" | "predictor_failed" | "predictor_no_scores" | "too_many_photos_for_preview" | "terrain_partial" | "no_reshoot_needed" | "nothing_fits_budget";
         /** @enum {string} */
         AnalysisStage: "geometry" | "preview_sfm" | "predictor";
         Ancestor: {
