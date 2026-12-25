@@ -7,6 +7,8 @@ observer = "tcp:127.0.0.1:14558"
 host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
 # MANUAL_CONTROL stands in for an RC transmitter from before the vehicle arms (G4-22 K12).
 virtual_rc = true
+# parity/observer/rtk_gps.py feeds HIL_GPS from before PX4 boots until the stack goes down.
+rtk_gps = true
 
 [compose_file]
 repo_env = "SIMI_DRONE_REPO"

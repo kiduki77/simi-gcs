@@ -3,7 +3,7 @@ field GCS proposes a reshoot of that line before the landing, the operator appro
 the approved mission uploads once the vehicle is on the ground, in the same visit (G4-35, MIS-37).
 
 The bench is px4-companion-rtk: PX4 SIH without its own GNSS and with its camera trigger started at
-boot. The scenario answers the SIH ground truth with RTK fixed HIL_GPS for the whole flight
+boot. The harness answers the SIH ground truth with RTK fixed HIL_GPS while the stack is up
 (parity/observer/rtk_gps.py), so the GCS's live capture records score as an RTK vehicle's do. Its
 home sits on the GLO-30 ground, so the heights the vehicle reports are heights over the ground the
 GCS reads. PX4 SITL sends the GCS each frame twice, from its own GCS instance and through the
@@ -65,7 +65,7 @@ from parity.e2e.scenarios.field_reshoot_same_visit import (
     world_package,
 )
 from parity.observer.observer import mavlink
-from parity.observer.rtk_gps import FIX_RTK_FIXED, RtkGps
+from parity.observer.rtk_gps import FIX_RTK_FIXED
 from parity.sitl.cli import selected_stack_names
 
 STACKS = [n for n in selected_stack_names() if n == "px4-companion-rtk"]
@@ -242,112 +242,112 @@ def upload_landed(gcs: Gcs, sysid: int, key: str, revision: int) -> dict:
 
 
 @pytest.mark.parametrize("name", STACKS)
-def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name, sitl, observer, gcs_exe,  # noqa: F811
-                                                                          tmp_path):
+def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name, sitl, observer, rtk_gps,
+                                                                          gcs_exe, tmp_path):  # noqa: F811
     stack = dataclasses.replace(sitl(name), agent=AGENT)
     sysid = stack.sysids[0]
     gcs = None
-    with RtkGps(sysid) as rtk:
-        obs = observer(stack)
-        obs.wait_heartbeat(sysid)
-        flown = Path(obs, sysid)
-        boot_params(obs, sysid)
-        obs.wait_until(lambda: obs.position(sysid).fix_type == FIX_RTK_FIXED, RTK_S,
-                       f"sysid {sysid} reports RTK fixed (HIL_GPS sent {rtk.sent})")
-        home = obs.position(sysid)
+    rtk = rtk_gps(stack)
+    obs = observer(stack)
+    obs.wait_heartbeat(sysid)
+    flown = Path(obs, sysid)
+    boot_params(obs, sysid)
+    obs.wait_until(lambda: obs.position(sysid).fix_type == FIX_RTK_FIXED, RTK_S,
+                   f"sysid {sysid} reports RTK fixed (HIL_GPS sent {rtk.sent})")
+    home = obs.position(sysid)
+    try:
+        gcs = Gcs(gcs_exe, tmp_path)
+        gcs.first_admin()
+        assert enroll(gcs, stack) == sysid
+        _until(lambda: ready(gcs, sysid), READY_S, f"sysid {sysid} trusted with home known")
+        import_package(gcs, world_package(home.lat, home.lon))
+        camera = mount_camera(gcs, sysid)
+        planned = plan_capture(gcs, home, camera)
+        step, cut, gap_m = cut_middle_line(planned["step"], home)
+        key = save(gcs, "in-flight reshoot", step)
+        first = upload_landed(gcs, sysid, key, 1)
+        assert [m["profiles"] for m in first["capture"]] == [["nadir"]], first["capture"]
+        triggers = [i.param1 > 0 for i in obs.mission_items(sysid)
+                    if i.command == mavlink.MAV_CMD_DO_SET_CAM_TRIGG_DIST]
+        assert triggers == [True, False, True, False], \
+            f"trigger on, off before the cut line, on after it, off: {on_board(obs, sysid)}"
+
+        accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
+        obs.wait_until(lambda: "LOITER" in obs.mode(sysid), MODE_S, f"sysid {sysid} in LOITER")
+        arm(gcs, obs, sysid)
+        start(gcs, obs, sysid)
+        obs.wait_until(lambda: "MISSION" in obs.mode(sysid), MODE_S, f"sysid {sysid} in MISSION")
+
+        analysis = proposal_while_airborne(gcs, obs, sysid)
+        accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
+        shown = {k: v for k, v in analysis.items() if k != "quality_map"}
+        why = (f"{shown}\nskipped: {(analysis.get('quality_map') or {}).get('skipped')}\n"
+               f"GCS said: {in_flight_log(gcs)}\nhome {first['home']}\n"
+               f"gap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}")
+        assert analysis["state"] == "proposed", why
+        assert analysis["upload_id"] == first["id"], why
+        shutters = analysis["shutters"]
+        assert shutters["counted"] == shutters["received"] > 0, f"every RTK shutter keeps its pose: {why}"
+        request = analysis["request"]
+        assert request is not None and request["targets"] > 0, why
+        assert request["intake"] in ("received", "planned"), why
+        band = [c for c in analysis["quality_map"]["cells"]
+                if "gap" in {r["kind"] for r in c["reasons"]}
+                and in_band(cut, gap_m, home, c["at"]["lat"], c["at"]["lon"])]
+        assert band, f"no gap cell in the cut band: {why}"
+        status, library = gcs.call("GET", "/api/ops/v1/missions")
+        assert status == 200, library
+        assert [m["key"] for m in library["missions"]] == [key], "nothing in the library before an approval"
+
+        # The operator approves while the vehicle holds in the air.
+        status, plan = gcs.call("GET", f"/api/ops/v1/reshoot-requests/{request['id']}/plan", timeout_s=120)
+        assert status == 200, plan
+        assert plan["kept"] and plan["needs_altitude_approval"] == [], plan
+        assert obs.armed(sysid), "the vehicle landed before the approval"
+        status, approval = gcs.call("POST", f"/api/ops/v1/reshoot-requests/{request['id']}/approve",
+                                    {"sysid": sysid, "accepted": plan["kept"]}, timeout_s=120)
+        assert status == 200, approval
+        mission = approval["mission"]
+        status, revision = gcs.call("GET", f"/api/ops/v1/missions/{mission['key']}/revisions/{mission['revision']}")
+        assert status == 200, revision
+        [revisit] = [s["item"]["intent"] for s in revision["plan"]["head"] if s["item"]["kind"] == "intent"]
+        assert revisit["intent"]["profiles"] == [{"kind": "quality_guided_revisit", "request": request["id"]}]
+        lines = [line for p in revisit["path"]["passes"] for line in p["lines"]]
+        views = [middle([line["from"], line["to"]]) for line in lines]
+        assert any(in_band(cut, gap_m, home, v["lat_deg"], v["lon_deg"]) for v in views), \
+            f"no view pass over the cut band: {views}"
+
+        refusal = refused_airborne(gcs, sysid, mission["key"], mission["revision"])
+        assert refusal["params"]["state"] == "airborne", refusal
+        assert obs.armed(sysid), "the refusal came after the landing"
+        assert uploads(gcs, sysid)[0]["id"] == first["id"], "nothing uploaded while airborne"
+
+        accepted(gcs, sysid, {"verb": "rtl"}, obs)
+        obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} returned and disarmed")
+
+        # The same visit: the approved revisit uploads on the ground.
+        second = upload_landed(gcs, sysid, mission["key"], mission["revision"])
+        assert (second["library_key"], second["revision"]) == (mission["key"], mission["revision"]), second
+        assert [m["profiles"] for m in second["capture"]] == [["quality_guided_revisit"]], second["capture"]
+        held = [Local(home.lat, home.lon).xy(i.x / 1e7, i.y / 1e7) for i in obs.mission_items(sysid)
+                if i.command == mavlink.MAV_CMD_NAV_WAYPOINT]
+        local = Local(home.lat, home.lon)
+        for line in lines:
+            for end in (line["from"], line["to"]):
+                x, y = local.point(end)
+                closest = min(((x - hx) ** 2 + (y - hy) ** 2) ** 0.5 for hx, hy in held)
+                assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
+        print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
+              f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
+              f"(HIL_GPS sent {rtk.sent})")
+    finally:
         try:
-            gcs = Gcs(gcs_exe, tmp_path)
-            gcs.first_admin()
-            assert enroll(gcs, stack) == sysid
-            _until(lambda: ready(gcs, sysid), READY_S, f"sysid {sysid} trusted with home known")
-            import_package(gcs, world_package(home.lat, home.lon))
-            camera = mount_camera(gcs, sysid)
-            planned = plan_capture(gcs, home, camera)
-            step, cut, gap_m = cut_middle_line(planned["step"], home)
-            key = save(gcs, "in-flight reshoot", step)
-            first = upload_landed(gcs, sysid, key, 1)
-            assert [m["profiles"] for m in first["capture"]] == [["nadir"]], first["capture"]
-            triggers = [i.param1 > 0 for i in obs.mission_items(sysid)
-                        if i.command == mavlink.MAV_CMD_DO_SET_CAM_TRIGG_DIST]
-            assert triggers == [True, False, True, False], \
-                f"trigger on, off before the cut line, on after it, off: {on_board(obs, sysid)}"
-
-            accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
-            obs.wait_until(lambda: "LOITER" in obs.mode(sysid), MODE_S, f"sysid {sysid} in LOITER")
-            arm(gcs, obs, sysid)
-            start(gcs, obs, sysid)
-            obs.wait_until(lambda: "MISSION" in obs.mode(sysid), MODE_S, f"sysid {sysid} in MISSION")
-
-            analysis = proposal_while_airborne(gcs, obs, sysid)
-            accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
-            shown = {k: v for k, v in analysis.items() if k != "quality_map"}
-            why = (f"{shown}\nskipped: {(analysis.get('quality_map') or {}).get('skipped')}\n"
-                   f"GCS said: {in_flight_log(gcs)}\nhome {first['home']}\n"
-                   f"gap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}")
-            assert analysis["state"] == "proposed", why
-            assert analysis["upload_id"] == first["id"], why
-            shutters = analysis["shutters"]
-            assert shutters["counted"] == shutters["received"] > 0, f"every RTK shutter keeps its pose: {why}"
-            request = analysis["request"]
-            assert request is not None and request["targets"] > 0, why
-            assert request["intake"] in ("received", "planned"), why
-            band = [c for c in analysis["quality_map"]["cells"]
-                    if "gap" in {r["kind"] for r in c["reasons"]}
-                    and in_band(cut, gap_m, home, c["at"]["lat"], c["at"]["lon"])]
-            assert band, f"no gap cell in the cut band: {why}"
-            status, library = gcs.call("GET", "/api/ops/v1/missions")
-            assert status == 200, library
-            assert [m["key"] for m in library["missions"]] == [key], "nothing in the library before an approval"
-
-            # The operator approves while the vehicle holds in the air.
-            status, plan = gcs.call("GET", f"/api/ops/v1/reshoot-requests/{request['id']}/plan", timeout_s=120)
-            assert status == 200, plan
-            assert plan["kept"] and plan["needs_altitude_approval"] == [], plan
-            assert obs.armed(sysid), "the vehicle landed before the approval"
-            status, approval = gcs.call("POST", f"/api/ops/v1/reshoot-requests/{request['id']}/approve",
-                                        {"sysid": sysid, "accepted": plan["kept"]}, timeout_s=120)
-            assert status == 200, approval
-            mission = approval["mission"]
-            status, revision = gcs.call("GET", f"/api/ops/v1/missions/{mission['key']}/revisions/{mission['revision']}")
-            assert status == 200, revision
-            [revisit] = [s["item"]["intent"] for s in revision["plan"]["head"] if s["item"]["kind"] == "intent"]
-            assert revisit["intent"]["profiles"] == [{"kind": "quality_guided_revisit", "request": request["id"]}]
-            lines = [line for p in revisit["path"]["passes"] for line in p["lines"]]
-            views = [middle([line["from"], line["to"]]) for line in lines]
-            assert any(in_band(cut, gap_m, home, v["lat_deg"], v["lon_deg"]) for v in views), \
-                f"no view pass over the cut band: {views}"
-
-            refusal = refused_airborne(gcs, sysid, mission["key"], mission["revision"])
-            assert refusal["params"]["state"] == "airborne", refusal
-            assert obs.armed(sysid), "the refusal came after the landing"
-            assert uploads(gcs, sysid)[0]["id"] == first["id"], "nothing uploaded while airborne"
-
-            accepted(gcs, sysid, {"verb": "rtl"}, obs)
-            obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} returned and disarmed")
-
-            # The same visit: the approved revisit uploads on the ground.
-            second = upload_landed(gcs, sysid, mission["key"], mission["revision"])
-            assert (second["library_key"], second["revision"]) == (mission["key"], mission["revision"]), second
-            assert [m["profiles"] for m in second["capture"]] == [["quality_guided_revisit"]], second["capture"]
-            held = [Local(home.lat, home.lon).xy(i.x / 1e7, i.y / 1e7) for i in obs.mission_items(sysid)
-                    if i.command == mavlink.MAV_CMD_NAV_WAYPOINT]
-            local = Local(home.lat, home.lon)
-            for line in lines:
-                for end in (line["from"], line["to"]):
-                    x, y = local.point(end)
-                    closest = min(((x - hx) ** 2 + (y - hy) ** 2) ** 0.5 for hx, hy in held)
-                    assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
-            print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
-                  f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
-                  f"(HIL_GPS sent {rtk.sent})")
+            if gcs is not None and obs.armed(sysid):
+                command(gcs, sysid, "land")
+            obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
         finally:
-            try:
-                if gcs is not None and obs.armed(sysid):
-                    command(gcs, sysid, "land")
-                obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
-            finally:
-                flown.stop()
-                print(f"{flown}\nHIL_GPS sent {rtk.sent}, truths {rtk.truths}, "
-                      f"longest gap {rtk.longest_gap_s:.2f} s")
-                if gcs is not None:
-                    gcs.stop()
+            flown.stop()
+            print(f"{flown}\nHIL_GPS sent {rtk.sent}, truths {rtk.truths}, "
+                  f"longest gap {rtk.longest_gap_s:.2f} s")
+            if gcs is not None:
+                gcs.stop()

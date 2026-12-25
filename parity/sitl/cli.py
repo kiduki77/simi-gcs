@@ -82,6 +82,9 @@ class Stack:
     builds_drone_image: bool
     # The harness streams MANUAL_CONTROL to every vehicle while the stack is up (G4-22 K12).
     virtual_rc: bool = False
+    # The harness answers the vehicle's SIH ground truth with RTK fixed HIL_GPS while the stack is
+    # up, from before it boots (parity/observer/rtk_gps.py, G4-35).
+    rtk_gps: bool = False
 
     @property
     def project(self) -> str:
@@ -103,7 +106,7 @@ def load_stack(name: str) -> Stack:
         raise HarnessError(f"unknown stack {name!r}; stacks are {', '.join(stack_names())}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     allowed = {"description", "sysids", "server", "observer", "rtsp", "agent", "host_ports", "services",
-               "compose_file", "virtual_rc"}
+               "compose_file", "virtual_rc", "rtk_gps"}
     if unknown := set(raw) - allowed:
         raise HarnessError(f"{path.name}: unknown keys {sorted(unknown)}")
     if ("services" in raw) == ("compose_file" in raw):
@@ -132,6 +135,7 @@ def load_stack(name: str) -> Stack:
         compose=compose,
         builds_drone_image=builds_drone_image,
         virtual_rc=bool(raw.get("virtual_rc", False)),
+        rtk_gps=bool(raw.get("rtk_gps", False)),
     )
 
 
