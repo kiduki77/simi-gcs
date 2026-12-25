@@ -49,6 +49,8 @@ class RtkGps:
         self.sysid = sysid
         self.sent = 0
         self.truths = 0
+        # The longest wait between two HIL_GPS, seconds: past PX4's GNSS timeout EKF2 drops it.
+        self.longest_gap_s = 0.0
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind((host, port))
         self._sock.settimeout(0.5)
@@ -87,6 +89,8 @@ class RtkGps:
                 now = time.monotonic()
                 if now - last < 1.0 / RATE_HZ:
                     continue
+                if self.sent:
+                    self.longest_gap_s = max(self.longest_gap_s, now - last)
                 last = now
                 self._sock.sendto(hil_gps(self._mav, msg).pack(self._mav), sender)
                 self.sent += 1

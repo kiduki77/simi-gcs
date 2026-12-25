@@ -111,6 +111,16 @@ class Feed:
         self._stop.set()
         self._thread.join(timeout=5)
 
+    def path(self, every_s: float = 15.0) -> str:
+        """The vehicle's position every `every_s` of FC time: east, north and height above home."""
+        rows, last = [], None
+        for m in self.seen["GLOBAL_POSITION_INT"]:
+            if last is None or m.time_boot_ms - last >= every_s * 1000:
+                last = m.time_boot_ms
+                rows.append(f"{m.time_boot_ms / 1000:.0f} s: {m.lat / 1e7:.7f} {m.lon / 1e7:.7f} "
+                            f"{m.relative_alt / 1000:.1f} m, {math.hypot(m.vx, m.vy) / 100:.1f} m/s")
+        return "observer path:\n  " + "\n  ".join(rows)
+
     def summary(self) -> str:
         positions = [(m.time_boot_ms * 1000, m) for m in self.seen["GLOBAL_POSITION_INT"]]
         attitudes = [m.time_boot_ms * 1000 for m in self.seen["ATTITUDE"]]
@@ -343,7 +353,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                     assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
             print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
                   f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
-                  f"(HIL_GPS sent {rtk.sent})\n{feed.summary()}")
+                  f"(HIL_GPS sent {rtk.sent})")
         finally:
             try:
                 if gcs is not None and obs.armed(sysid):
@@ -351,5 +361,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                 obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
             finally:
                 feed.stop()
+                print(f"{feed.summary()}\n{feed.path()}\nHIL_GPS sent {rtk.sent}, truths {rtk.truths}, "
+                      f"longest gap {rtk.longest_gap_s:.2f} s")
                 if gcs is not None:
                     gcs.stop()
