@@ -121,10 +121,11 @@ def across_cut(analysis: dict, cut: dict) -> str:
     for cell in (analysis.get("quality_map") or {}).get("cells", []):
         x, y = local.xy(cell["at"]["lat"], cell["at"]["lon"])
         offset = ((x - ax) * dy - (y - ay) * dx) / length
-        rows.append((round(offset, 1), round(y, 1), cell["views"], round(cell["score"], 2),
+        rows.append((round(offset, 1), round(y, 1), cell["views"], round(cell["score"], 2), cell["ground_h_m"],
                      [r["kind"] for r in cell["reasons"]]))
     rows.sort()
-    return "\n".join(f"  east {o:+.1f} m north {n:+.1f} m: views {v}, score {s}, {r}" for o, n, v, s, r in rows)
+    return "\n".join(f"  east {o:+.1f} m north {n:+.1f} m: views {v}, score {s}, ground {g} m, {r}"
+                     for o, n, v, s, g, r in rows)
 
 
 def in_flight(gcs: Gcs, sysid: int) -> tuple[int, dict]:
@@ -231,7 +232,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
             shown = {k: v for k, v in analysis.items() if k != "quality_map"}
             assert analysis["state"] == "proposed", \
-                f"{shown}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
+                f"{shown}\nhome {first['home']}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
             assert analysis["upload_id"] == first["id"], shown
             shutters = analysis["shutters"]
             assert shutters["counted"] > 0, shown
