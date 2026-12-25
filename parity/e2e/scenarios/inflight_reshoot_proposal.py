@@ -351,6 +351,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                     x, y = local.point(end)
                     closest = min(((x - hx) ** 2 + (y - hy) ** 2) ** 0.5 for hx, hy in held)
                     assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
+            print(f"skipped: {analysis['quality_map']['skipped']}")
             print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
                   f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
                   f"(HIL_GPS sent {rtk.sent})")
