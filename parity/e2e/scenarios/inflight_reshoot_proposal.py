@@ -138,8 +138,15 @@ class Feed:
             rows.append(f"seq {shot.seq}: position span {span} ms, attitude span {attitude_span} ms, "
                         f"speed {speed} m/s, fix {fix}")
         n = {kind: len(seen) for kind, seen in self.seen.items()}
+        stamp = {"GLOBAL_POSITION_INT": lambda m: m.time_boot_ms * 1000, "ATTITUDE": lambda m: m.time_boot_ms * 1000,
+                 "GPS_RAW_INT": lambda m: m.time_usec, "CAMERA_TRIGGER": lambda m: m.time_usec}
+        back = {kind: sum(1 for a, b in zip(seen, seen[1:]) if stamp[kind](b) < stamp[kind](a))
+                for kind, seen in self.seen.items()}
+        same = {kind: sum(1 for a, b in zip(seen, seen[1:]) if stamp[kind](b) == stamp[kind](a))
+                for kind, seen in self.seen.items()}
         return (f"observer feed: {n['GLOBAL_POSITION_INT']} positions, {n['ATTITUDE']} attitudes, "
-                f"{n['GPS_RAW_INT']} fixes, {n['CAMERA_TRIGGER']} shutters\n  " + "\n  ".join(rows))
+                f"{n['GPS_RAW_INT']} fixes, {n['CAMERA_TRIGGER']} shutters; stamps going back {back}, "
+                f"repeated {same}\n  " + "\n  ".join(rows))
 
 
 def boot_params(obs, sysid: int) -> None:
