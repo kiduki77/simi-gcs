@@ -146,7 +146,10 @@ pub(crate) fn live_frame(frame: &MavlinkFrame, identity: &IdentityState) -> Opti
         MavMessage::GPS_RAW_INT(gps) => LiveMessage::GpsRaw {
             time_usec: gps.time_usec,
             fix: ops_api::FixType::from_mavlink(gps.fix_type as u8),
-            alt_ellipsoid_mm: (gps.alt_ellipsoid != 0).then_some(gps.alt_ellipsoid),
+            // PX4 copies the sea-level height into `alt_ellipsoid` when its receiver gives none
+            // (HIL_GPS, v1.18), so the same millimetres say nothing about the ellipsoid.
+            alt_ellipsoid_mm: (gps.alt_ellipsoid != 0 && gps.alt_ellipsoid != gps.alt)
+                .then_some(gps.alt_ellipsoid),
             h_acc_mm: (gps.h_acc != 0).then_some(gps.h_acc),
             v_acc_mm: (gps.v_acc != 0).then_some(gps.v_acc),
         },
@@ -356,5 +359,46 @@ mod span_tests {
         };
         let distance = LiveTrigger::Distance { m: 2.0 };
         assert_eq!(capture_span(&wire(), elsewhere, 2, &distance), None);
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use ops_api::{LinkId, Stamp};
+    use simi_mavlink::mavlink::MavHeader;
+    use simi_mavlink::mavlink::dialects::ardupilotmega::{GPS_RAW_INT_DATA, GpsFixType};
+
+    use super::*;
+
+    fn ellipsoid_of(alt: i32, alt_ellipsoid: i32) -> Option<i32> {
+        let frame = MavlinkFrame {
+            link: LinkId::new(1),
+            header: MavHeader {
+                system_id: 1,
+                component_id: 1,
+                sequence: 0,
+            },
+            message: MavMessage::GPS_RAW_INT(GPS_RAW_INT_DATA {
+                fix_type: GpsFixType::GPS_FIX_TYPE_RTK_FIXED,
+                alt,
+                alt_ellipsoid,
+                ..GPS_RAW_INT_DATA::DEFAULT
+            }),
+            signed: false,
+            received: Stamp::now(),
+        };
+        match live_frame(&frame, &IdentityState::Ok)?.message {
+            LiveMessage::GpsRaw {
+                alt_ellipsoid_mm, ..
+            } => alt_ellipsoid_mm,
+            other => panic!("GPS_RAW_INT decoded as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_ellipsoid_height_equal_to_sea_level_is_no_ellipsoid_height() {
+        assert_eq!(ellipsoid_of(39_623, 65_710), Some(65_710));
+        assert_eq!(ellipsoid_of(39_623, 39_623), None);
+        assert_eq!(ellipsoid_of(39_623, 0), None);
     }
 }
