@@ -8,6 +8,11 @@ max_views_per_region = 30
 
 # 머리가 내는 값은 학습 장면 오차 분포의 10백분위를 0, 90백분위를 1로 둔 정규화 오차다.
 # 칸 점수는 1 - 오차이고 0과 1 사이로 자른다.
+# 이득 측정(predictor_gain_on_heldout_rounds, apps/simi-predictor/tests/gain.rs, 2026-12-26, 시뮬 PC).
+# pistachio 띠 셋(24장)과 가운데 띠를 뺀 판(16장)을 같은 5 m 구역으로 비교했다. 뺀 띠가 보던 구역의
+# 오차 상승이 다른 구역보다 작았다(AUC 0.338, 우연보다 낮다). 이득이 없으므로 GCS 설정
+# map.field_analysis.predictor의 기본값은 끔이다(설계 A6). 머리는 미세 조정한 UAVFF3D 특징으로
+# 학습했고 여기서는 기본 Pi3X를 쓴다.
 [score_map]
 e_good = 0.0
 e_bad = 1.0

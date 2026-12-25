@@ -33,7 +33,8 @@
 
 ## 예측기 실행
 
-- 예측기는 GPU가 있는 기계에서 `geometry` 뒤에 돈다. `preview_sfm`이 돌았으면 그 뒤에 돈다. `preview_sfm`이 건너뛰거나 실패해도 돈다.
+- 예측기는 꺼진 채로 나간다. 공개 기본 Pi3X에서 돌린 머리는 띠 하나를 뺀 판에서 이득을 보이지 못했다(G6-21). 켜려면 설정 창의 `map.field_analysis.predictor`를 켠다.
+- 켜면 예측기는 GPU가 있는 기계에서 `geometry` 뒤에 돈다. `preview_sfm`이 돌았으면 그 뒤에 돈다. `preview_sfm`이 건너뛰거나 실패해도 돈다.
 - 해상도 사다리는 `predictor@1.toml`의 `levels`다. 시작할 때 `nvidia-smi`로 빈 GPU 메모리를 읽고, 들어가는 가장 큰 단부터 돈다. 큰 단이 들어가지 않아 낮췄으면 `predictor_reduced_resolution`을 남긴다. 메모리가 모자라 실패하면 다음 단으로 다시 돈다. 마지막 단도 모자라면 `predictor_over_memory`다.
 - 빈 메모리가 마지막 단보다 적거나 읽을 수 없으면 돌리지 않는다(`predictor_low_vram`).
 - 시간 예산에서 `preview_sfm`은 예측기 몫(사진 수 × 단의 `s_per_photo`)을 먼저 떼고 맞춘다. 남은 시간이 예측기 몫보다 적으면 돌리지 않는다(`predictor_over_budget`).
@@ -58,7 +59,7 @@
 |---|---|---|---|
 | `auto` | 켬 | | 월드 캡처 소티가 착륙하면 분석한다 |
 | `time_budget_s` | 600 | 60~3600 | 분석 하나가 쓸 수 있는 시간, 초. 사진 받기와 미룬 시간은 세지 않는다 |
-| `predictor` | 켬 | | GPU 기계에서 예측기를 돌린다. 끄면 `predictor_disabled`를 남기고 건너뛴다 |
+| `predictor` | 끔 | | GPU 기계에서 예측기를 돌린다. 끄면 `predictor_disabled`를 남기고 건너뛴다 |
 | `reshoot.max_images` | 200 | 1 이상 | 재촬영 요청 한 비행의 사진 수 |
 | `reshoot.max_path_m` | 3000 | 0 초과 | 재촬영 비행 거리, m |
 | `reshoot.max_time_s` | 600 | 0 초과 | 재촬영 비행 시간, 초 |

@@ -299,13 +299,9 @@ pub struct FieldAnalysisSettings {
     /// What a reshoot request this GCS files may ask of one flight.
     pub reshoot: ReshootBudgetSettings,
     /// Run the learned quality predictor on a GPU machine (G6-21). A document saved before it
-    /// existed reads `true`.
-    #[serde(default = "predictor_on")]
+    /// existed reads `false`: no gain was measured on base Pi3X (G6-21).
+    #[serde(default)]
     pub predictor: bool,
-}
-
-fn predictor_on() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -334,7 +330,7 @@ impl Default for FieldAnalysisSettings {
                 max_time_s: analyser.reshoot.max_time_s,
                 alt_agl_m: [analyser.reshoot.alt_agl_m.0, analyser.reshoot.alt_agl_m.1],
             },
-            predictor: analyser.predictor,
+            predictor: false,
         }
     }
 }
@@ -1187,8 +1183,11 @@ mod tests {
         };
         assert_eq!(
             map.field_analysis.analyser(),
-            ops_records::field_analysis::FieldAnalysisSettings::default(),
-            "a document saved before G6-20 reads as the defaults"
+            ops_records::field_analysis::FieldAnalysisSettings {
+                predictor: false,
+                ..Default::default()
+            },
+            "a document saved before G6-20 reads as the defaults, the predictor off"
         );
         let with = |budget_s: u32, alt: [f64; 2]| {
             parse(json!({

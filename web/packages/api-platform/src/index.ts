@@ -804,7 +804,7 @@ export interface components {
             auto: boolean;
             /**
              * @description Run the learned quality predictor on a GPU machine (G6-21). A document saved before it
-             *     existed reads `true`.
+             *     existed reads `false`: no gain was measured on base Pi3X (G6-21).
              */
             predictor?: boolean;
             /** @description What a reshoot request this GCS files may ask of one flight. */
