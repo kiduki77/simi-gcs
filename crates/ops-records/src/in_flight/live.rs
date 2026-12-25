@@ -71,16 +71,27 @@ pub(super) struct Telemetry {
     pub(super) feed_us: Option<u64>,
 }
 
+/// Keeps `ring` in FC time order. A vehicle heard on two links sends each sample twice, and the
+/// slower link's copy lands after newer ones: a sample at most [`POSE_MAX_GAP_US`] behind the
+/// newest goes in its place, and one at a time the ring holds is that same sample. A sample
+/// further back is another FC boot, and the ring starts again.
 fn push<T>(ring: &mut VecDeque<T>, sample: T, t: impl Fn(&T) -> u64) {
-    let newest = t(&sample);
-    if ring.back().is_some_and(|last| t(last) > newest) {
-        ring.clear();
+    let at = t(&sample);
+    if let Some(last) = ring.back().map(&t)
+        && last >= at
+    {
+        if last - at > POSE_MAX_GAP_US {
+            ring.clear();
+        } else {
+            let place = ring.partition_point(|s| t(s) < at);
+            if ring.get(place).is_none_or(|s| t(s) != at) {
+                ring.insert(place, sample);
+            }
+            return;
+        }
     }
     ring.push_back(sample);
-    while ring
-        .front()
-        .is_some_and(|first| t(first) + RING_US < newest)
-    {
+    while ring.front().is_some_and(|first| t(first) + RING_US < at) {
         ring.pop_front();
     }
 }

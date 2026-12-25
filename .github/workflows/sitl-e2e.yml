@@ -38,10 +38,11 @@ jobs:
     if: needs.changes.outputs.run != 'false'
     runs-on: ubuntu-latest
     # A drone_commit or drone_px4_version move compiles PX4 from source once, about half an hour; later runs hit the cache.
-    # The scenarios take about 70 minutes; field_reshoot_same_visit's two flights bring them to about 80.
-    timeout-minutes: 120
+    # The scenarios take about 70 minutes; field_reshoot_same_visit's two flights bring them to about 80, and
+    # inflight_reshoot_proposal's flight with the bench swaps it needs (px4-companion-rtk) to about 95.
+    timeout-minutes: 140
     env:
-      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,companion-container
+      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,px4-companion-rtk,companion-container
       SIMI_DRONE_REPO: ${{ github.workspace }}/dx-sky_drone
       # Leave containers up so the failure step can print their logs.
       SIMI_SITL_KEEP: "1"

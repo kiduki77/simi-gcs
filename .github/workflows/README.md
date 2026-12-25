@@ -19,10 +19,11 @@
   - 모든 PR에서 workflow가 뜨고 `changes` 작업이 시나리오를 돌릴지 정한다. `parity/e2e/affected.py`가 PR이 바꾼 경로를 읽는다. 시나리오가 닿을 수 없는 변경이면 `ubuntu` 작업이 건너뜀(skipped)으로 끝난다. 작업 요약에 돌리거나 건너뛴 까닭을 한 줄 적는다.
   - 돌리는 경로는 SITL 입력(`parity/e2e/`, `parity/sitl/`, `parity/observer/`, `parity/pins.toml`, `parity/requirements.txt`, 이 workflow), workspace 설정(`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`), 운영 crate다. 운영 crate는 workspace 멤버 가운데 `assistant`, `catalog`, `sim-api`, `xtask`를 뺀 전부다. 새 crate는 처음부터 운영 crate로 센다. 멤버 안의 `tests/`, `benches/`, `*.md`는 라이브러리와 예제에 들어가지 않아서 세지 않는다.
   - 운영 crate가 뺀 crate에 기대기 시작하면 `parity/e2e/test_affected.py`가 실패한다. 그때는 그 crate를 뺀 목록에서 지운다.
-  - 매일 밤과 수동 실행은 경로와 상관없이 돈다. 스택은 `SIMI_SITL_STACKS`가 고른다. 지금은 `ardupilot`, `px4`, `swarm`, `video`, `agent`, `px4-companion`이다. skip과 xfail은 실패로 센다.
+  - 매일 밤과 수동 실행은 경로와 상관없이 돈다. 스택은 `SIMI_SITL_STACKS`가 고른다. 지금은 `ardupilot`, `px4`, `swarm`, `video`, `agent`, `px4-companion`, `px4-companion-rtk`, `companion-container`다. skip과 xfail은 실패로 센다.
+  - `px4-companion-rtk`는 `px4-companion`과 같은 벤치를 쓰고 같은 host 포트를 잡는다. 그래서 한 세션에서 둘은 번갈아 뜬다. 하나를 올리면 다른 하나가 먼저 내려간다. 이 스택의 PX4는 자기 GNSS 없이 부팅한다. 하네스가 스택을 올리기 전부터 내릴 때까지 SIH의 참값을 RTK fixed HIL_GPS로 돌려준다(`parity/observer/rtk_gps.py`, 스택 파일의 `rtk_gps = true`, G4-35).
   - `agent`와 `px4-companion`은 비공개 미러 `kiduki77/dx-sky_drone`에서 이미지를 빌드한다. 원본은 회사 저장소 `synctechno/dx-sky_drone`이고 CI가 읽을 수 없어 미러를 둔다. 작업은 `parity/pins.toml`의 `drone_repo`와 `drone_commit`을 읽고, 그 커밋을 `actions/checkout`으로 받아 `SIMI_DRONE_REPO`에 둔다. 읽기 전용 deploy key를 비밀값 `DRONE_DEPLOY_KEY`로 쓴다. 비밀값이 없으면 건너뛰지 않고 실패한다. `drone_commit`을 옮길 때는 그 커밋을 미러에 먼저 올린다. YAML에는 커밋을 적지 않는다.
   - 받기 전에 `git ls-remote`로 저장소를 읽을 수 있는지 본다. 읽을 수 없으면 저장소와 고정 커밋을 적은 오류로 작업이 실패한다. 건너뛰지 않는다.
-  - 동반 이미지와 PX4 이미지는 buildx와 GitHub Actions 캐시(scope `dx-sky-drone`, `dx-sky-px4`)로 먼저 빌드한다. 하네스와 compose가 같은 builder에서 다시 빌드하므로 층을 그대로 쓴다. 층 캐시는 내용으로 찾으므로 고정 커밋을 옮기면 바뀐 층만 다시 빌드한다. PX4를 처음 빌드하면 30분쯤 걸려서 작업 제한 시간을 90분으로 둔다.
+  - 동반 이미지와 PX4 이미지는 buildx와 GitHub Actions 캐시(scope `dx-sky-drone`, `dx-sky-px4`)로 먼저 빌드한다. 하네스와 compose가 같은 builder에서 다시 빌드하므로 층을 그대로 쓴다. 층 캐시는 내용으로 찾으므로 고정 커밋을 옮기면 바뀐 층만 다시 빌드한다. PX4를 처음 빌드하면 30분쯤 걸리고 시나리오가 95분쯤 걸려서 작업 제한 시간을 140분으로 둔다.
   - `g1_handshake`는 `simi-identity`의 `handshake` 예제를 cargo로 돌린다. 그래서 `rust-toolchain.toml`의 toolchain과 `Swatinem/rust-cache` 캐시를 두고, 시나리오 전에 예제를 빌드한다.
   - `parity/pins.toml`의 고정 이미지는 digest 참조가 save/load를 거치면 사라져서 캐시하지 않고 매번 받는다.
 - `speech.yml`은 Ubuntu에서 실제 음성 모델로 `transcribe_fixture_korean`을 돈다. `crates/assistant/src/voice/`나 녹음 fixture를 바꾼 PR과 매일 밤(03:30 KST)에 돈다. 모델은 `Systran/faster-whisper-medium`의 고정 revision에서 받고 파일마다 크기와 sha256을 맞춰 본다. 받은 모델은 Actions 캐시에 둔다. CTranslate2를 제품과 같이 최적화해 빌드하려고 `--release`로 돈다.

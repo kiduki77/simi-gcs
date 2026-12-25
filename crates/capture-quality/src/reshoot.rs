@@ -40,6 +40,10 @@ const TRIGGER_M: f64 = 2.0;
 const PLANNING_SPEED_MPS: f64 = 5.0;
 const VIEW_PHOTOS: u64 = 3;
 const LOOK_HEADINGS_DEG: [f64; 4] = [0.0, 90.0, 180.0, 270.0];
+/// The narrowest side of a target region. The request check holds a region to the polygon
+/// clearance and area of `simi_geo`, and a cell of the smallest size is exactly that wide, so a
+/// region of one row of such cells would pass or fail on rounding.
+const MIN_REGION_SIDE_M: f64 = 2.0 * simi_geo::polygon::MIN_CLEARANCE_M;
 
 /// What the request carries besides the targets. The caller chooses the id, so the same input
 /// makes the same request.
@@ -433,6 +437,11 @@ impl Planner<'_> {
             ur = (ur.0.min(a - half), ur.1.max(a + half));
             vr = (vr.0.min(b - half), vr.1.max(b + half));
         }
+        let widen = |(lo, hi): (f64, f64)| {
+            let short = (MIN_REGION_SIDE_M - (hi - lo)).max(0.0) / 2.0;
+            (lo - short, hi + short)
+        };
+        let (ur, vr) = (widen(ur), widen(vr));
         let to_xy = |a: f64, b: f64| [a * u[0] + b * v[0], a * u[1] + b * v[1]];
         let region = [(ur.0, vr.0), (ur.1, vr.0), (ur.1, vr.1), (ur.0, vr.1)]
             .map(|(a, b)| {

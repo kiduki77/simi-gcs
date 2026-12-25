@@ -1,0 +1,41 @@
+description = "The dx-sky_drone bench of px4-companion with a simulated RTK receiver and a real camera trigger: PX4 SIH without its own GNSS, HIL_GPS fix 6 from parity/observer/rtk_gps.py, CAMERA_TRIGGER on the GCS uplink (G4-35)"
+sysids = [1]
+# The same bench, the same host ports and endpoints as px4-companion.toml, so the two never run at
+# once: bringing one up takes the other down (parity/e2e/scenarios/conftest.py).
+server = "udpin:0.0.0.0:14550"
+observer = "tcp:127.0.0.1:14558"
+host_ports = ["14540/udp", "14541/udp", "14558/tcp", "14560/tcp", "14561/tcp"]
+# MANUAL_CONTROL stands in for an RC transmitter from before the vehicle arms (G4-22 K12).
+virtual_rc = true
+# parity/observer/rtk_gps.py feeds HIL_GPS from before PX4 boots until the stack goes down.
+rtk_gps = true
+
+[compose_file]
+repo_env = "SIMI_DRONE_REPO"
+path = "docker-compose-sitl.yml"
+
+# An open stdin, as in px4.toml (#143).
+[compose_file.services.px4]
+stdin_open = true
+
+# PX4 reads PX4_PARAM_* after the airframe file and before the simulator and the camera trigger
+# start (ROMFS init.d-posix/rcS), so each holds from boot.
+# SENS_EN_GPSSIM 0: SIH publishes no GNSS, whose 3D fix would be GNSS 0. MAV_USEHILGPS 1: HIL_GPS
+# from the vehicle's own sysid becomes GNSS 0 instead, which parity/observer/rtk_gps.py feeds.
+# TRIG_MODE 4 with TRIG_INTERFACE 3: camera_trigger starts only when TRIG_MODE is set at boot, and
+# then shutters at each DO_SET_CAM_TRIGG_DIST. It reports on the onboard instance, which the bench's
+# link router carries to the GCS. COM_RC_IN_MODE 2 takes the virtual RC; COM_RC_LOSS_T is raised as
+# px4.toml raises it.
+# PX4_HOME_ALT 0: the GLO-30 ground at home is sea level (0.04 m). The live analysis places each
+# photo at the vehicle's own height, so the SIH ground must lie where the GCS's ground does, or
+# every footprint grows as if flown 10 m higher and the cut band looks seen.
+[compose_file.services.px4.environment]
+PX4_HOME_LAT = "34.611195370122324"
+PX4_HOME_LON = "127.2059363287375"
+PX4_HOME_ALT = "0"
+PX4_PARAM_SENS_EN_GPSSIM = "0"
+PX4_PARAM_MAV_USEHILGPS = "1"
+PX4_PARAM_TRIG_MODE = "4"
+PX4_PARAM_TRIG_INTERFACE = "3"
+PX4_PARAM_COM_RC_IN_MODE = "2"
+PX4_PARAM_COM_RC_LOSS_T = "2.0"
