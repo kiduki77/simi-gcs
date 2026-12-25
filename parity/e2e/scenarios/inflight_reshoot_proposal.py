@@ -24,9 +24,12 @@ vehicle.
 
 from __future__ import annotations
 
+import bisect
 import copy
 import dataclasses
 import math
+import queue
+import threading
 import time
 
 import pytest
@@ -75,6 +78,58 @@ TERMINAL = {"proposed", "no_reshoot_needed", "not_analysable"}
 LANDED_UPLOAD_S = 300.0
 # A wire waypoint carries 1e-7 degrees; the vehicle's copy of a plan point is within a metre.
 SAME_POINT_M = 1.0
+
+
+class Feed:
+    """What the bench sends the GCS around each shutter, as the observer reads the same stream: the
+    position and attitude samples that bracket it, the speed, and the newest fix."""
+
+    KINDS = ("CAMERA_TRIGGER", "GLOBAL_POSITION_INT", "ATTITUDE", "GPS_RAW_INT")
+
+    def __init__(self, obs, sysid: int) -> None:
+        self.sysid = sysid
+        self.seen: dict[str, list] = {kind: [] for kind in self.KINDS}
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(obs,), name="feed", daemon=True)
+        self._thread.start()
+        self._ready.wait(5)
+
+    def _run(self, obs) -> None:
+        with obs._subscription() as inbox:
+            self._ready.set()
+            while not self._stop.is_set():
+                try:
+                    msg = inbox.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                kind = msg.get_type()
+                if kind in self.seen and msg.get_srcSystem() == self.sysid and msg.get_srcComponent() == 1:
+                    self.seen[kind].append(msg)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def summary(self) -> str:
+        positions = [(m.time_boot_ms * 1000, m) for m in self.seen["GLOBAL_POSITION_INT"]]
+        attitudes = [m.time_boot_ms * 1000 for m in self.seen["ATTITUDE"]]
+        fixes = [(m.time_usec, m.fix_type) for m in self.seen["GPS_RAW_INT"]]
+        rows = []
+        for shot in self.seen["CAMERA_TRIGGER"]:
+            t = shot.time_usec
+            k = bisect.bisect_right([p for p, _ in positions], t)
+            span = (positions[k][0] - positions[k - 1][0]) / 1000 if 0 < k < len(positions) else None
+            a = bisect.bisect_right(attitudes, t)
+            attitude_span = (attitudes[a] - attitudes[a - 1]) / 1000 if 0 < a < len(attitudes) else None
+            speed = math.hypot(positions[k - 1][1].vx, positions[k - 1][1].vy) / 100 if k > 0 else None
+            f = bisect.bisect_right([at for at, _ in fixes], t)
+            fix = fixes[f - 1][1] if f > 0 else None
+            rows.append(f"seq {shot.seq}: position span {span} ms, attitude span {attitude_span} ms, "
+                        f"speed {speed} m/s, fix {fix}")
+        n = {kind: len(seen) for kind, seen in self.seen.items()}
+        return (f"observer feed: {n['GLOBAL_POSITION_INT']} positions, {n['ATTITUDE']} attitudes, "
+                f"{n['GPS_RAW_INT']} fixes, {n['CAMERA_TRIGGER']} shutters\n  " + "\n  ".join(rows))
 
 
 def boot_params(obs, sysid: int) -> None:
@@ -201,6 +256,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
     with RtkGps(sysid) as rtk:
         obs = observer(stack)
         obs.wait_heartbeat(sysid)
+        feed = Feed(obs, sysid)
         boot_params(obs, sysid)
         obs.wait_until(lambda: obs.position(sysid).fix_type == FIX_RTK_FIXED, RTK_S,
                        f"sysid {sysid} reports RTK fixed (HIL_GPS sent {rtk.sent})")
@@ -232,7 +288,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
             shown = {k: v for k, v in analysis.items() if k != "quality_map"}
             assert analysis["state"] == "proposed", \
-                f"{shown}\nhome {first['home']}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
+                f"{shown}\n{feed.summary()}\nhome {first['home']}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
             assert analysis["upload_id"] == first["id"], shown
             shutters = analysis["shutters"]
             assert shutters["counted"] > 0, shown
@@ -287,12 +343,13 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                     assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
             print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
                   f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
-                  f"(HIL_GPS sent {rtk.sent})")
+                  f"(HIL_GPS sent {rtk.sent})\n{feed.summary()}")
         finally:
             try:
                 if gcs is not None and obs.armed(sysid):
                     command(gcs, sysid, "land")
                 obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
             finally:
+                feed.stop()
                 if gcs is not None:
                     gcs.stop()
