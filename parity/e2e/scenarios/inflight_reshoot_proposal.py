@@ -24,7 +24,6 @@ vehicle.
 
 from __future__ import annotations
 
-import bisect
 import copy
 import dataclasses
 import math
@@ -78,20 +77,19 @@ TERMINAL = {"proposed", "no_reshoot_needed", "not_analysable"}
 LANDED_UPLOAD_S = 300.0
 # A wire waypoint carries 1e-7 degrees; the vehicle's copy of a plan point is within a metre.
 SAME_POINT_M = 1.0
+# The report of where the vehicle flew keeps one position per this many seconds of FC time.
+PATH_EVERY_S = 15.0
 
 
-class Feed:
-    """What the bench sends the GCS around each shutter, as the observer reads the same stream: the
-    position and attitude samples that bracket it, the speed, and the newest fix."""
-
-    KINDS = ("CAMERA_TRIGGER", "GLOBAL_POSITION_INT", "ATTITUDE", "GPS_RAW_INT")
+class Path:
+    """The vehicle's GLOBAL_POSITION_INT as the observer reads it, for a report of where it flew."""
 
     def __init__(self, obs, sysid: int) -> None:
         self.sysid = sysid
-        self.seen: dict[str, list] = {kind: [] for kind in self.KINDS}
+        self.positions: list = []
         self._stop = threading.Event()
         self._ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(obs,), name="feed", daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(obs,), name="path", daemon=True)
         self._thread.start()
         self._ready.wait(5)
 
@@ -103,50 +101,21 @@ class Feed:
                     msg = inbox.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                kind = msg.get_type()
-                if kind in self.seen and msg.get_srcSystem() == self.sysid and msg.get_srcComponent() == 1:
-                    self.seen[kind].append(msg)
+                if msg.get_type() == "GLOBAL_POSITION_INT" and msg.get_srcSystem() == self.sysid:
+                    self.positions.append(msg)
 
     def stop(self) -> None:
         self._stop.set()
         self._thread.join(timeout=5)
 
-    def path(self, every_s: float = 15.0) -> str:
-        """The vehicle's position every `every_s` of FC time: east, north and height above home."""
+    def __str__(self) -> str:
         rows, last = [], None
-        for m in self.seen["GLOBAL_POSITION_INT"]:
-            if last is None or m.time_boot_ms - last >= every_s * 1000:
+        for m in self.positions:
+            if last is None or m.time_boot_ms - last >= PATH_EVERY_S * 1000:
                 last = m.time_boot_ms
                 rows.append(f"{m.time_boot_ms / 1000:.0f} s: {m.lat / 1e7:.7f} {m.lon / 1e7:.7f} "
                             f"{m.relative_alt / 1000:.1f} m, {math.hypot(m.vx, m.vy) / 100:.1f} m/s")
         return "observer path:\n  " + "\n  ".join(rows)
-
-    def summary(self) -> str:
-        positions = [(m.time_boot_ms * 1000, m) for m in self.seen["GLOBAL_POSITION_INT"]]
-        attitudes = [m.time_boot_ms * 1000 for m in self.seen["ATTITUDE"]]
-        fixes = [(m.time_usec, m.fix_type) for m in self.seen["GPS_RAW_INT"]]
-        rows = []
-        for shot in self.seen["CAMERA_TRIGGER"]:
-            t = shot.time_usec
-            k = bisect.bisect_right([p for p, _ in positions], t)
-            span = (positions[k][0] - positions[k - 1][0]) / 1000 if 0 < k < len(positions) else None
-            a = bisect.bisect_right(attitudes, t)
-            attitude_span = (attitudes[a] - attitudes[a - 1]) / 1000 if 0 < a < len(attitudes) else None
-            speed = math.hypot(positions[k - 1][1].vx, positions[k - 1][1].vy) / 100 if k > 0 else None
-            f = bisect.bisect_right([at for at, _ in fixes], t)
-            fix = fixes[f - 1][1] if f > 0 else None
-            rows.append(f"seq {shot.seq}: position span {span} ms, attitude span {attitude_span} ms, "
-                        f"speed {speed} m/s, fix {fix}")
-        n = {kind: len(seen) for kind, seen in self.seen.items()}
-        stamp = {"GLOBAL_POSITION_INT": lambda m: m.time_boot_ms * 1000, "ATTITUDE": lambda m: m.time_boot_ms * 1000,
-                 "GPS_RAW_INT": lambda m: m.time_usec, "CAMERA_TRIGGER": lambda m: m.time_usec}
-        back = {kind: sum(1 for a, b in zip(seen, seen[1:]) if stamp[kind](b) < stamp[kind](a))
-                for kind, seen in self.seen.items()}
-        same = {kind: sum(1 for a, b in zip(seen, seen[1:]) if stamp[kind](b) == stamp[kind](a))
-                for kind, seen in self.seen.items()}
-        return (f"observer feed: {n['GLOBAL_POSITION_INT']} positions, {n['ATTITUDE']} attitudes, "
-                f"{n['GPS_RAW_INT']} fixes, {n['CAMERA_TRIGGER']} shutters; stamps going back {back}, "
-                f"repeated {same}\n  " + "\n  ".join(rows))
 
 
 def boot_params(obs, sysid: int) -> None:
@@ -279,7 +248,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
     with RtkGps(sysid) as rtk:
         obs = observer(stack)
         obs.wait_heartbeat(sysid)
-        feed = Feed(obs, sysid)
+        flown = Path(obs, sysid)
         boot_params(obs, sysid)
         obs.wait_until(lambda: obs.position(sysid).fix_type == FIX_RTK_FIXED, RTK_S,
                        f"sysid {sysid} reports RTK fixed (HIL_GPS sent {rtk.sent})")
@@ -311,7 +280,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
             shown = {k: v for k, v in analysis.items() if k != "quality_map"}
             why = (f"{shown}\nskipped: {(analysis.get('quality_map') or {}).get('skipped')}\n"
-                   f"GCS said: {in_flight_log(gcs)}\n{feed.summary()}\nhome {first['home']}\n"
+                   f"GCS said: {in_flight_log(gcs)}\nhome {first['home']}\n"
                    f"gap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}")
             assert analysis["state"] == "proposed", why
             assert analysis["upload_id"] == first["id"], why
@@ -366,7 +335,6 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                     x, y = local.point(end)
                     closest = min(((x - hx) ** 2 + (y - hy) ** 2) ** 0.5 for hx, hy in held)
                     assert closest <= SAME_POINT_M, f"revisit point {end} not on board: closest {closest:.1f} m"
-            print(f"skipped: {analysis['quality_map']['skipped']}")
             print(f"{name}: shutters {shutters}, notes {analysis['notes']}, {request['targets']} targets, "
                   f"{len(band)} gap cells in the cut band; the revisit's {len(lines)} lines on board "
                   f"(HIL_GPS sent {rtk.sent})")
@@ -376,8 +344,8 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
                     command(gcs, sysid, "land")
                 obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
             finally:
-                feed.stop()
-                print(f"{feed.summary()}\n{feed.path()}\nHIL_GPS sent {rtk.sent}, truths {rtk.truths}, "
+                flown.stop()
+                print(f"{flown}\nHIL_GPS sent {rtk.sent}, truths {rtk.truths}, "
                       f"longest gap {rtk.longest_gap_s:.2f} s")
                 if gcs is not None:
                     gcs.stop()

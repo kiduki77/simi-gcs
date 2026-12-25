@@ -24,10 +24,13 @@ stdin_open = true
 # then shutters at each DO_SET_CAM_TRIGG_DIST. It reports on the onboard instance, which the bench's
 # link router carries to the GCS. COM_RC_IN_MODE 2 takes the virtual RC; COM_RC_LOSS_T is raised as
 # px4.toml raises it.
+# PX4_HOME_ALT 0: the GLO-30 ground at home is sea level (0.04 m). The live analysis places each
+# photo at the vehicle's own height, so the SIH ground must lie where the GCS's ground does, or
+# every footprint grows as if flown 10 m higher and the cut band looks seen.
 [compose_file.services.px4.environment]
 PX4_HOME_LAT = "34.611195370122324"
 PX4_HOME_LON = "127.2059363287375"
-PX4_HOME_ALT = "10"
+PX4_HOME_ALT = "0"
 PX4_PARAM_SENS_EN_GPSSIM = "0"
 PX4_PARAM_MAV_USEHILGPS = "1"
 PX4_PARAM_TRIG_MODE = "4"
