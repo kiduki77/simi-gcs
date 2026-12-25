@@ -193,6 +193,12 @@ def across_cut(analysis: dict, cut: dict) -> str:
                      for o, n, v, s, g, r in rows)
 
 
+def in_flight_log(gcs: Gcs) -> list[str]:
+    """The GCS's own log lines about the in-flight analysis."""
+    text = (gcs.root / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+    return [line for line in text.splitlines() if "in-flight" in line or "in_flight" in line][-20:]
+
+
 def in_flight(gcs: Gcs, sysid: int) -> tuple[int, dict]:
     return gcs.call("GET", f"/api/ops/v1/vehicles/{sysid}/in-flight-analysis")
 
@@ -297,18 +303,20 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             analysis = proposal_while_airborne(gcs, obs, sysid)
             accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
             shown = {k: v for k, v in analysis.items() if k != "quality_map"}
-            assert analysis["state"] == "proposed", \
-                f"{shown}\n{feed.summary()}\nhome {first['home']}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
-            assert analysis["upload_id"] == first["id"], shown
+            why = (f"{shown}\nskipped: {(analysis.get('quality_map') or {}).get('skipped')}\n"
+                   f"GCS said: {in_flight_log(gcs)}\n{feed.summary()}\nhome {first['home']}\n"
+                   f"gap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}")
+            assert analysis["state"] == "proposed", why
+            assert analysis["upload_id"] == first["id"], why
             shutters = analysis["shutters"]
-            assert shutters["counted"] > 0, shown
+            assert shutters["counted"] > 0, why
             request = analysis["request"]
-            assert request is not None and request["targets"] > 0, shown
-            assert request["intake"] in ("received", "planned"), shown
+            assert request is not None and request["targets"] > 0, why
+            assert request["intake"] in ("received", "planned"), why
             band = [c for c in analysis["quality_map"]["cells"]
                     if "gap" in {r["kind"] for r in c["reasons"]}
                     and in_band(cut, gap_m, home, c["at"]["lat"], c["at"]["lon"])]
-            assert band, f"no gap cell in the cut band: {shown}"
+            assert band, f"no gap cell in the cut band: {why}"
             status, library = gcs.call("GET", "/api/ops/v1/missions")
             assert status == 200, library
             assert [m["key"] for m in library["missions"]] == [key], "nothing in the library before an approval"
