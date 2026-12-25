@@ -1254,18 +1254,21 @@ mod tests {
         });
         let older = saved(before.clone());
         assert!(
-            older.analyser().predictor,
-            "a document saved before G6-21 runs the predictor"
+            !older.analyser().predictor,
+            "a document saved before G6-21 leaves the predictor off: no gain was measured"
         );
         assert_eq!(
             serde_json::to_value(&older).unwrap()["predictor"],
-            json!(true),
+            json!(false),
             "and saves the field"
         );
+        let mut on = before.clone();
+        on["predictor"] = json!(true);
+        assert!(saved(on).analyser().predictor, "on reaches the analyser");
         let mut off = before;
         off["predictor"] = json!(false);
         assert!(!saved(off).analyser().predictor, "off reaches the analyser");
-        assert!(FieldAnalysisSettings::default().analyser().predictor);
+        assert!(!FieldAnalysisSettings::default().analyser().predictor);
     }
 
     #[test]
