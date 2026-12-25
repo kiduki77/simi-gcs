@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 import time
 
 import pytest
@@ -108,6 +109,22 @@ def in_band(cut: dict, gap_m: float, home, lat: float, lon: float) -> bool:
     local = Local(cut["from"]["lat_deg"], cut["from"]["lon_deg"])
     south, north = (north_east(home, n, 0.0)["lat_deg"] for n in SITE_NORTH_M)
     return line_offset(local, cut, local.xy(lat, lon)) < gap_m and south <= lat <= north
+
+
+def across_cut(analysis: dict, cut: dict) -> str:
+    """The judged cells by their signed distance east of the cut line: views, score and reasons."""
+    local = Local(cut["from"]["lat_deg"], cut["from"]["lon_deg"])
+    (ax, ay), (bx, by) = local.point(cut["from"]), local.point(cut["to"])
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    rows = []
+    for cell in (analysis.get("quality_map") or {}).get("cells", []):
+        x, y = local.xy(cell["at"]["lat"], cell["at"]["lon"])
+        offset = ((x - ax) * dy - (y - ay) * dx) / length
+        rows.append((round(offset, 1), round(y, 1), cell["views"], round(cell["score"], 2),
+                     [r["kind"] for r in cell["reasons"]]))
+    rows.sort()
+    return "\n".join(f"  east {o:+.1f} m north {n:+.1f} m: views {v}, score {s}, {r}" for o, n, v, s, r in rows)
 
 
 def in_flight(gcs: Gcs, sysid: int) -> tuple[int, dict]:
@@ -213,7 +230,8 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             analysis = proposal_while_airborne(gcs, obs, sysid)
             accepted(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"}, obs)
             shown = {k: v for k, v in analysis.items() if k != "quality_map"}
-            assert analysis["state"] == "proposed", shown
+            assert analysis["state"] == "proposed", \
+                f"{shown}\ngap band {gap_m:.1f} m each side of the cut line; judged cells:\n{across_cut(analysis, cut)}"
             assert analysis["upload_id"] == first["id"], shown
             shutters = analysis["shutters"]
             assert shutters["counted"] > 0, shown
