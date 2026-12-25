@@ -2331,6 +2331,45 @@
         ],
         "type": "object"
       },
+      "InFlightAnalysisProgress": {
+        "description": "The `records` `in_flight_analysis_progress` frame: one per state change of a vehicle's\nanalysis.",
+        "properties": {
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReshootRequestId",
+                "description": "The request the analysis filed, once intake answered."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/InFlightState"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "state"
+        ],
+        "type": "object"
+      },
+      "InFlightState": {
+        "enum": [
+          "waiting_capture",
+          "capturing",
+          "proposed",
+          "no_reshoot_needed",
+          "not_analysable"
+        ],
+        "type": "string"
+      },
       "JobCounts": {
         "description": "Jobs of a rollout by state.",
         "properties": {
@@ -4990,6 +5029,26 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "A vehicle's in-flight analysis whose state changed, and every one this process holds on\nconnect.",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/InFlightAnalysisProgress",
+                "description": "A vehicle's in-flight analysis whose state changed, and every one this process holds on\nconnect."
+              },
+              "type": {
+                "enum": [
+                  "in_flight_analysis_progress"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -5315,6 +5374,11 @@
           "at"
         ],
         "type": "object"
+      },
+      "ReshootRequestId": {
+        "description": "Chosen by whoever makes the request. Written as a lowercase hyphenated UUID.",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
       },
       "RetrievalJob": {
         "description": "A retrieval job as the routes and the stream show it.",

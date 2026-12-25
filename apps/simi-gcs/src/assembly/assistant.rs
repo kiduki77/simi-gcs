@@ -183,6 +183,8 @@ mod tests {
         ("ops_get_lineage", "invalid_lineage_node"),
         ("ops_get_survey_run", "survey_run_not_found"),
         ("ops_identity_alert", "device_not_paired"),
+        // No vehicle has armed in the probe server.
+        ("ops_in_flight_analysis", "in_flight_analysis_not_found"),
         ("ops_list_captures", "device_not_paired"),
         ("ops_list_features", "spatial_invalid_query"),
         ("ops_patrol_compare", "invalid_route_key"),

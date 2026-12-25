@@ -759,6 +759,18 @@ export interface components {
             amsl_m: number;
             position: components["schemas"]["Position"];
         };
+        /**
+         * @description The `records` `in_flight_analysis_progress` frame: one per state change of a vehicle's
+         *     analysis.
+         */
+        InFlightAnalysisProgress: {
+            request?: components["schemas"]["ReshootRequestId"] | null;
+            state: components["schemas"]["InFlightState"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @enum {string} */
+        InFlightState: "waiting_capture" | "capturing" | "proposed" | "no_reshoot_needed" | "not_analysable";
         /** @description Jobs of a rollout by state. */
         JobCounts: {
             /** Format: int32 */
@@ -1497,6 +1509,14 @@ export interface components {
             data: components["schemas"]["JudgmentReady"];
             /** @enum {string} */
             type: "sortie_judgment_ready";
+        } | {
+            /**
+             * @description A vehicle's in-flight analysis whose state changed, and every one this process holds on
+             *     connect.
+             */
+            data: components["schemas"]["InFlightAnalysisProgress"];
+            /** @enum {string} */
+            type: "in_flight_analysis_progress";
         };
         RehearsalFenceBreach: {
             at: components["schemas"]["GeoPoint"];
@@ -1605,6 +1625,8 @@ export interface components {
             /** @description A [`RehearsalZone::id`] the request carried. */
             zone: string;
         };
+        /** @description Chosen by whoever makes the request. Written as a lowercase hyphenated UUID. */
+        ReshootRequestId: string;
         /** @description A retrieval job as the routes and the stream show it. */
         RetrievalJob: {
             /** Format: int64 */

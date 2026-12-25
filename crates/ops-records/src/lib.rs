@@ -15,6 +15,7 @@ pub mod delete;
 mod events;
 pub mod field_analysis;
 pub mod files;
+pub mod in_flight;
 pub mod index;
 pub mod inefficiency;
 pub mod judgment;
@@ -225,6 +226,20 @@ pub fn field_analysis_routes(analyses: field_analysis::FieldAnalyses) -> Routes 
         )
         .route(
             simi_http::handler!(field_analysis::field_analysis),
+            RouteSpec {
+                auth: Auth::Session(Role::Operator),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
+        .with_state(analyses)
+}
+
+/// `GET /vehicles/{sysid}/in-flight-analysis`, to nest under `/api/ops/v1`.
+pub fn in_flight_routes(analyses: in_flight::InFlightAnalyses) -> Routes {
+    Routes::new()
+        .route(
+            simi_http::handler!(in_flight::in_flight_analysis),
             RouteSpec {
                 auth: Auth::Session(Role::Operator),
                 audit: Audit::NotAudited("read only"),
@@ -620,6 +635,10 @@ pub enum RecordsError {
     NoOriginalCapture,
     /// The body is not a `StartFieldAnalysis`.
     BadRequest,
+    /// This process saw no flight of the vehicle.
+    InFlightAnalysisNotFound,
+    /// A path sysid outside 1..=250.
+    InvalidSysid,
 }
 
 impl RecordsError {
@@ -707,6 +726,8 @@ impl DomainError for RecordsError {
             RecordsError::DifferentCaptures => "different_captures",
             RecordsError::NoOriginalCapture => "no_original_capture",
             RecordsError::BadRequest => "bad_request",
+            RecordsError::InFlightAnalysisNotFound => "in_flight_analysis_not_found",
+            RecordsError::InvalidSysid => "invalid_sysid",
         }
     }
 
@@ -729,7 +750,8 @@ impl DomainError for RecordsError {
             | RecordsError::SortieFileNotHeld { .. }
             | RecordsError::UnknownFileTicket
             | RecordsError::PatrolRunNotFound { .. }
-            | RecordsError::FieldAnalysisNotFound => StatusCode::NOT_FOUND,
+            | RecordsError::FieldAnalysisNotFound
+            | RecordsError::InFlightAnalysisNotFound => StatusCode::NOT_FOUND,
             RecordsError::UnknownSortieFile
             | RecordsError::NoFilesChosen
             | RecordsError::InvalidQuery
@@ -739,7 +761,8 @@ impl DomainError for RecordsError {
             | RecordsError::TooManyPaths { .. }
             | RecordsError::SortieExportTooLarge { .. }
             | RecordsError::UploadIncomplete
-            | RecordsError::BadRequest => StatusCode::BAD_REQUEST,
+            | RecordsError::BadRequest
+            | RecordsError::InvalidSysid => StatusCode::BAD_REQUEST,
             RecordsError::VehicleArmed { .. }
             | RecordsError::RetrievalInProgress
             | RecordsError::GenerationRegressed { .. }
