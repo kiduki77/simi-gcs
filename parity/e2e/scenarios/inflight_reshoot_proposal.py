@@ -20,7 +20,7 @@ that counts every shutter it heard and has gap cells in the cut band. The operat
 plans the request and approves it while the vehicle is still airborne; the approved revisit has a
 view pass over the cut band, and its upload is refused as `vehicle_airborne`.
 
-After the landing the same mission uploads, and the observer reads the revisit's lines off the
+The operator then lands the vehicle where it holds. After the landing the same mission uploads, and the observer reads the revisit's lines off the
 vehicle.
 """
 
@@ -322,8 +322,11 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
         assert obs.armed(sysid), "the refusal came after the landing"
         assert uploads(gcs, sysid)[0]["id"] == first["id"], "nothing uploaded while airborne"
 
-        accepted(gcs, sysid, {"verb": "rtl"}, obs)
-        obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} returned and disarmed")
+        # The vehicle lands where the operator held it. An RTL after the hold, when the mission's own
+        # RTL had begun before it, hovered in place for 10 minutes twice in CI: PX4 v1.18 announced no
+        # new return then. The visit needs a landing, not a return.
+        accepted(gcs, sysid, {"verb": "land"}, obs)
+        obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
 
         # The same visit: the approved revisit uploads on the ground.
         second = upload_landed(gcs, sysid, mission["key"], mission["revision"])
