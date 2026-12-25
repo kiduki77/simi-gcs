@@ -42,7 +42,7 @@ jobs:
     # inflight_reshoot_proposal's flight with the bench swaps it needs (px4-companion-rtk) to about 95.
     timeout-minutes: 140
     env:
-      SIMI_SITL_STACKS: px4-companion-rtk
+      SIMI_SITL_STACKS: ardupilot,px4,swarm,video,agent,px4-companion,px4-companion-rtk,companion-container
       SIMI_DRONE_REPO: ${{ github.workspace }}/dx-sky_drone
       # Leave containers up so the failure step can print their logs.
       SIMI_SITL_KEEP: "1"
@@ -122,7 +122,7 @@ jobs:
           cache-from: type=gha,scope=dx-sky-px4
           cache-to: type=gha,scope=dx-sky-px4,mode=max
       - name: scenarios
-        run: python parity/e2e/runner.py inflight_reshoot_proposal --junit sitl-e2e-junit.xml -s
+        run: python parity/e2e/runner.py --junit sitl-e2e-junit.xml
       - name: container logs
         if: failure()
         run: |
