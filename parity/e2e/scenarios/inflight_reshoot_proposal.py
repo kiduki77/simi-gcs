@@ -4,8 +4,10 @@ the approved mission uploads once the vehicle is on the ground, in the same visi
 
 The bench is px4-companion-rtk: PX4 SIH without its own GNSS and with its camera trigger started at
 boot. The scenario answers the SIH ground truth with RTK fixed HIL_GPS for the whole flight
-(parity/observer/rtk_gps.py), so the GCS's live capture records score as an RTK vehicle's do. The
-bench is enrolled, an empty building layer and the catalog's Sony a6000 come as in
+(parity/observer/rtk_gps.py), so the GCS's live capture records score as an RTK vehicle's do. Its
+home sits on the GLO-30 ground, so the heights the vehicle reports are heights over the ground the
+GCS reads. PX4 SITL sends the GCS each frame twice, from its own GCS instance and through the
+bench's router, as a vehicle on two links does. The bench is enrolled, an empty building layer and the catalog's Sony a6000 come as in
 field_reshoot_same_visit, and a nadir world capture of the same site is planned.
 
 The cut. The planned grid pass is split into three passes: the lines before the middle one, the
@@ -14,7 +16,7 @@ trigger off before the middle line and a trigger on after it, so PX4 shutters ev
 No frame is dropped: a lost shutter is unknown ground, never a gap (R3).
 
 In flight. Once the vehicle leaves the capture, the in-flight analysis must have filed one proposal
-with counted shutters and gap cells in the cut band. The operator holds the vehicle,
+that counts every shutter it heard and has gap cells in the cut band. The operator holds the vehicle,
 plans the request and approves it while the vehicle is still airborne; the approved revisit has a
 view pass over the cut band, and its upload is refused as `vehicle_airborne`.
 
@@ -285,7 +287,7 @@ def test_inflight_proposal_is_approved_in_flight_and_uploads_after_landing(name,
             assert analysis["state"] == "proposed", why
             assert analysis["upload_id"] == first["id"], why
             shutters = analysis["shutters"]
-            assert shutters["counted"] > 0, why
+            assert shutters["counted"] == shutters["received"] > 0, f"every RTK shutter keeps its pose: {why}"
             request = analysis["request"]
             assert request is not None and request["targets"] > 0, why
             assert request["intake"] in ("received", "planned"), why
