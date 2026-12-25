@@ -47,7 +47,7 @@ fn small_gap_shapes_make_valid_regions() {
         for start in (0..full.cells.len()).step_by(37) {
             let (col, row) = (full.cells[start].col, full.cells[start].row);
             let mut map = full.clone();
-            for (dc, dr) in shape.iter() {
+            for (dc, dr) in *shape {
                 if let Some(&i) = at.get(&(col + dc, row + dr)) {
                     let cell = &mut map.cells[i];
                     cell.views = 0;
