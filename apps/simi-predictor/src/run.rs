@@ -36,7 +36,13 @@ pub enum RunError {
 
 impl From<ort::Error> for RunError {
     fn from(error: ort::Error) -> RunError {
-        let text = error.to_string();
+        RunError::from_message(error.to_string())
+    }
+}
+
+impl RunError {
+    /// ONNX Runtime reports a CUDA allocation failure only in its message text.
+    fn from_message(text: String) -> RunError {
         let lower = text.to_ascii_lowercase();
         if [
             "out of memory",
@@ -432,12 +438,12 @@ mod tests {
 
     #[test]
     fn memory_errors_are_out_of_memory() {
-        let oom = RunError::from(ort::Error::new(
-            "Failed to allocate memory for requested buffer of size 123",
-        ));
+        let oom = RunError::from_message(
+            "Failed to allocate memory for requested buffer of size 123".to_owned(),
+        );
         assert_eq!(oom, RunError::OutOfMemory);
         assert!(matches!(
-            RunError::from(ort::Error::new("Invalid input name")),
+            RunError::from_message("Invalid input name".to_owned()),
             RunError::Failed(_)
         ));
     }
