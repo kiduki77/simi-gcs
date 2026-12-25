@@ -20,8 +20,8 @@ that counts every shutter it heard and has gap cells in the cut band. The operat
 plans the request and approves it while the vehicle is still airborne; the approved revisit has a
 view pass over the cut band, and its upload is refused as `vehicle_airborne`.
 
-The operator then lands the vehicle where it holds. After the landing the same mission uploads, and the observer reads the revisit's lines off the
-vehicle.
+The operator then lands the vehicle where it holds. After the landing the same mission uploads, and
+the observer reads the revisit's lines off the vehicle.
 """
 
 from __future__ import annotations
