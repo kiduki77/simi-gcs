@@ -29,6 +29,13 @@ const REFERENCE: &str = concat!(
 const MODELS: [&str; 3] = ["backbone.onnx", "dino.onnx", "head.onnx"];
 /// fp16 drift after the score map, per region.
 const MAX_SCORE_DIFF: f64 = 0.05;
+/// P16 after amendment A5: fp16 drift may push a few regions past
+/// `MAX_SCORE_DIFF` or across a scoring threshold, but no more than this share.
+const MAX_OFF_SHARE: f64 = 0.02;
+/// No region may move further than this, so a gross port defect still fails.
+const MAX_SCORE_DIFF_ANY: f64 = 0.25;
+const MAX_MEAN_SCORE_DIFF: f64 = 0.01;
+const MIN_COMPARED: usize = 100;
 const MIN_SPEARMAN: f64 = 0.95;
 
 fn env_dir(name: &str) -> PathBuf {
@@ -132,6 +139,7 @@ fn onnx_export_matches_pytorch_scores() {
     let onnx: HashMap<u32, Option<f64>> = regions.iter().map(|r| (r.id, r.error)).collect();
     assert_eq!(onnx.len(), reference.len(), "every region once");
     let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    let (mut off, mut diff_sum) = (Vec::new(), 0.0);
     for want in &reference {
         let got = onnx
             .get(&want.id)
@@ -139,19 +147,35 @@ fn onnx_export_matches_pytorch_scores() {
         match (got, want.error) {
             (Some(got), Some(want_e)) => {
                 let (a, b) = (score(*got), score(want_e));
+                let diff = (a - b).abs();
                 assert!(
-                    (a - b).abs() <= MAX_SCORE_DIFF,
+                    diff <= MAX_SCORE_DIFF_ANY,
                     "region {}: ONNX {a}, PyTorch {b}",
                     want.id
                 );
+                if diff > MAX_SCORE_DIFF {
+                    off.push(format!("region {}: ONNX {a}, PyTorch {b}", want.id));
+                }
+                diff_sum += diff;
                 ours.push(*got);
                 theirs.push(want_e);
             }
             (None, None) => {}
-            (got, want_e) => panic!("region {}: ONNX {got:?}, PyTorch {want_e:?}", want.id),
+            (got, want_e) => off.push(format!(
+                "region {}: ONNX {got:?}, PyTorch {want_e:?}",
+                want.id
+            )),
         }
     }
-    assert!(ours.len() >= 2, "regions to rank");
+    let share = off.len() as f64 / reference.len() as f64;
+    assert!(share <= MAX_OFF_SHARE, "{share} of regions off: {off:#?}");
+    assert!(
+        ours.len() >= MIN_COMPARED,
+        "{} regions compared",
+        ours.len()
+    );
+    let mean = diff_sum / ours.len() as f64;
+    assert!(mean <= MAX_MEAN_SCORE_DIFF, "mean score diff {mean}");
     let rho = spearman(&ours, &theirs);
     assert!(rho >= MIN_SPEARMAN, "Spearman {rho}");
 }
