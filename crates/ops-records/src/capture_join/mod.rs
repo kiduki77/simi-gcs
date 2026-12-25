@@ -11,7 +11,7 @@ mod anchor_log;
 mod exif;
 mod geoid;
 mod samples;
-mod table;
+pub(crate) mod table;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -261,7 +261,7 @@ fn fix_of(text: &str) -> PositionFix {
 }
 
 /// `q` rotated `[1, 0, 0]`'s down component, as the angle below the horizon in degrees.
-fn pitch_below_deg(q: [f64; 4]) -> f64 {
+pub(crate) fn pitch_below_deg(q: [f64; 4]) -> f64 {
     let [w, x, y, z] = q;
     let down = 2.0 * (x * z - w * y);
     down.clamp(-1.0, 1.0).asin().to_degrees()
@@ -402,7 +402,7 @@ fn pose(samples: &Samples, at: Option<Clock>, reasons: &mut Reasons) -> Pose {
 
 /// A score as the record carries it: the nearest `f32` at or below it, so rounding never lifts
 /// a score past its cap.
-fn score_f32(score: f64) -> f32 {
+pub(crate) fn score_f32(score: f64) -> f32 {
     let near = score as f32;
     if f64::from(near) > score {
         near.next_down()

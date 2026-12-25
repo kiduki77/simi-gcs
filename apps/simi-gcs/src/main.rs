@@ -562,6 +562,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
     retention.stop().await;
     ops.recorder.flush().await;
     field.analyses.stop().await;
+    field.in_flight.stop().await;
     records_tasks.stop().await;
     judgments.stop().await;
     filler.stop().await;
@@ -1037,6 +1038,7 @@ async fn print_openapi() -> Result<(), Error> {
     );
     drop(router);
     field.analyses.stop().await;
+    field.in_flight.stop().await;
     backups.stop().await;
     retention.stop().await;
     judgments.stop().await;

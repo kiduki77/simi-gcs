@@ -43,6 +43,15 @@ utoipa = "6.0.0"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 world-api = { path = "../world-api" }
 
+[target.'cfg(windows)'.dependencies]
+# The in-flight analysis pool runs below normal priority; `unsafe_code` is forbidden, so the call
+# goes through this crate. MIT.
+thread-priority = "3.1.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Nice 10 on each in-flight analysis thread. The line cli-sandbox uses, with `thread` for its id.
+rustix = { version = "1.1.6", default-features = false, features = ["process", "std", "thread"] }
+
 [dev-dependencies]
 base64 = "0.22"
 http-body-util = "0.1.5"
