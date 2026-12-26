@@ -1,69 +1,69 @@
-PLT-01	POST	/api/v1/auth/login
-PLT-01	POST	/api/v1/auth/logout
-PLT-01	GET	/api/v1/auth/me
-PLT-02	GET	/api/v1/auth/first-admin
-PLT-02	POST	/api/v1/auth/first-admin
-PLT-03	POST	/api/v1/auth/signup
-PLT-03	GET	/api/v1/auth/users
-PLT-03	POST	/api/v1/auth/users/{account_id}/approve
-PLT-03	POST	/api/v1/auth/users/{account_id}/reject
-PLT-04	PUT	/api/v1/auth/users/{account_id}/role
-PLT-04	PUT	/api/v1/auth/users/{account_id}/password
-PLT-04	DELETE	/api/v1/auth/users/{account_id}
-PLT-05	PUT	/api/v1/auth/me/password
-PLT-06	PUT	/api/v1/auth/me/language
-PLT-06	PUT	/api/v1/auth/me/theme
-PLT-06	PUT	/api/v1/auth/me/local-basemap
-PLT-06	PUT	/api/v1/auth/me/start-location
-PLT-07	PUT	/api/v1/auth/me/domain
-PLT-10	GET	/api/v1/setup/state
-PLT-10	POST	/api/v1/setup/complete
-PLT-10	POST	/api/v1/setup/reset
-PLT-11	GET	/api/v1/setup/config
-PLT-11	PUT	/api/v1/setup/config
-PLT-11	POST	/api/v1/setup/preview
-PLT-12	GET	/api/v1/setup/system-check
-PLT-13	GET	/api/v1/setup/network-interfaces
-PLT-14	POST	/api/v1/setup/video-test
-PLT-15	GET	/api/v1/setup/security
-PLT-16	GET	/api/v1/setup/map
-PLT-16	PUT	/api/v1/setup/map/vworld-key
-PLT-16	DELETE	/api/v1/setup/map/vworld-key
-PLT-17	GET	/api/v1/setup/storage
-PLT-17	PUT	/api/v1/setup/storage
-PLT-17	GET	/api/v1/setup/storage/candidates
-PLT-17	POST	/api/v1/setup/storage/test
-PLT-17	POST	/api/v1/setup/storage/schema-upgrade
-PLT-20	GET	/api/v1/backups
-PLT-20	POST	/api/v1/backups/run
-PLT-21	POST	/api/v1/backups/export
-PLT-21	GET	/api/v1/backups/removable-drives
-PLT-22	GET	/api/v1/backups/models/files
-PLT-22	POST	/api/v1/backups/models/restore
-PLT-23	GET	/api/v1/setup/restore
-PLT-23	DELETE	/api/v1/setup/restore
-PLT-23	PUT	/api/v1/setup/restore/bundle
-PLT-23	POST	/api/v1/setup/restore/stage
-PLT-23	POST	/api/v1/setup/restore/confirm
-PLT-24	GET	/api/v1/retention
-PLT-24	PUT	/api/v1/retention/policies
-PLT-24	POST	/api/v1/retention/run
-PLT-25	GET	/api/v1/audit-events
-PLT-26	GET	/health
-PLT-26	GET	/health/live
-PLT-26	GET	/health/ready
-PLT-27	GET	/metrics
-PLT-28	GET	/api/v1/settings/ai
-PLT-28	PUT	/api/v1/settings/ai/thresholds
-PLT-28	PUT	/api/v1/settings/ai/model-store
-PLT-29	POST	/api/v1/settings/ai/trusted-keys
-PLT-29	DELETE	/api/v1/settings/ai/trusted-keys/{key_id}
-PLT-30	GET	/api/v1/settings/drone-release-keys
-PLT-30	POST	/api/v1/settings/drone-release-keys
-PLT-30	DELETE	/api/v1/settings/drone-release-keys/{key_id}
-PLT-31	POST	/api/v1/assistant/turns
-PLT-31	DELETE	/api/v1/assistant/conversations/{conversation_id}
-PLT-32	GET	/api/v1/assistant/settings
-PLT-32	PUT	/api/v1/assistant/settings
-PLT-33	HOOK	/api/v1/assistant/mcp
-PLT-35	POST	/api/v1/assistant/transcriptions
+PLT-01	POST	/api/v1/auth/login	POST /api/auth/v1/login	G2-03
+PLT-01	POST	/api/v1/auth/logout	POST /api/auth/v1/logout	G2-03
+PLT-01	GET	/api/v1/auth/me	GET /api/auth/v1/me	G2-03
+PLT-02	GET	/api/v1/auth/first-admin	GET /api/auth/v1/first-admin	G2-03
+PLT-02	POST	/api/v1/auth/first-admin	POST /api/auth/v1/first-admin	G2-03
+PLT-03	POST	/api/v1/auth/signup	POST /api/auth/v1/signup	G3-01
+PLT-03	GET	/api/v1/auth/users	GET /api/auth/v1/users	G3-01
+PLT-03	POST	/api/v1/auth/users/{account_id}/approve	POST /api/auth/v1/signup-requests/{id}/approve	G3-01
+PLT-03	POST	/api/v1/auth/users/{account_id}/reject	POST /api/auth/v1/signup-requests/{id}/reject	G3-01
+PLT-04	PUT	/api/v1/auth/users/{account_id}/role	PATCH /api/auth/v1/users/{id}	G3-01
+PLT-04	PUT	/api/v1/auth/users/{account_id}/password	POST /api/auth/v1/users/{id}/reset-password	G3-01
+PLT-04	DELETE	/api/v1/auth/users/{account_id}	DELETE /api/auth/v1/users/{id}	G3-01
+PLT-05	PUT	/api/v1/auth/me/password	POST /api/auth/v1/me/password	G3-02
+PLT-06	PUT	/api/v1/auth/me/language	PATCH /api/auth/v1/me/preferences	G3-03
+PLT-06	PUT	/api/v1/auth/me/theme	PATCH /api/auth/v1/me/preferences	G3-03
+PLT-06	PUT	/api/v1/auth/me/local-basemap	PATCH /api/auth/v1/me/preferences	G3-03
+PLT-06	PUT	/api/v1/auth/me/start-location	PATCH /api/auth/v1/me/preferences	G3-03
+PLT-07	PUT	/api/v1/auth/me/domain	폐기	폐기
+PLT-10	GET	/api/v1/setup/state	GET /api/platform/v1/first-run	G3-06
+PLT-10	POST	/api/v1/setup/complete	POST /api/platform/v1/first-run/done	G3-06
+PLT-10	POST	/api/v1/setup/reset	POST /api/platform/v1/first-run/reset	G3-06
+PLT-11	GET	/api/v1/setup/config	GET /api/platform/v1/settings/{section}	G3-04
+PLT-11	PUT	/api/v1/setup/config	PUT /api/platform/v1/settings/{section}	G3-04
+PLT-11	POST	/api/v1/setup/preview	POST /api/platform/v1/settings/{section}/preview	G3-04
+PLT-12	GET	/api/v1/setup/system-check	GET /api/platform/v1/system-check	G3-05
+PLT-13	GET	/api/v1/setup/network-interfaces	GET /api/platform/v1/network-adapters	G3-05
+PLT-14	POST	/api/v1/setup/video-test	POST /api/platform/v1/video/test	G6-13
+PLT-15	GET	/api/v1/setup/security	GET /api/platform/v1/install-token	G3-05
+PLT-16	GET	/api/v1/setup/map	GET /api/platform/v1/vworld-key	G3-05
+PLT-16	PUT	/api/v1/setup/map/vworld-key	PUT /api/platform/v1/vworld-key	G3-05
+PLT-16	DELETE	/api/v1/setup/map/vworld-key	DELETE /api/platform/v1/vworld-key	G3-05
+PLT-17	GET	/api/v1/setup/storage	폐기	폐기
+PLT-17	PUT	/api/v1/setup/storage	폐기	폐기
+PLT-17	GET	/api/v1/setup/storage/candidates	폐기	폐기
+PLT-17	POST	/api/v1/setup/storage/test	폐기	폐기
+PLT-17	POST	/api/v1/setup/storage/schema-upgrade	폐기	폐기
+PLT-20	GET	/api/v1/backups	GET /api/platform/v1/backups	G8-01
+PLT-20	POST	/api/v1/backups/run	POST /api/platform/v1/backups	G8-01
+PLT-21	POST	/api/v1/backups/export	POST /api/platform/v1/backups/{id}/export	G8-02
+PLT-21	GET	/api/v1/backups/removable-drives		G8-02
+PLT-22	GET	/api/v1/backups/models/files		G8-02
+PLT-22	POST	/api/v1/backups/models/restore	POST /api/platform/v1/model-files/restore	G8-02
+PLT-23	GET	/api/v1/setup/restore		G8-03
+PLT-23	DELETE	/api/v1/setup/restore		G8-03
+PLT-23	PUT	/api/v1/setup/restore/bundle	POST /api/platform/v1/restore	G8-03
+PLT-23	POST	/api/v1/setup/restore/stage	POST /api/platform/v1/restore	G8-03
+PLT-23	POST	/api/v1/setup/restore/confirm	POST /api/platform/v1/restore	G8-03
+PLT-24	GET	/api/v1/retention	GET /api/platform/v1/retention	G6-10
+PLT-24	PUT	/api/v1/retention/policies	PUT /api/platform/v1/settings/{section}	G6-10
+PLT-24	POST	/api/v1/retention/run	POST /api/platform/v1/retention/run	G6-10
+PLT-25	GET	/api/v1/audit-events	GET /api/platform/v1/audit	G3-07
+PLT-26	GET	/health	GET /api/platform/v1/health/detail	G3-07
+PLT-26	GET	/health/live	GET /api/platform/v1/health/live	G3-07
+PLT-26	GET	/health/ready	GET /api/platform/v1/health/ready	G3-07
+PLT-27	GET	/metrics	GET /api/platform/v1/metrics	G3-07
+PLT-28	GET	/api/v1/settings/ai	GET /api/fleet/v1/ai-settings	G5-23
+PLT-28	PUT	/api/v1/settings/ai/thresholds	PUT /api/fleet/v1/ai-settings/thresholds	G5-23
+PLT-28	PUT	/api/v1/settings/ai/model-store	PUT /api/fleet/v1/ai-settings/model-store	G5-23
+PLT-29	POST	/api/v1/settings/ai/trusted-keys	POST /api/fleet/v1/model-record-signers	G5-23
+PLT-29	DELETE	/api/v1/settings/ai/trusted-keys/{key_id}	DELETE /api/fleet/v1/model-record-signers/{fingerprint}	G5-23
+PLT-30	GET	/api/v1/settings/drone-release-keys	GET /api/fleet/v1/software/trusted-keys	G5-29
+PLT-30	POST	/api/v1/settings/drone-release-keys	POST /api/fleet/v1/software/trusted-keys	G5-29
+PLT-30	DELETE	/api/v1/settings/drone-release-keys/{key_id}	DELETE /api/fleet/v1/software/trusted-keys/{key_id}	G5-29
+PLT-31	POST	/api/v1/assistant/turns	POST /api/assistant/v1/turns	G7-01
+PLT-31	DELETE	/api/v1/assistant/conversations/{conversation_id}	DELETE /api/assistant/v1/conversations/{conversation_id}	G7-01
+PLT-32	GET	/api/v1/assistant/settings	GET /api/assistant/v1/settings	G7-01
+PLT-32	PUT	/api/v1/assistant/settings	PUT /api/assistant/v1/settings	G7-01
+PLT-33	HOOK	/api/v1/assistant/mcp	POST /api/assistant/v1/mcp	G7-02
+PLT-35	POST	/api/v1/assistant/transcriptions	POST /api/assistant/v1/speech/transcribe	G7-05

@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FEATURE_MAP = ROOT / "parity" / "feature_map"
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 EXTRA_METHODS = {"WS", "HOOK"}
+NEW_CELLS = 5
+RETIRED = "폐기"
+STUDIO = "studio"
+HOOK = "HOOK"
 
 
 def openapi_operations(path: Path) -> set[tuple[str, str]]:
@@ -37,9 +41,9 @@ def mapped_operations(feature_map: Path = FEATURE_MAP) -> dict[tuple[str, str], 
             if not line.strip():
                 continue
             parts = line.split("\t")
-            if len(parts) != 3:
-                sys.exit(f"{tsv.name}:{lineno}: 탭으로 나뉜 3칸이 아니다: {line!r}")
-            feature_id, method, route = (p.strip() for p in parts)
+            if len(parts) not in (3, NEW_CELLS):
+                sys.exit(f"{tsv.name}:{lineno}: 탭으로 나뉜 3칸이나 {NEW_CELLS}칸이 아니다: {line!r}")
+            feature_id, method, route = (p.strip() for p in parts[:3])
             owners[(method.upper(), route)].append(feature_id)
     return owners
 
@@ -59,18 +63,88 @@ class NewReport:
     problems: list[dict]
 
 
+def _index(root: Path) -> dict[str, tuple[str, str]]:
+    """Feature id -> (제품, 구분) from the spec index table."""
+    features = {}
+    header: list[str] | None = None
+    for line in (root / "docs" / "spec" / "index.md").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|"):
+            header = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if header is None:
+            header = cells
+        elif not set(cells[0]) <= {"-", " ", ":"}:
+            row = dict(zip(header, cells))
+            if "ID" in row and "제품" in row and "구분" in row:
+                features[row["ID"]] = (row["제품"], row["구분"])
+    return features
+
+
+def _units(plan: Path) -> set[str]:
+    return set(re.findall(r"^#### (\S+) ", plan.read_text(encoding="utf-8"), re.M))
+
+
+def _new_operations(root: Path) -> set[str]:
+    return {f"{method} {route}" for spec in (root / "web" / "packages").glob("*/openapi.json")
+            for method, route in openapi_operations(spec)}
+
+
+def _rust_sources(root: Path) -> list[str]:
+    return [rs.read_text(encoding="utf-8", errors="replace")
+            for top in ("apps", "crates") for rs in sorted((root / top).rglob("*.rs"))]
+
+
 def check_new(root: Path = ROOT) -> NewReport:
-    raise NotImplementedError("G8-07: check_feature_map.py --new")
+    index = _index(root)
+    gcs_units = _units(root / "docs" / "plan" / "simi-gcs.md")
+    studio_units = _units(root / "docs" / "plan" / "simi-studio.md")
+    operations = _new_operations(root)
+    sources: list[str] | None = None
+    rows, problems = 0, []
+    for tsv in sorted((root / "parity" / "feature_map").glob("*.tsv")):
+        for lineno, line in enumerate(tsv.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            rows += 1
+            cells = [c.strip() for c in line.split("\t")]
+            if len(cells) != NEW_CELLS or not cells[3] or not cells[4]:
+                problems.append({"code": "blank", "file": tsv.name, "line": lineno})
+                continue
+            feature, _, _, new_operation, pr = cells
+            product, kind = index.get(feature, ("", ""))
+            retired, studio = new_operation == RETIRED, new_operation == STUDIO
+            if retired != (kind == RETIRED) or studio != (product == "Studio"):
+                problems.append({"code": "kind_mismatch", "feature": feature})
+            if not (retired or studio):
+                method, _, route = new_operation.partition(" ")
+                if method == HOOK and route:
+                    if sources is None:
+                        sources = _rust_sources(root)
+                    known = any(route in text for text in sources)
+                else:
+                    known = new_operation in operations
+                if not known:
+                    problems.append({"code": "unknown_new_operation", "feature": feature, "op": new_operation})
+            units = studio_units if studio else gcs_units
+            if not (pr in units or (retired and pr == RETIRED)):
+                problems.append({"code": "unknown_pr", "feature": feature, "pr": pr})
+    return NewReport(rows, problems)
 
 
 def main_new() -> int:
-    raise NotImplementedError("G8-07: check_feature_map.py --new prints `problems <n>` and one line per problem")
+    report = check_new()
+    print(f"rows {report.rows}")
+    print(f"problems {len(report.problems)}")
+    for problem in report.problems:
+        print("  " + json.dumps(problem, ensure_ascii=False))
+    return 1 if report.problems else 0
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--new"]:
         return main_new()
-    sys.stdout.reconfigure(encoding="utf-8")
     expected = openapi_operations(Path(sys.argv[1]))
     owners = mapped_operations()
     features = spec_feature_ids()

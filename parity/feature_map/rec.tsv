@@ -1,27 +1,27 @@
-REC-01	GET	/api/v1/sorties
-REC-02	GET	/api/v1/sorties/days
-REC-03	GET	/api/v1/sorties/tracks
-REC-06	GET	/api/v1/sorties/{device_id}/{sortie_id}
-REC-07	GET	/api/v1/sorties/{device_id}/{sortie_id}/plan
-REC-08	GET	/api/v1/sorties/{device_id}/{sortie_id}/track
-REC-09	GET	/api/v1/sorties/{device_id}/{sortie_id}/terrain/profile
-REC-09	GET	/api/v1/sorties/{device_id}/{sortie_id}/terrain/grid
-REC-10	GET	/api/v1/sorties/{device_id}/{sortie_id}/efficiency
-REC-11	GET	/api/v1/sorties/{device_id}/{sortie_id}/files/{path}
-REC-11	POST	/api/v1/sorties/{device_id}/{sortie_id}/files/{path}/ticket
-REC-11	GET	/api/v1/sortie-files/{ticket}
-REC-13	GET	/api/v1/sorties/{device_id}/{sortie_id}/capture-check
-REC-14	GET	/api/v1/sortie-groups/capture-check
-REC-16	GET	/api/v1/vehicles/{vehicle_id}/companion-sorties
-REC-17	POST	/api/v1/vehicles/{vehicle_id}/companion-sorties/{sortie_id}/retrieve
-REC-18	GET	/api/v1/companion-retrieval/jobs
-REC-18	GET	/api/v1/companion-retrieval/storage
-REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/pause
-REC-18	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/resume
-REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/cancel
-REC-20	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/release
-REC-21	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/flight-log/yield
-REC-22	DELETE	/api/v1/sorties/{device_id}/{sortie_id}
-REC-25	GET	/api/v1/flight-events
-REC-26	GET	/api/v1/lineage/{lineage_id}
-REC-27	GET	/api/v1/operations/audit
+REC-01	GET	/api/v1/sorties	GET /api/ops/v1/sorties	G6-04
+REC-02	GET	/api/v1/sorties/days	GET /api/ops/v1/sorties/calendar	G6-04
+REC-03	GET	/api/v1/sorties/tracks	GET /api/ops/v1/sorties/tracks	G6-04
+REC-06	GET	/api/v1/sorties/{device_id}/{sortie_id}	GET /api/ops/v1/sorties/{device_id}/{sortie_id}	G6-05
+REC-07	GET	/api/v1/sorties/{device_id}/{sortie_id}/plan	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/flown-plan	G6-05
+REC-08	GET	/api/v1/sorties/{device_id}/{sortie_id}/track	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/channels/{name}	G6-05
+REC-09	GET	/api/v1/sorties/{device_id}/{sortie_id}/terrain/profile	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/terrain-clearance	G6-05
+REC-09	GET	/api/v1/sorties/{device_id}/{sortie_id}/terrain/grid	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/terrain-clearance	G6-05
+REC-10	GET	/api/v1/sorties/{device_id}/{sortie_id}/efficiency	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/inefficiency	G6-05
+REC-11	GET	/api/v1/sorties/{device_id}/{sortie_id}/files/{path}	GET /api/ops/v1/files/{ticket}	G6-06
+REC-11	POST	/api/v1/sorties/{device_id}/{sortie_id}/files/{path}/ticket	POST /api/ops/v1/sorties/{device_id}/{sortie_id}/files/{name}/ticket	G6-06
+REC-11	GET	/api/v1/sortie-files/{ticket}	GET /api/ops/v1/files/{ticket}	G6-06
+REC-13	GET	/api/v1/sorties/{device_id}/{sortie_id}/capture-check	GET /api/ops/v1/sorties/{device_id}/{sortie_id}/judgment	G6-09
+REC-14	GET	/api/v1/sortie-groups/capture-check	POST /api/ops/v1/sorties/judgments	G6-09
+REC-16	GET	/api/v1/vehicles/{vehicle_id}/companion-sorties	GET /api/ops/v1/vehicles/{sysid}/sorties	G6-01
+REC-17	POST	/api/v1/vehicles/{vehicle_id}/companion-sorties/{sortie_id}/retrieve	POST /api/ops/v1/vehicles/{sysid}/retrievals	G6-02
+REC-18	GET	/api/v1/companion-retrieval/jobs	GET /api/ops/v1/retrievals	G6-02
+REC-18	GET	/api/v1/companion-retrieval/storage	GET /api/ops/v1/archive/usage	G6-02
+REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/pause		G6-02
+REC-18	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/resume	POST /api/ops/v1/vehicles/{sysid}/retrievals	G6-02
+REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/cancel	POST /api/ops/v1/retrievals/{id}/cancel	G6-02
+REC-20	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/release	POST /api/ops/v1/sorties/{device_id}/{sortie_id}/release	G6-03
+REC-21	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/flight-log/yield	POST /api/ops/v1/vehicles/{sysid}/flight-log/yield	G6-03
+REC-22	DELETE	/api/v1/sorties/{device_id}/{sortie_id}	DELETE /api/ops/v1/sorties/{device_id}/{sortie_id}	G6-10
+REC-25	GET	/api/v1/flight-events	GET /api/ops/v1/events	G2-12
+REC-26	GET	/api/v1/lineage/{lineage_id}	GET /api/ops/v1/lineage/{kind}/{id}	G6-12
+REC-27	GET	/api/v1/operations/audit	폐기	폐기
