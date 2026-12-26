@@ -34,6 +34,11 @@
         <Directory Id="LOGSDIR" Name="logs" />
       </Directory>
     </StandardDirectory>
+    <!-- The layout is fixed. A public directory property from the command line would move the
+         install where SIMI_GCS_EXE cannot find it, and the lock-check would be skipped. -->
+    <SetDirectory Id="INSTALLDIR" Value="[ProgramFiles64Folder]Simi GCS\" Sequence="both" />
+    <SetDirectory Id="VARDIR" Value="[ProgramFiles64Folder]Simi GCS\var\" Sequence="both" />
+    <SetDirectory Id="LOGSDIR" Value="[ProgramFiles64Folder]Simi GCS\logs\" Sequence="both" />
 
     <Feature Id="Main" Title="Simi GCS" Level="1">
       <ComponentGroupRef Id="Tree" />

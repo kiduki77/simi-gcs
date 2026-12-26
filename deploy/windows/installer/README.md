@@ -31,6 +31,7 @@ simi-installer build --profile release --version X.Y.Z --bins <bins> --web <web/
 
 - Restart Manager를 끈다(`MSIRESTARTMANAGERCONTROL=Disable`). 설치는 어떤 프로그램도 닫지 않는다. 쓰는 중인 셸 파일은 다시 켤 때 바뀌고 `msiexec`는 3010을 낸다.
 - 수리와 제거는 `InstallInitialize` 바로 뒤에 설치된 `simi-gcs.exe lock-check`를 돈다. GCS가 `var/gcs.lock`을 쥐고 있으면 3을 내고 MSI는 아무것도 바꾸기 전에 되돌린다. `simi-gcs.exe`가 없는 망가진 설치에서는 이 검사를 건너뛰어 수리와 제거가 된다.
+- 설치 폴더는 `C:\Program Files\Simi GCS\`로 고정이다. 명령줄의 `INSTALLDIR`, `VARDIR`, `LOGSDIR`는 `SetDirectory`가 덮어써서 무시된다. 다른 곳에 깔리면 lock-check가 설치된 exe를 찾지 못하기 때문이다.
 - 큰 판 올림은 옛 제품을 먼저 지운다(`afterInstallValidate`). 옛 패키지의 lock-check가 그 제거를 지킨다.
 - 새로 설치할 때는 검사가 없다. 다른 프로세스가 잠금을 쥐고 있으면 서비스가 `RUNNING` 전에 끝나서 설치가 실패한다.
 - `var/`와 `logs/`는 MSI가 상속 없는 ACL(SYSTEM, Administrators, 서비스 SID)로 만들고 그 안의 파일은 갖지 않는다. 그래서 제거해도 운영 자료가 남는다.

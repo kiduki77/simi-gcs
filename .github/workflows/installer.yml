@@ -122,6 +122,10 @@ jobs:
           D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_VERSION }}
           --bins D:\target\release --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
           --vc-redist ${{ env.SIMI_VC }} --sign ${{ env.SIMI_SIGN_THUMBPRINT }} --out ${{ env.SIMI_OUT }}
+      - name: The built MSI ignores a command-line install folder
+        env:
+          SIMI_RELEASE_DIR: ${{ env.SIMI_OUT }}\simi-gcs-${{ env.SIMI_VERSION }}-x64
+        run: cargo test -p simi-installer --test fixed_layout -- --include-ignored
       # The scenario polls without its own bound; a stuck step ends here, not at the job limit.
       # It hard-links release cabs into its temp dir, so that dir sits on the release's drive.
       - name: Install, maintain and uninstall on the clean runner
