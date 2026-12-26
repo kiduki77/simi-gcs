@@ -1,9 +1,9 @@
 //! `cargo xtask guard-sites` (G5-30, spec appendix B rows B1 to B4 of the design).
 //!
 //! The fixture `tests/fixtures/guard-sites/clean` is a small workspace that passes: an `ops-api`
-//! with five sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
+//! with four sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
 //! in a test target, one in a `#[cfg(test)]` module), `AssistantCardExecute` tested through a
-//! `#[path]` module and never called (delegated), `ShellQuit` and `Upgrade` neither (pending).
+//! `#[path]` module and never called (delegated), and `Upgrade` neither (pending).
 //! Each case copies it, changes one thing, and expects the refusal that thing earns.
 
 use std::collections::BTreeSet;
@@ -186,9 +186,6 @@ fn guard_sites_real_repo_passes() {
 
     for (site, line) in &lines {
         match site.as_str() {
-            "ShellQuit" => {
-                assert_eq!(line.matches("pending G8-05").count(), 2, "{line}");
-            }
             "Upgrade" => {
                 assert_eq!(line.matches("pending G8-06").count(), 2, "{line}");
             }
@@ -293,18 +290,18 @@ pub mod params;
     refused(
         "stale-pending-test",
         &[(
-            "pilot/tests/shell.rs",
+            "pilot/tests/upgrade.rs",
             Some(
                 "use ops_api::guard::{ArmedGuard, GuardSite};
 
 #[test]
-fn b_site_shell_quit() {
-    assert!(ArmedGuard.check(GuardSite::ShellQuit));
+fn b_site_upgrade() {
+    assert!(ArmedGuard.check(GuardSite::Upgrade));
 }
 ",
             ),
         )],
-        &["remove ShellQuit from PENDING_TESTS"],
+        &["remove Upgrade from PENDING_TESTS"],
     );
 
     let upgrade = lib("pub fn upgrade_site() -> GuardSite {

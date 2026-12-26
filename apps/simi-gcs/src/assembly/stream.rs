@@ -2517,6 +2517,16 @@ pub(crate) mod tests {
                         &accounts,
                     ),
                 ),
+                quit_check: &crate::assembly::platform::quit_check::QuitChecker::new(
+                    crate::assembly::platform::quit_check::QuitCheckParts {
+                        guard: ops.guard.clone(),
+                        links: crate::assembly::platform::listener::LinksHeard::new(
+                            ops.manager.vehicle_links(),
+                            tokio::time::Instant::now(),
+                        ),
+                        name_of: crate::namer(&registry),
+                    },
+                ),
                 model_files: &crate::assembly::platform::model_files::ModelFiles::new(
                     crate::assembly::platform::model_files::ModelFilesParts::product(
                         models.clone(),

@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+use crate::quit::{QuitDecision, QuitProbe};
 use crate::services::ServiceError;
 
 /// How long one look at the server may take.
@@ -25,7 +26,7 @@ pub enum Phase {
     ServerSilent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     ServiceRunning,
     ServiceFailed(ServiceError),
@@ -34,11 +35,21 @@ pub enum Event {
     /// The bridge pipe could not be made: another shell has it, or another process took the name.
     BridgeUnavailable,
     QuitRequested,
+    /// The quit check this quit request started has finished.
+    QuitChecked(QuitProbe),
+    /// The operator answered the quit dialog.
+    QuitAnswered {
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     WatchServer,
+    /// Run the quit check.
+    CheckQuit,
+    /// Show the quit dialog.
+    AskToQuit(QuitDecision),
     OpenApp,
     Tooltip(String),
     Notify(&'static str),
@@ -90,6 +101,8 @@ impl Shell {
                 effects.push(Effect::Notify(NO_BRIDGE));
             }
             Event::QuitRequested => return vec![Effect::Exit],
+            Event::QuitChecked(_probe) => todo!("G8-05"),
+            Event::QuitAnswered { .. } => todo!("G8-05"),
         }
         effects.push(Effect::Tooltip(self.tooltip()));
         effects
@@ -148,19 +161,61 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::quit::{QuitAnswer, QuitBlocker, QuitReason};
     use crate::services::tests::{Call, FakeScm, OnStart};
     use crate::services::{Pacing, RunState, bring_up};
 
+    fn without_tooltips(effects: Vec<Effect>) -> Vec<Effect> {
+        effects
+            .into_iter()
+            .filter(|effect| !matches!(effect, Effect::Tooltip(_)))
+            .collect()
+    }
+
+    /// G8-05 H7, invariant I2: a confirmed quit and a clear quit add no call to the SCM.
     #[tokio::test(start_paused = true)]
     async fn quit_never_stops_the_service() {
-        for state in [RunState::Stopped, RunState::Running, RunState::StartPending] {
+        let armed = QuitProbe::Answered(QuitAnswer::Confirm {
+            blockers: vec![QuitBlocker {
+                sysid: 2,
+                name: "정찰2".to_owned(),
+                reason: QuitReason::Armed,
+            }],
+            links_settling: false,
+        });
+        let clear = QuitProbe::Answered(QuitAnswer::Clear);
+        for (state, probe, asks) in [
+            (RunState::Stopped, armed.clone(), true),
+            (RunState::Running, armed, true),
+            (RunState::StartPending, clear.clone(), false),
+            (RunState::Running, clear, false),
+        ] {
             let scm = FakeScm::new(Ok(state), OnStart::Runs);
             let mut shell = Shell::default();
             bring_up(&scm, Pacing::PRODUCT).await.unwrap();
             shell.step(Event::ServiceRunning);
             shell.step(Event::ServerAnswered);
             let before = scm.calls();
-            assert_eq!(shell.step(Event::QuitRequested), [Effect::Exit]);
+            assert_eq!(
+                without_tooltips(shell.step(Event::QuitRequested)),
+                [Effect::CheckQuit]
+            );
+            let checked = without_tooltips(shell.step(Event::QuitChecked(probe)));
+            if asks {
+                assert!(
+                    matches!(
+                        checked[..],
+                        [Effect::AskToQuit(QuitDecision::Confirm { .. })]
+                    ),
+                    "{checked:?}"
+                );
+                assert_eq!(
+                    without_tooltips(shell.step(Event::QuitAnswered { confirmed: true })),
+                    [Effect::Exit]
+                );
+            } else {
+                assert_eq!(checked, [Effect::Exit]);
+            }
             assert_eq!(
                 scm.calls(),
                 before,

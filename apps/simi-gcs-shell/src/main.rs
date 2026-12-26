@@ -88,6 +88,7 @@ mod shell {
                         .body(text)
                         .show();
                 }
+                Effect::CheckQuit | Effect::AskToQuit(_) => todo!("G8-05"),
                 Effect::Exit => app.exit(0),
             }
         }

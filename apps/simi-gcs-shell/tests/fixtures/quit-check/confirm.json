@@ -1,0 +1,8 @@
+{
+  "verdict": "confirm",
+  "blockers": [
+    {"sysid": 2, "name": "정찰2", "reason": "armed"},
+    {"sysid": 5, "name": "5", "reason": "link_lost"}
+  ],
+  "links_settling": false
+}
