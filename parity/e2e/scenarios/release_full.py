@@ -37,7 +37,7 @@ from typing import Protocol, TypeVar
 import pytest
 
 from parity.observer.observer import Observer, ObserverTimeout, mavlink
-from parity.sitl.cli import Stack
+from parity.sitl.cli import HarnessError, Stack
 
 STACK = "windows-ardupilot"
 OPT_IN_ENV = "SIMI_RELEASE_FULL"
@@ -102,7 +102,15 @@ class Machine(Protocol):
 def guard(env: Mapping[str, str], machine: Machine) -> None:
     """Raises HarnessError, naming the reason, unless `env` has SIMI_RELEASE_FULL=1 and the PC has
     neither `machine.install_dir` nor the `SimiGCS` service. Touches nothing."""
-    raise NotImplementedError("G8-07: the release guard")
+    if env.get(OPT_IN_ENV) != "1":
+        raise HarnessError(f"set {OPT_IN_ENV}=1 to run the release scenario: it installs the {SERVICE} service "
+                           f"and deletes {machine.install_dir}, so it runs only on a throwaway Windows runner")
+    if machine.install_dir.exists():
+        raise HarnessError(f"{machine.install_dir} already exists; this PC holds an install and its data, "
+                           "so the release scenario will not touch it")
+    if (state := machine.service()) is not None:
+        raise HarnessError(f"the {SERVICE} service already exists ({state.state}); this PC holds an install, "
+                           "so the release scenario will not touch it")
 
 
 class WindowsMachine:
