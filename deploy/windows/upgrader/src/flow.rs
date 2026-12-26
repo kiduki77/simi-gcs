@@ -1021,6 +1021,7 @@ impl Flow<'_> {
             or_end!(self.start_older(&mut journal));
             journal.rollback = Some(RollbackStep::Started);
             or_end!(self.save(&journal));
+            self.hook(Phase::RollingBack);
         }
         match self.wait_answer(OLDER_WAIT) {
             Answer::Live => {}
@@ -1181,7 +1182,10 @@ impl Flow<'_> {
             }
             Phase::Installing | Phase::Verifying => self.verify(journal),
             Phase::RollingBack => {
-                let _ = self.set_start_type(StartType::Disabled);
+                // Once N was started again, its `auto` start type is part of the rollback.
+                if journal.rollback < Some(RollbackStep::Started) {
+                    let _ = self.set_start_type(StartType::Disabled);
+                }
                 self.roll_back(journal)
             }
         }
