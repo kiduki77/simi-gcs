@@ -1,14 +1,18 @@
 //! One analysis's stages once its photos are held: Geometry, the Preview registration within the
 //! budget, the predictor, and the request. An auto run that meets a blocked guard stops where it
 //! is and keeps what it made, so the stopped step runs again after the clear.
+//!
+//! COLMAP steps and predictor runs are children of one guarded loop ([`Inner::step`]): sampled
+//! every [`GUARD_POLL`], killed when a vehicle may fly or a deletion releases the run.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use capture_quality::{
-    AssessInput, GroundModel, PreviewParams, QualityMap, RequestHeader, SfmEvidence, SparseModel,
-    Weights, assess, ground_bounds, plan_reshoot,
+    AssessInput, CellPrediction, GroundModel, PREDICTOR_WIRE_VERSION, PredictorParams,
+    PredictorRequest, PreviewParams, QualityMap, RequestHeader, RequestImage, RequestRegion,
+    SfmEvidence, SparseModel, Weights, assess, ground_bounds, plan_reshoot,
 };
 use ops_api::Blocker;
 use record_api::capture::CaptureSet;
@@ -17,10 +21,11 @@ use tokio::sync::{mpsc, oneshot};
 use world_api::reshoot::{AnalysisStage, ReshootBasis, ReshootBudget, ReshootRequest};
 
 use super::colmap::{self, PROJECT_INI};
+use super::predictor::{self, Answer};
 use super::{
     AnalysisNote, ColmapBuild, End, FieldAnalysis, FieldMode, FieldState, FieldTrigger, Inner,
-    Limits, LonLatBounds, MachineKind, PosePrior, Priority, SfmReadError, SfmStep, SfmSubcommand,
-    StageRecord, StepExit, group,
+    Limits, LonLatBounds, MachineKind, PosePrior, PredictorStep, Priority, SfmReadError, SfmStep,
+    SfmSubcommand, StageRecord, StepExit, group,
 };
 
 /// The probe extracts this many photos first, by shutter number, or every photo when fewer.
@@ -80,6 +85,10 @@ pub(super) struct Progress {
     stats: StepStats,
     evidence: bool,
     predicted: bool,
+    /// The predictor rung to try next, from 0: an out-of-memory run moves it down.
+    rung: usize,
+    /// Predictor starts so far; each is its own attempt.
+    attempts: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,6 +111,12 @@ impl From<End> for Stop {
     fn from(end: End) -> Stop {
         Stop::End(end)
     }
+}
+
+/// A child of the guarded loop.
+enum Child {
+    Sfm(SfmStep),
+    Predictor(PredictorStep),
 }
 
 /// How one step ended.
@@ -130,6 +145,8 @@ impl Progress {
             stats: StepStats::default(),
             evidence: false,
             predicted: false,
+            rung: 0,
+            attempts: 0,
         }
     }
 }
@@ -138,6 +155,17 @@ fn note(analysis: &mut FieldAnalysis, note: AnalysisNote) {
     if !analysis.notes.contains(&note) {
         analysis.notes.push(note);
     }
+}
+
+/// The predictor is over for this run, with `end`.
+fn predictor_over(
+    analysis: &mut FieldAnalysis,
+    progress: &mut Progress,
+    end: AnalysisNote,
+) -> Result<(), Stop> {
+    progress.predicted = true;
+    note(analysis, end);
+    Ok(())
 }
 
 /// The ground Geometry and the plan read: the site's box grown by as far as a reshoot candidate
@@ -280,7 +308,7 @@ impl Inner {
         if !matches!(progress.sfm, Sfm::Over) {
             self.preview(analysis, progress).await?;
         }
-        if progress.evidence && !progress.predicted {
+        if !progress.predicted {
             self.predictor(analysis, progress).await?;
         }
         self.plan(analysis, progress).await
@@ -413,6 +441,7 @@ impl Inner {
                 }
                 Sfm::Probed(per_photo) => {
                     let remaining = self.remaining_ms(analysis, progress) as f64 / 1000.0;
+                    let remaining = remaining - self.predictor_reserve_s(analysis, remaining);
                     let factor = match self.build_of(analysis, progress) {
                         ColmapBuild::Cuda => FACTOR_GPU,
                         ColmapBuild::Cpu => FACTOR_CPU,
@@ -543,71 +572,243 @@ impl Inner {
         self.save_with_map(analysis).await;
     }
 
+    /// The rung the predictor would start at, or why it does not run: a full run on a GPU
+    /// machine with the helper, the setting on, and the free VRAM of a rung.
+    fn predictor_rung(&self, analysis: &FieldAnalysis) -> Result<usize, AnalysisNote> {
+        if analysis.mode == FieldMode::Throttled {
+            return Err(AnalysisNote::PredictorSkippedThrottled);
+        }
+        if !(self.parts.settings)().predictor {
+            return Err(AnalysisNote::PredictorDisabled);
+        }
+        let (Some(predictor), MachineKind::Gpu) = (&self.parts.predictor, analysis.machine) else {
+            return Err(AnalysisNote::PredictorUnavailable);
+        };
+        let free = self.parts.machine.free_vram().unwrap_or(0);
+        predictor
+            .levels()
+            .iter()
+            .position(|level| level.vram_bytes <= free)
+            .ok_or(AnalysisNote::PredictorLowVram)
+    }
+
+    /// The seconds Preview leaves for the predictor out of `remaining`: its estimate at the rung
+    /// it would start at, when it will run and the estimate fits.
+    fn predictor_reserve_s(&self, analysis: &FieldAnalysis, remaining: f64) -> f64 {
+        let (Ok(rung), Some(predictor), Some(map)) = (
+            self.predictor_rung(analysis),
+            &self.parts.predictor,
+            &analysis.quality_map,
+        ) else {
+            return 0.0;
+        };
+        let estimate = f64::from(map.counted) * predictor.levels()[rung].s_per_photo;
+        if estimate <= remaining { estimate } else { 0.0 }
+    }
+
+    /// The photos Geometry counted, by their archive paths, and the cells with ground.
+    fn predictor_input(
+        &self,
+        analysis: &FieldAnalysis,
+        progress: &Progress,
+    ) -> (Vec<RequestImage>, Vec<RequestRegion>) {
+        let map = analysis
+            .quality_map
+            .as_ref()
+            .expect("Geometry ran before the predictor");
+        let skipped: HashSet<&str> = map.skipped.iter().map(|s| s.name.as_str()).collect();
+        let images = progress
+            .joined
+            .set
+            .records
+            .iter()
+            .filter(|record| !skipped.contains(record.image.name.as_str()))
+            .map(|record| RequestImage {
+                path: colmap::archive_name(&record.image.name),
+                record: record.clone(),
+            })
+            .collect();
+        let regions = map
+            .cells
+            .iter()
+            .filter_map(|cell| Some((cell, cell.ground_h_m?)))
+            .zip(0u32..)
+            .map(|((cell, ground_h_ellipsoid_m), id)| RequestRegion {
+                id,
+                at: cell.at,
+                ground_h_ellipsoid_m,
+                size_m: map.grid.cell_m,
+            })
+            .collect();
+        (images, regions)
+    }
+
+    /// The predictor over the map so far, from the rung the free VRAM allows, one rung down
+    /// after each out-of-memory run. Every end but a blend is one note; an auto run's block
+    /// stops the run, and the step starts again from its rung after the clear.
     async fn predictor(
         &self,
         analysis: &mut FieldAnalysis,
         progress: &mut Progress,
     ) -> Result<(), Stop> {
-        if analysis.mode == FieldMode::Throttled {
-            progress.predicted = true;
-            note(analysis, AnalysisNote::PredictorSkippedThrottled);
-            return Ok(());
+        let first = match self.predictor_rung(analysis) {
+            Ok(first) => first,
+            Err(skip) => return predictor_over(analysis, progress, skip),
+        };
+        let predictor = Arc::clone(
+            self.parts
+                .predictor
+                .as_ref()
+                .expect("a rung means a predictor"),
+        );
+        let (images, regions) = self.predictor_input(analysis, progress);
+        if regions.len() > PredictorParams::v1().max_regions as usize {
+            return predictor_over(analysis, progress, AnalysisNote::PredictorOverBudget);
         }
-        let predictor = match (&self.parts.predictor, analysis.machine) {
-            (Some(predictor), MachineKind::Gpu) => Arc::clone(predictor),
-            _ => {
-                progress.predicted = true;
-                note(analysis, AnalysisNote::PredictorUnavailable);
-                return Ok(());
-            }
-        };
-        self.gate(analysis).await?;
-        progress.predicted = true;
-        if analysis.mode == FieldMode::Throttled {
-            note(analysis, AnalysisNote::PredictorSkippedThrottled);
-            return Ok(());
+        if images.is_empty() || regions.is_empty() {
+            return predictor_over(analysis, progress, AnalysisNote::PredictorNoScores);
         }
-        self.set_state(analysis, FieldState::Predictor).await;
-        let started = self.mono_ms();
-        let joined = Arc::clone(&progress.joined);
-        let predicted = blocking(move || {
-            let images: Vec<_> = joined.set.records.iter().map(|r| r.image.clone()).collect();
-            predictor.predict(&images, &joined.set.records)
-        })
-        .await;
-        let predictions = match predicted {
-            Some(Ok(predictions)) => predictions,
-            Some(Err(error)) => {
-                tracing::warn!(%error, "predictor did not run");
-                note(analysis, AnalysisNote::PredictorUnavailable);
-                return Ok(());
+        let levels = predictor.levels().to_vec();
+        let mut rung = first.max(progress.rung);
+        let mut stats = StepStats::default();
+        let mut staged = false;
+        loop {
+            let Some(level) = levels.get(rung).copied() else {
+                return predictor_over(analysis, progress, AnalysisNote::PredictorOverMemory);
+            };
+            let estimate_ms = (images.len() as f64 * level.s_per_photo * 1000.0).ceil();
+            let remaining = self.remaining_ms(analysis, progress);
+            if remaining == 0 || estimate_ms > remaining as f64 {
+                return predictor_over(analysis, progress, AnalysisNote::PredictorOverBudget);
             }
-            None => return Ok(()),
-        };
-        let Ok(model) = self.parts.runner.model(&self.work_dir(analysis.id)) else {
-            return Ok(());
-        };
-        let narrowed = analysis.notes.contains(&AnalysisNote::OverBudgetNarrowed);
+            self.gate(analysis).await?;
+            if analysis.mode == FieldMode::Throttled {
+                return predictor_over(analysis, progress, AnalysisNote::PredictorSkippedThrottled);
+            }
+            if !staged {
+                if rung > 0 {
+                    note(analysis, AnalysisNote::PredictorReducedResolution);
+                }
+                self.set_state(analysis, FieldState::Predictor).await;
+                staged = true;
+            }
+            progress.attempts += 1;
+            let dir = self.work_dir(analysis.id).join("predictor");
+            if let Err(error) = std::fs::remove_file(dir.join(predictor::OUTCOME))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "an earlier predictor outcome stays");
+                return predictor_over(analysis, progress, AnalysisNote::PredictorFailed);
+            }
+            let request = PredictorRequest {
+                version: PREDICTOR_WIRE_VERSION,
+                attempt: progress.attempts,
+                models: PredictorParams::v1().models.clone(),
+                level,
+                images: images.clone(),
+                regions: regions.clone(),
+            };
+            let resources = self.parts.machine.resources();
+            let step = PredictorStep {
+                executable: predictor.executable(),
+                dir: dir.clone(),
+                archive_root: self.archive_root().to_owned(),
+                request: request.clone(),
+                limits: Limits {
+                    memory_bytes: Some((resources.ram_bytes / 2).min(16 * GIB)),
+                    wall_time: Some(Duration::from_millis(remaining)),
+                },
+            };
+            let started = self.mono_ms();
+            let ran = self
+                .step(analysis, &mut stats, Child::Predictor(step))
+                .await;
+            let elapsed = self.mono_ms().saturating_sub(started);
+            progress.active_ms += elapsed;
+            stats.elapsed_ms += elapsed;
+            let exit = match ran {
+                Ran::Released => return Err(End::Abandoned.into()),
+                Ran::Blocked(blockers) => match analysis.trigger {
+                    FieldTrigger::Auto => {
+                        progress.rung = rung;
+                        return Err(Stop::Deferred(blockers));
+                    }
+                    FieldTrigger::Manual => {
+                        self.throttle(analysis, &blockers).await;
+                        return predictor_over(
+                            analysis,
+                            progress,
+                            AnalysisNote::PredictorSkippedThrottled,
+                        );
+                    }
+                },
+                Ran::StartFailed => {
+                    return predictor_over(analysis, progress, AnalysisNote::PredictorUnavailable);
+                }
+                Ran::Exit(exit) => exit,
+            };
+            let outcome = predictor.outcome(&dir);
+            match predictor::answer(&request, exit, outcome) {
+                Answer::OutOfMemory => {
+                    rung += 1;
+                    progress.rung = rung;
+                }
+                Answer::Over(end) => return predictor_over(analysis, progress, end),
+                Answer::Scores {
+                    predictions,
+                    peak_vram_bytes,
+                } => {
+                    progress.predicted = true;
+                    stats.peak_vram = peak_vram_bytes;
+                    stats.long_edge_px = Some(level.long_edge_px);
+                    let photos = u32::try_from(images.len()).unwrap_or(u32::MAX);
+                    self.blend_predictions(analysis, progress, predictions, stats, photos)
+                        .await;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// The map again with the predictions, over the sparse model when Preview blended one.
+    async fn blend_predictions(
+        &self,
+        analysis: &mut FieldAnalysis,
+        progress: &Progress,
+        predictions: Vec<CellPrediction>,
+        stats: StepStats,
+        photos: u32,
+    ) {
         let mut input = self.assess_input(progress);
-        input.model = Some((model, narrowed.then(|| progress.chosen.clone())));
+        if progress.evidence {
+            match self.parts.runner.model(&self.work_dir(analysis.id)) {
+                Ok(model) => {
+                    let narrowed = analysis.notes.contains(&AnalysisNote::OverBudgetNarrowed);
+                    input.model = Some((model, narrowed.then(|| progress.chosen.clone())));
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "sparse model unreadable for the predictor blend");
+                    note(analysis, AnalysisNote::PredictorFailed);
+                    return;
+                }
+            }
+        }
         input.predicted = Some(predictions);
         let Some(map) = blocking(move || input.run()).await else {
-            return Ok(());
+            note(analysis, AnalysisNote::PredictorFailed);
+            return;
         };
-        let elapsed_ms = self.mono_ms().saturating_sub(started);
-        progress.active_ms += elapsed_ms;
         analysis.stages.push(StageRecord {
             stage: AnalysisStage::Predictor,
             build: None,
-            elapsed_ms,
-            peak_ram_bytes: None,
-            peak_vram_bytes: None,
-            long_edge_px: None,
-            photos: u32::try_from(progress.joined.images.len()).unwrap_or(u32::MAX),
+            elapsed_ms: stats.elapsed_ms,
+            peak_ram_bytes: stats.peak_ram,
+            peak_vram_bytes: stats.peak_vram,
+            long_edge_px: stats.long_edge_px,
+            photos,
         });
         analysis.quality_map = Some(map);
         self.save_with_map(analysis).await;
-        Ok(())
     }
 
     /// The request from sorties still held at the analysed generation, submitted, or none.
@@ -761,7 +962,9 @@ impl Inner {
             let step = self.step_of(analysis, progress, subcommand, images);
             let (build, long_edge_px) = (step.build, step.long_edge_px);
             let started = self.mono_ms();
-            let ran = self.step(analysis, progress, step).await;
+            let ran = self
+                .step(analysis, &mut progress.stats, Child::Sfm(step))
+                .await;
             let elapsed = self.mono_ms().saturating_sub(started);
             progress.active_ms += elapsed;
             progress.stats.elapsed_ms += elapsed;
@@ -803,19 +1006,25 @@ impl Inner {
     }
 
     /// One child under the poll: sampled, and for an auto or a full manual run, the guard asked.
-    async fn step(&self, analysis: &FieldAnalysis, progress: &mut Progress, step: SfmStep) -> Ran {
-        if let Err(error) = colmap::write_step_files(&step, self.archive_root()) {
-            tracing::warn!(%error, "COLMAP step files not written");
-            return Ran::StartFailed;
-        }
-        let build = step.build;
+    async fn step(&self, analysis: &FieldAnalysis, stats: &mut StepStats, child: Child) -> Ran {
+        let vram = match &child {
+            Child::Sfm(step) => {
+                if let Err(error) = colmap::write_step_files(step, self.archive_root()) {
+                    tracing::warn!(%error, "COLMAP step files not written");
+                    return Ran::StartFailed;
+                }
+                step.build == ColmapBuild::Cuda
+            }
+            // The helper reports its own peak.
+            Child::Predictor(_) => false,
+        };
         let (kill_tx, mut kill_rx) = mpsc::channel::<oneshot::Sender<()>>(1);
-        let mut child = match self.start_child(analysis.id, step, kill_tx) {
+        let mut child = match self.start_child(analysis.id, child, kill_tx) {
             Ok(child) => child,
             Err(started) => return started,
         };
         let pid = child.id();
-        self.sample(pid, build, &mut progress.stats);
+        self.sample(pid, vram, stats);
         let guarded = analysis.trigger == FieldTrigger::Auto || analysis.mode == FieldMode::Full;
         let ran = {
             let mut wait = child.wait();
@@ -825,7 +1034,7 @@ impl Inner {
                     exit = &mut wait => break Ok(exit),
                     ack = kill_rx.recv() => break Err(Ok(ack)),
                     () = tokio::time::sleep(GUARD_POLL) => {
-                        self.sample(pid, build, &mut progress.stats);
+                        self.sample(pid, vram, stats);
                         if guarded {
                             let blockers = match analysis.trigger {
                                 FieldTrigger::Auto => self.auto_blockers(),
@@ -867,20 +1076,27 @@ impl Inner {
     fn start_child(
         &self,
         analysis: i64,
-        step: SfmStep,
+        child: Child,
         kill: mpsc::Sender<oneshot::Sender<()>>,
     ) -> Result<Box<dyn super::SfmChild>, Ran> {
         let mut live = self.lock_live();
         if live.released.contains(&analysis) {
             return Err(Ran::Released);
         }
-        match self.parts.runner.start(step) {
+        let started = match child {
+            Child::Sfm(step) => self.parts.runner.start(step),
+            Child::Predictor(step) => match &self.parts.predictor {
+                Some(predictor) => predictor.start(step),
+                None => Err(super::SfmStartError::NotAllowed),
+            },
+        };
+        match started {
             Ok(child) => {
                 live.child = Some(super::Running { analysis, kill });
                 Ok(child)
             }
             Err(error) => {
-                tracing::warn!(?error, "COLMAP step did not start");
+                tracing::warn!(?error, "step did not start");
                 Err(Ran::StartFailed)
             }
         }
@@ -897,16 +1113,14 @@ impl Inner {
         }
     }
 
-    fn sample(&self, pid: Option<u32>, build: ColmapBuild, stats: &mut StepStats) {
+    fn sample(&self, pid: Option<u32>, vram: bool, stats: &mut StepStats) {
         let Some(pid) = pid else {
             return;
         };
         let sample = self.parts.machine.sample(pid);
         stats.peak_ram = Some(stats.peak_ram.unwrap_or(0).max(sample.rss_bytes));
-        if build == ColmapBuild::Cuda
-            && let Some(vram) = sample.vram_used_bytes
-        {
-            stats.peak_vram = Some(stats.peak_vram.unwrap_or(0).max(vram));
+        if vram && let Some(used) = sample.vram_used_bytes {
+            stats.peak_vram = Some(stats.peak_vram.unwrap_or(0).max(used));
         }
     }
 }

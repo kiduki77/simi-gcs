@@ -3,6 +3,9 @@
 [profile.ci]
 retries = 1
 fail-fast = false
+# The head parity test loads ONNX Runtime from ORT_DYLIB_PATH; predictor.yml fetches the pinned
+# library and runs it there.
+default-filter = "not (package(simi-predictor) & binary(head_parity))"
 
 [profile.ci.junit]
 path = "junit.xml"

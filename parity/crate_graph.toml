@@ -69,6 +69,11 @@ dev = ["simi-identity"]
 allow = ["world-api", "record-api", "simi-geo"]
 dev = []
 
+# OpenFlyScan 예측기 도우미 실행 파일(G6-21). 서버 프로세스 밖에서 CUDA로만 돈다.
+[simi-predictor]
+allow = ["capture-quality", "record-api", "world-api", "simi-geo"]
+dev = []
+
 [ops-link]
 allow = ["ops-api", "simi-mavlink", "simi-store"]
 dev = []

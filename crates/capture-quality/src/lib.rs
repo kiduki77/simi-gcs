@@ -9,7 +9,7 @@
 //! - [`plan_reshoot`] turns the map's worst places into a [`world_api::reshoot::ReshootRequest`]
 //!   that fits a budget. G4-34 judges it; nothing here decides what may fly.
 //! - [`colmap`] reads a COLMAP 4.x sparse model; [`tables`] holds `weights@1.toml` and
-//!   `preview@1.toml`.
+//!   `preview@1.toml`, and `predictor@1.toml` (G6-21).
 
 pub mod colmap;
 mod geometry;
@@ -26,6 +26,10 @@ pub use map::{
     AssessInput, CellQuality, GridSpec, QualityMap, SfmEvidence, SfmSummary, SkipReason,
     SkippedImage, assess,
 };
-pub use predictor::{CellPrediction, PredictorError, QualityPredictor};
+pub use predictor::{
+    CellPrediction, ModelPins, PREDICTOR_WIRE_VERSION, PredictorError, PredictorLevel,
+    PredictorOutcome, PredictorRequest, PredictorResult, QualityPredictor, RegionError,
+    RequestImage, RequestRegion,
+};
 pub use reshoot::{RequestHeader, ground_bounds, plan_reshoot};
-pub use tables::{PreviewParams, Weights};
+pub use tables::{PredictorParams, PreviewParams, ScoreMap, Weights};

@@ -1,0 +1,58 @@
+name: predictor
+
+on:
+  pull_request:
+    paths:
+      - "apps/simi-predictor/**"
+      - "crates/capture-quality/**"
+      - "deploy/windows/predictor.version"
+      - ".github/workflows/predictor.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  cpu-onnx-runtime:
+    # No GPU here: the helper must refuse to run (no_cuda), and the head parity test makes the
+    # one CPU session, in the test itself.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache@v4
+        with:
+          path: var/ort/onnxruntime-linux-x64.tgz
+          key: ort-linux-${{ hashFiles('deploy/windows/predictor.version') }}
+      - name: Fetch the pinned CPU ONNX Runtime
+        run: |
+          set -euo pipefail
+          pin=deploy/windows/predictor.version
+          version=$(awk '$1 == "version" { print $2 }' "$pin")
+          want=$(awk '$2 ~ /^onnxruntime-linux-x64-.*\.tgz$/ { print $3 }' "$pin")
+          tgz=var/ort/onnxruntime-linux-x64.tgz
+          mkdir -p var/ort
+          if [ ! -f "$tgz" ] || [ "$(sha256sum "$tgz" | cut -d' ' -f1)" != "$want" ]; then
+            curl -fsSL -o "$tgz" "https://github.com/microsoft/onnxruntime/releases/download/v$version/onnxruntime-linux-x64-$version.tgz"
+          fi
+          got=$(sha256sum "$tgz" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            echo "the archive's sha256 $got is not the pinned $want" >&2
+            exit 1
+          fi
+          tar xzf "$tgz" -C var/ort
+          echo "ORT_DYLIB_PATH=$PWD/var/ort/onnxruntime-linux-x64-$version/lib/libonnxruntime.so" >> "$GITHUB_ENV"
+      - run: cargo test -p simi-predictor --test helper --test head_parity

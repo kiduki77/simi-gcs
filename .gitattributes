@@ -3,3 +3,4 @@
 *.webp binary
 *.json text eol=lf
 *.simisortie binary
+*.onnx binary

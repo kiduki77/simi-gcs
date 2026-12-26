@@ -1,0 +1,36 @@
+[package]
+name = "simi-predictor"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "simi-predictor"
+path = "src/main.rs"
+
+[dependencies]
+# The request and outcome wire types and predictor@1.toml, shared with Studio (S2-31).
+capture-quality = { path = "../../crates/capture-quality" }
+# Baseline JPEG decoding of the photos. MIT OR Apache-2.0 OR Zlib.
+zune-jpeg = "0.5.15"
+# The 3x3 SVD and symmetric eigen of the chunk placement and the region moments. Apache-2.0.
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
+# The ndarray version ort 2.0.0-rc.15 takes tensors from.
+ndarray = { version = "0.17", default-features = false, features = ["std"] }
+# ONNX Runtime, loaded at run time from the install's onnxruntime library. MIT OR Apache-2.0.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "cuda"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The model pins. The line ops-records uses.
+sha2 = "0.11"
+
+[dev-dependencies]
+# The GPS and camera tags of the held-out-round photos (tests/gain.rs). BSD-2-Clause.
+kamadak-exif = "0.6.1"
+record-api = { path = "../../crates/record-api" }
+tempfile = "3.27.0"
+world-api = { path = "../../crates/world-api" }
+
+[lints]
+workspace = true

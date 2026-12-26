@@ -1,7 +1,8 @@
 //! The field analyser (G6-20) as the GCS wires it. Its reshoot requests go to G4-34 intake as
 //! `Arrival::Field`, which only takes them in. A sortie's capture comes from the upload record it
 //! flew and the library revision that record names, its ground from G4-05 terrain over the EGM2008
-//! geoid, and the machine from the OS and `nvidia-smi`.
+//! geoid, and the machine from the OS and `nvidia-smi`. The predictor helper (G6-21) runs when
+//! `<install>/tools/predictor/` holds it and its three models.
 //!
 //! The kept V-World layers, the reshoot handles and the analyser are built once, before the
 //! routes: a deletion must release the analyser's readers, and the analyser files into the same
@@ -29,9 +30,9 @@ use ops_records::archive_io::SortieArchives;
 use ops_records::field_analysis::{
     CapturePlan, ChildSample, ColmapInstall, ColmapPin, ColmapRunner, FieldAnalyses,
     FieldAnalysisParts, FieldAnalysisSettings, FieldGround, FieldGroundAnswer, FieldPlan,
-    FieldPlans, GpuInfo, GpuVendor, GroundModel, LonLatBounds, Machine, MachineResources,
-    ReshootBasis, ReshootCamera, ReshootExposure, ReshootRequest, ReshootSink, SinkAnswer,
-    SortiePart,
+    FieldPlans, GpuInfo, GpuVendor, GroundModel, HelperPredictorRunner, LonLatBounds, Machine,
+    MachineResources, PredictorRunner, ReshootBasis, ReshootCamera, ReshootExposure,
+    ReshootRequest, ReshootSink, SinkAnswer, SortiePart,
 };
 use ops_records::in_flight::InFlightAnalyses;
 use simi_geo::raster::{Bounds, Grid, bilinear};
@@ -59,7 +60,7 @@ const GPU_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy)]
 pub struct FieldParts<'a> {
     pub store: &'a Store,
-    /// The install root, which holds `tools/colmap/`.
+    /// The install root, which holds `tools/colmap/` and `tools/predictor/`.
     pub root: &'a Path,
     /// `var/`.
     pub var: &'a Path,
@@ -104,6 +105,14 @@ pub async fn open(parts: FieldParts<'_>) -> Result<FieldDomain, StoreError> {
         limit: Arc::new(super::ops::SettingsAltitudeLimit::new(settings.clone())),
     });
     let pin = ColmapPin::parse(PIN).expect("the shipped COLMAP pin parses");
+    let root = std::path::absolute(parts.root).unwrap_or_else(|_| parts.root.to_owned());
+    let predictor = HelperPredictorRunner::new(root.join("tools/predictor/models"));
+    let predictor = if predictor.installed() {
+        Some(Arc::new(predictor) as Arc<dyn PredictorRunner>)
+    } else {
+        tracing::info!("no predictor helper installed; field analysis runs without it");
+        None
+    };
     let plans = Arc::new(UploadPlans {
         store: parts.store.clone(),
         library,
@@ -123,11 +132,8 @@ pub async fn open(parts: FieldParts<'_>) -> Result<FieldDomain, StoreError> {
         machine: Arc::new(HostMachine::detect().await),
         sink: Arc::clone(&sink),
         runner: Arc::new(ColmapRunner),
-        predictor: None,
-        colmap: ColmapInstall::under(
-            &std::path::absolute(parts.root).unwrap_or_else(|_| parts.root.to_owned()),
-            pin,
-        ),
+        predictor,
+        colmap: ColmapInstall::under(&root, pin),
         work_root: parts.var.join("field-analysis"),
         gcs_id: parts.identity.gcs_id().to_owned(),
         settings: Arc::clone(&settings),
@@ -479,8 +485,9 @@ impl GroundModel for GroundPosts {
     }
 }
 
-/// The PC: its cores and memory, the NVIDIA GPU `nvidia-smi` names at start, and a child's
-/// memory from the OS. No per-process GPU memory is read, so `peak_vram_bytes` stays `null`.
+/// The PC: its cores and memory, the NVIDIA GPU `nvidia-smi` names at start, its free memory when
+/// asked, and a child's memory from the OS. No per-process GPU memory is read, so a COLMAP step's
+/// `peak_vram_bytes` stays `null`.
 struct HostMachine {
     cores: u32,
     ram_bytes: u64,
@@ -525,6 +532,38 @@ impl Machine for HostMachine {
             vram_used_bytes: None,
         }
     }
+
+    fn free_vram(&self) -> Option<u64> {
+        self.gpu.as_ref()?;
+        let (sent, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let output = std::process::Command::new("nvidia-smi")
+                .args([
+                    "--query-gpu=memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ])
+                .output();
+            let _ = sent.send(output);
+        });
+        let output = answer.recv_timeout(GPU_QUERY_TIMEOUT).ok()?.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        nvidia_smi_free(&String::from_utf8_lossy(&output.stdout))
+    }
+}
+
+/// The free memory of the GPU with the most memory, from `<total MiB>, <free MiB>` lines.
+fn nvidia_smi_free(text: &str) -> Option<u64> {
+    text.lines()
+        .filter_map(|line| {
+            let (total, free) = line.split_once(',')?;
+            let total: u64 = total.trim().parse().ok()?;
+            let free: u64 = free.trim().parse().ok()?;
+            Some((total, free.checked_mul(1 << 20)?))
+        })
+        .max_by_key(|(total, _)| *total)
+        .map(|(_, free)| free)
 }
 
 /// The NVIDIA GPU with the most memory, from `nvidia-smi`, or `None` without one.
@@ -586,6 +625,16 @@ mod machine_tests {
         assert_eq!(gpu.vendor, GpuVendor::Nvidia);
         assert!(nvidia_smi_gpu("").is_none());
         assert!(nvidia_smi_gpu("No devices were found\n").is_none());
+    }
+
+    #[test]
+    fn nvidia_smi_free_reads_the_largest_gpu() {
+        assert_eq!(
+            nvidia_smi_free("2048, 1900\n8192, 6100\n"),
+            Some(6100 << 20)
+        );
+        assert_eq!(nvidia_smi_free(""), None);
+        assert_eq!(nvidia_smi_free("[N/A], [N/A]\n"), None);
     }
 
     #[test]

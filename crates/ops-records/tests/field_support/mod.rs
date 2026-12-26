@@ -11,7 +11,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,10 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use capture_quality::colmap::{CameraModel, RegisteredImage, SparseCamera, SparsePoint};
-use capture_quality::{CellPrediction, GroundModel, PredictorError, QualityPredictor, SparseModel};
+use capture_quality::{
+    GroundModel, PREDICTOR_WIRE_VERSION, PredictorLevel, PredictorOutcome, PredictorRequest,
+    PredictorResult, RegionError, RequestRegion, SparseModel,
+};
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, Clock, FleetSnapshot, Fresh,
     IdentityState, LinkEpoch, LinkId, LinkState, Priority as RoutePriority, RouteSummary, Stamp,
@@ -35,8 +38,8 @@ use ops_records::field_analysis::{
     ChildSample, ColmapBuild, ColmapInstall, ColmapPin, FieldAnalyses, FieldAnalysis,
     FieldAnalysisBook, FieldAnalysisParts, FieldAnalysisSettings, FieldGround, FieldGroundAnswer,
     FieldPlan, FieldPlans, FieldState, GpuInfo, GpuVendor, LonLatBounds, Machine, MachineResources,
-    ReshootSink, SfmChild, SfmReadError, SfmRunner, SfmStartError, SfmStep, SfmSubcommand,
-    SinkAnswer, StateHook, StepExit,
+    PredictorRunner, PredictorStep, ReshootSink, SfmChild, SfmReadError, SfmRunner, SfmStartError,
+    SfmStep, SfmSubcommand, SinkAnswer, StateHook, StepExit,
 };
 use ops_records::index::{Archive, DeviceId, EndReason, SortieFile, SortieId, SortieKey};
 use ops_records::listing::{
@@ -644,12 +647,16 @@ impl FieldGround for Ground {
 }
 
 /// 8 cores, 32 GiB, and the GPU a test gives it. Every sample reads 1 GiB of RAM and, unless the
-/// driver is WDDM, 2 GiB of VRAM.
+/// driver is WDDM, 2 GiB of VRAM. The GPU has [`FREE_VRAM`] free unless a test sets `free_vram`.
 pub struct FakeMachine {
     pub gpu: Mutex<Option<GpuInfo>>,
     pub wddm: AtomicBool,
     pub sampled: Mutex<Vec<u32>>,
+    pub free_vram: Mutex<Option<u64>>,
 }
+
+/// Enough for the first rung of [`PREDICTOR_LEVELS`].
+pub const FREE_VRAM: u64 = 7 << 30;
 
 pub const CORES: u32 = 8;
 pub const RAM: u64 = 32 << 30;
@@ -679,6 +686,10 @@ impl Machine for FakeMachine {
             rss_bytes: SAMPLE_RSS,
             vram_used_bytes: (!self.wddm.load(Ordering::SeqCst)).then_some(SAMPLE_VRAM),
         }
+    }
+
+    fn free_vram(&self) -> Option<u64> {
+        *self.free_vram.lock().unwrap()
     }
 }
 
@@ -734,20 +745,332 @@ impl ReshootSink for FakeSink {
     }
 }
 
-/// Every predictor call.
-#[derive(Default)]
-pub struct FakePredictor {
-    pub calls: Mutex<usize>,
+/// The fake helper's ladder: 518, 392 and 266 px needing 6, 4 and 2 GiB, with no time per photo
+/// so that the predictor reserves nothing of the budget unless a test says so.
+pub static PREDICTOR_LEVELS: [PredictorLevel; 3] = [
+    PredictorLevel {
+        long_edge_px: 518,
+        views_per_chunk: 16,
+        vram_bytes: 6 << 30,
+        s_per_photo: 0.0,
+    },
+    PredictorLevel {
+        long_edge_px: 392,
+        views_per_chunk: 16,
+        vram_bytes: 4 << 30,
+        s_per_photo: 0.0,
+    },
+    PredictorLevel {
+        long_edge_px: 266,
+        views_per_chunk: 16,
+        vram_bytes: 2 << 30,
+        s_per_photo: 0.0,
+    },
+];
+
+/// The peak VRAM a scoring outcome of the fake reports.
+pub const PREDICTOR_PEAK_VRAM: u64 = 3 << 30;
+
+/// What one run writes to `outcome.json`, from the request it was given; `None` writes nothing.
+pub type OutcomeBytes = Arc<dyn Fn(&PredictorRequest) -> Option<Vec<u8>> + Send + Sync>;
+
+/// How one start of the fake helper ends.
+#[derive(Clone)]
+pub struct PredictorEnd {
+    pub start_fails: bool,
+    /// Runs until killed or `release_held`.
+    pub hold: bool,
+    /// The time the run takes on the paused clock. Past the step's wall time it ends `TimedOut`
+    /// having written nothing.
+    pub time: Duration,
+    /// `None` exits as the helper does: 0 when it wrote `ok`, 1 otherwise.
+    pub exit: Option<StepExit>,
+    pub writes: OutcomeBytes,
 }
 
-impl QualityPredictor for FakePredictor {
-    fn predict(
-        &self,
-        _: &[record_api::capture::ImageRef],
-        _: &[record_api::capture::CaptureRecord],
-    ) -> Result<Vec<CellPrediction>, PredictorError> {
+/// `{version: 1, attempt: <the request's>, result}`.
+pub fn outcome_for(request: &PredictorRequest, result: PredictorResult) -> PredictorOutcome {
+    PredictorOutcome {
+        version: PREDICTOR_WIRE_VERSION,
+        attempt: request.attempt,
+        result,
+    }
+}
+
+impl PredictorEnd {
+    /// Writes `outcome` of the request and exits as the helper does: 0 for `ok`, else 1.
+    pub fn outcome(
+        outcome: impl Fn(&PredictorRequest) -> PredictorOutcome + Send + Sync + 'static,
+    ) -> PredictorEnd {
+        PredictorEnd {
+            start_fails: false,
+            hold: false,
+            time: Duration::ZERO,
+            exit: None,
+            writes: Arc::new(move |request| Some(serde_json::to_vec(&outcome(request)).unwrap())),
+        }
+    }
+
+    /// Writes `result` for the request, at its attempt.
+    pub fn result(result: PredictorResult) -> PredictorEnd {
+        PredictorEnd::outcome(move |request| outcome_for(request, result.clone()))
+    }
+
+    /// `ok` at the request's level, each region's raw error from `error(index, region)`.
+    pub fn scores(
+        error: impl Fn(usize, &RequestRegion) -> Option<f64> + Send + Sync + 'static,
+    ) -> PredictorEnd {
+        PredictorEnd::outcome(move |request| {
+            outcome_for(
+                request,
+                PredictorResult::Ok {
+                    level: request.level,
+                    regions: request
+                        .regions
+                        .iter()
+                        .enumerate()
+                        .map(|(n, region)| RegionError {
+                            id: region.id,
+                            error: error(n, region),
+                        })
+                        .collect(),
+                    peak_vram_bytes: Some(PREDICTOR_PEAK_VRAM),
+                },
+            )
+        })
+    }
+
+    /// `ok` with every region `null`: what the fake answers when a test scripted nothing.
+    pub fn all_null() -> PredictorEnd {
+        PredictorEnd::scores(|_, _| None)
+    }
+
+    /// Writes `bytes` as they are and exits with `exit`.
+    pub fn raw(bytes: &[u8], exit: StepExit) -> PredictorEnd {
+        let bytes = bytes.to_vec();
+        PredictorEnd {
+            start_fails: false,
+            hold: false,
+            time: Duration::ZERO,
+            exit: Some(exit),
+            writes: Arc::new(move |_| Some(bytes.clone())),
+        }
+    }
+
+    /// Exits with `exit` having written nothing.
+    pub fn silent(exit: StepExit) -> PredictorEnd {
+        PredictorEnd {
+            start_fails: false,
+            hold: false,
+            time: Duration::ZERO,
+            exit: Some(exit),
+            writes: Arc::new(|_| None),
+        }
+    }
+
+    /// The helper cannot be started.
+    pub fn start_failure() -> PredictorEnd {
+        PredictorEnd {
+            start_fails: true,
+            ..PredictorEnd::silent(StepExit::Success)
+        }
+    }
+
+    pub fn held(mut self) -> PredictorEnd {
+        self.hold = true;
+        self
+    }
+
+    pub fn taking(mut self, time: Duration) -> PredictorEnd {
+        self.time = time;
+        self
+    }
+}
+
+/// One start of the helper, as the fake saw it.
+#[derive(Debug, Clone)]
+pub struct PredictorCall {
+    pub step: PredictorStep,
+    /// Whether `<dir>/outcome.json` existed when the step started.
+    pub stale_outcome: bool,
+    pub start_failed: bool,
+    pub killed: Arc<AtomicBool>,
+    /// Whether the path in [`FakePredictorRunner::watch`] existed when the run was killed.
+    pub watched_at_kill: Arc<Mutex<Option<bool>>>,
+    pub exit: Arc<Mutex<Option<StepExit>>>,
+}
+
+/// The predictor helper: each start records its step and ends as the next scripted
+/// [`PredictorEnd`], or as [`PredictorEnd::all_null`] when none is left. `outcome` reads and
+/// parses `<dir>/outcome.json` as the product's runner does, without its byte cap.
+pub struct FakePredictorRunner {
+    pub levels: Mutex<&'static [PredictorLevel]>,
+    pub ends: Mutex<VecDeque<PredictorEnd>>,
+    /// Every start asked for, failed ones included.
+    pub calls: Mutex<usize>,
+    pub steps: Mutex<Vec<PredictorCall>>,
+    pub started: watch::Sender<usize>,
+    pub watch: Mutex<Option<PathBuf>>,
+    held: Mutex<Vec<watch::Sender<bool>>>,
+}
+
+impl Default for FakePredictorRunner {
+    fn default() -> Self {
+        FakePredictorRunner {
+            levels: Mutex::new(&PREDICTOR_LEVELS),
+            ends: Mutex::default(),
+            calls: Mutex::default(),
+            steps: Mutex::default(),
+            started: watch::channel(0).0,
+            watch: Mutex::default(),
+            held: Mutex::default(),
+        }
+    }
+}
+
+impl FakePredictorRunner {
+    /// The ends of the next starts, in order.
+    pub fn script(&self, ends: impl IntoIterator<Item = PredictorEnd>) {
+        self.ends.lock().unwrap().extend(ends);
+    }
+
+    pub fn set_levels(&self, levels: Vec<PredictorLevel>) {
+        *self.levels.lock().unwrap() = Box::leak(levels.into_boxed_slice());
+    }
+
+    pub fn calls(&self) -> Vec<PredictorCall> {
+        self.steps.lock().unwrap().clone()
+    }
+
+    pub fn starts(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+
+    /// Waits for the `count`-th start, and returns it.
+    pub async fn until_started(&self, count: usize) -> PredictorCall {
+        self.started
+            .subscribe()
+            .wait_for(|started| *started >= count)
+            .await
+            .unwrap();
+        self.calls()[count - 1].clone()
+    }
+
+    /// Lets every held run end.
+    pub fn release_held(&self) {
+        for held in self.held.lock().unwrap().drain(..) {
+            let _ = held.send(true);
+        }
+    }
+}
+
+struct FakePredictorChild {
+    call: PredictorCall,
+    end: PredictorEnd,
+    held: Option<watch::Receiver<bool>>,
+    watch: Option<PathBuf>,
+}
+
+impl SfmChild for FakePredictorChild {
+    fn id(&self) -> Option<u32> {
+        Some(4343)
+    }
+
+    fn wait(&mut self) -> BoxFuture<'_, StepExit> {
+        Box::pin(async move {
+            if let Some(held) = &mut self.held {
+                let _ = held.wait_for(|released| *released).await;
+            }
+            let step = &self.call.step;
+            let exit = match step.limits.wall_time {
+                Some(limit) if self.end.time > limit => {
+                    tokio::time::advance(limit).await;
+                    StepExit::TimedOut
+                }
+                _ => {
+                    tokio::time::advance(self.end.time).await;
+                    let written = (self.end.writes)(&step.request);
+                    if let Some(bytes) = &written {
+                        std::fs::create_dir_all(&step.dir).unwrap();
+                        std::fs::write(step.dir.join("outcome.json"), bytes).unwrap();
+                    }
+                    self.end.exit.unwrap_or_else(|| {
+                        let ok = written
+                            .and_then(|bytes| {
+                                serde_json::from_slice::<PredictorOutcome>(&bytes).ok()
+                            })
+                            .is_some_and(|outcome| {
+                                matches!(outcome.result, PredictorResult::Ok { .. })
+                            });
+                        if ok {
+                            StepExit::Success
+                        } else {
+                            StepExit::Failed { code: Some(1) }
+                        }
+                    })
+                }
+            };
+            *self.call.exit.lock().unwrap() = Some(exit);
+            exit
+        })
+    }
+
+    fn kill(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            *self.call.watched_at_kill.lock().unwrap() = self.watch.as_ref().map(|p| p.exists());
+            self.call.killed.store(true, Ordering::SeqCst);
+        })
+    }
+}
+
+impl PredictorRunner for FakePredictorRunner {
+    fn levels(&self) -> &[PredictorLevel] {
+        *self.levels.lock().unwrap()
+    }
+
+    fn start(&self, step: PredictorStep) -> Result<Box<dyn SfmChild>, SfmStartError> {
         *self.calls.lock().unwrap() += 1;
-        Ok(Vec::new())
+        let end = self
+            .ends
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(PredictorEnd::all_null);
+        let call = PredictorCall {
+            stale_outcome: step.dir.join("outcome.json").exists(),
+            start_failed: end.start_fails,
+            killed: Arc::default(),
+            watched_at_kill: Arc::default(),
+            exit: Arc::default(),
+            step,
+        };
+        self.steps.lock().unwrap().push(call.clone());
+        self.started.send_modify(|started| *started += 1);
+        if end.start_fails {
+            return Err(SfmStartError::NotAllowed);
+        }
+        let held = end.hold.then(|| {
+            let (release, held) = watch::channel(false);
+            self.held.lock().unwrap().push(release);
+            held
+        });
+        Ok(Box::new(FakePredictorChild {
+            call,
+            end,
+            held,
+            watch: self.watch.lock().unwrap().clone(),
+        }))
+    }
+
+    fn outcome(&self, dir: &Path) -> Result<PredictorOutcome, SfmReadError> {
+        match std::fs::read(dir.join("outcome.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| SfmReadError::Corrupt(error.to_string())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(SfmReadError::Missing)
+            }
+            Err(error) => Err(SfmReadError::Corrupt(error.to_string())),
+        }
     }
 }
 
@@ -1199,7 +1522,9 @@ pub struct Kept {
     pub runner: Arc<FakeRunner>,
     /// The COLMAP steps run on this instead of `runner` when set.
     pub sfm: Option<Arc<dyn SfmRunner>>,
-    pub predictor: Arc<FakePredictor>,
+    pub predictor: Arc<FakePredictorRunner>,
+    /// Whether the analyser is given `predictor` at all: a GCS with no helper or models has none.
+    pub predictor_installed: bool,
     pub settings: Arc<Mutex<FieldAnalysisSettings>>,
     pub registered: Arc<Mutex<Vec<u8>>>,
     pub colmap: ColmapInstall,
@@ -1267,10 +1592,24 @@ pub async fn field_with_runner(
     field_built(gpu, change, Some(sfm)).await
 }
 
+/// [`field_with`] with no predictor helper installed.
+pub async fn field_without_predictor(gpu: Option<GpuInfo>) -> Field {
+    field_assembled(gpu, |_| {}, None, false).await
+}
+
 async fn field_built(
     gpu: Option<GpuInfo>,
     change: impl FnOnce(&mut ColmapInstall),
     sfm: Option<Arc<dyn SfmRunner>>,
+) -> Field {
+    field_assembled(gpu, change, sfm, true).await
+}
+
+async fn field_assembled(
+    gpu: Option<GpuInfo>,
+    change: impl FnOnce(&mut ColmapInstall),
+    sfm: Option<Arc<dyn SfmRunner>>,
+    predictor_installed: bool,
 ) -> Field {
     let freeze = freeze();
     let dir = TempDir::new().unwrap();
@@ -1304,9 +1643,11 @@ async fn field_built(
             gpu: Mutex::new(gpu),
             wddm: AtomicBool::new(false),
             sampled: Mutex::default(),
+            free_vram: Mutex::new(Some(FREE_VRAM)),
         }),
         sink: Arc::default(),
         predictor: Arc::default(),
+        predictor_installed,
         settings: Arc::default(),
         registered: Arc::default(),
         colmap,
@@ -1361,7 +1702,9 @@ async fn open(kept: Kept) -> Field {
             Some(sfm) => Arc::clone(sfm),
             None => kept.runner.clone(),
         },
-        predictor: Some(kept.predictor.clone()),
+        predictor: kept
+            .predictor_installed
+            .then(|| kept.predictor.clone() as Arc<dyn PredictorRunner>),
         colmap: kept.colmap.clone(),
         work_root: kept.dir.path().join("field-analysis"),
         gcs_id: "gcs-field-1".to_owned(),
@@ -1426,6 +1769,10 @@ impl Field {
 
     pub fn runner(&self) -> &FakeRunner {
         &self.kept.runner
+    }
+
+    pub fn predictor(&self) -> &FakePredictorRunner {
+        &self.kept.predictor
     }
 
     pub fn sink(&self) -> &FakeSink {

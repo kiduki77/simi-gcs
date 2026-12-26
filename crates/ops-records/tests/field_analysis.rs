@@ -520,6 +520,8 @@ async fn manual_run_throttles_when_a_vehicle_arms_midway() {
     field.runner().script(|script| {
         script.hold.remove(&SfmSubcommand::FeatureExtractor);
     });
+    // Counted before the arm: the throttled rerun may reach its held matcher inside the advance.
+    let matchers = field.runner().of(SfmSubcommand::SpatialMatcher).len();
     field.fleet().set(5, Seen::Armed);
     field.advance(POLL).await;
     let rerun = field.runner().until_started(before + 2).await;
@@ -529,10 +531,7 @@ async fn manual_run_throttles_when_a_vehicle_arms_midway() {
 
     let matcher = field
         .runner()
-        .until_step(
-            SfmSubcommand::SpatialMatcher,
-            field.runner().of(SfmSubcommand::SpatialMatcher).len() + 1,
-        )
+        .until_step(SfmSubcommand::SpatialMatcher, matchers + 1)
         .await;
     field.fleet().set(5, Seen::Disarmed);
     field.advance(POLL).await;

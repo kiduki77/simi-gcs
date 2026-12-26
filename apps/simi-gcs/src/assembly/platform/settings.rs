@@ -298,6 +298,10 @@ pub struct FieldAnalysisSettings {
     pub time_budget_s: u32,
     /// What a reshoot request this GCS files may ask of one flight.
     pub reshoot: ReshootBudgetSettings,
+    /// Run the learned quality predictor on a GPU machine (G6-21). A document saved before it
+    /// existed reads `false`: no gain was measured on base Pi3X (G6-21).
+    #[serde(default)]
+    pub predictor: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -326,6 +330,7 @@ impl Default for FieldAnalysisSettings {
                 max_time_s: analyser.reshoot.max_time_s,
                 alt_agl_m: [analyser.reshoot.alt_agl_m.0, analyser.reshoot.alt_agl_m.1],
             },
+            predictor: false,
         }
     }
 }
@@ -336,6 +341,7 @@ impl FieldAnalysisSettings {
         let mut analyser = ops_records::field_analysis::FieldAnalysisSettings {
             auto: self.auto,
             time_budget_s: self.time_budget_s,
+            predictor: self.predictor,
             ..Default::default()
         };
         analyser.reshoot.max_images = self.reshoot.max_images;
@@ -1177,8 +1183,11 @@ mod tests {
         };
         assert_eq!(
             map.field_analysis.analyser(),
-            ops_records::field_analysis::FieldAnalysisSettings::default(),
-            "a document saved before G6-20 reads as the defaults"
+            ops_records::field_analysis::FieldAnalysisSettings {
+                predictor: false,
+                ..Default::default()
+            },
+            "a document saved before G6-20 reads as the defaults, the predictor off"
         );
         let with = |budget_s: u32, alt: [f64; 2]| {
             parse(json!({
@@ -1217,6 +1226,48 @@ mod tests {
             fields(with(600, [50.0, 40.0]).unwrap_err()),
             ["field_analysis.reshoot.alt_agl_m.1"]
         );
+    }
+
+    #[test]
+    fn field_analysis_settings_without_predictor_read() {
+        let saved = |field_analysis: serde_json::Value| {
+            let parsed = SectionSettings::parse(
+                SettingsSection::Map,
+                json!({
+                    "terrain": { "online_fallback": true },
+                    "field_analysis": field_analysis,
+                }),
+            );
+            let SectionSettings::Map(map) = parsed.unwrap() else {
+                panic!("map settings");
+            };
+            map.field_analysis
+        };
+        let before = json!({
+            "auto": true,
+            "time_budget_s": 600,
+            "reshoot": {
+                "max_images": 200, "max_path_m": 3000.0, "max_time_s": 600.0,
+                "alt_agl_m": [20.0, 120.0],
+            },
+        });
+        let older = saved(before.clone());
+        assert!(
+            !older.analyser().predictor,
+            "a document saved before G6-21 leaves the predictor off: no gain was measured"
+        );
+        assert_eq!(
+            serde_json::to_value(&older).unwrap()["predictor"],
+            json!(false),
+            "and saves the field"
+        );
+        let mut on = before.clone();
+        on["predictor"] = json!(true);
+        assert!(saved(on).analyser().predictor, "on reaches the analyser");
+        let mut off = before;
+        off["predictor"] = json!(false);
+        assert!(!saved(off).analyser().predictor, "off reaches the analyser");
+        assert!(!FieldAnalysisSettings::default().analyser().predictor);
     }
 
     #[test]
