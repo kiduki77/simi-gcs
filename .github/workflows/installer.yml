@@ -33,6 +33,7 @@ env:
   SIMI_CACHE: D:\simi-cache
   SIMI_VC: D:\simi-vc
   SIMI_OUT: D:\simi-release
+  SIMI_TEMP: D:\simi-temp
   SIMI_VERSION: 0.0.1
 
 jobs:
@@ -114,18 +115,23 @@ jobs:
           --bins D:\target\release --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
           --vc-redist ${{ env.SIMI_VC }} --sign ${{ env.SIMI_SIGN_THUMBPRINT }} --out ${{ env.SIMI_OUT }}
       # The scenario polls without its own bound; a stuck step ends here, not at the job limit.
+      # It hard-links release cabs into its temp dir, so that dir sits on the release's drive.
       - name: Install, maintain and uninstall on the clean runner
         timeout-minutes: 45
         env:
           SIMI_INSTALL_CLEAN_VM: "1"
           SIMI_RELEASE_DIR: ${{ env.SIMI_OUT }}\simi-gcs-${{ env.SIMI_VERSION }}-x64
-        run: cargo test -p simi-installer --test install_clean_vm -- --ignored --nocapture
+          TEMP: ${{ env.SIMI_TEMP }}
+          TMP: ${{ env.SIMI_TEMP }}
+        run: >-
+          mkdir ${{ env.SIMI_TEMP }} &&
+          cargo test -p simi-installer --test install_clean_vm -- --ignored --nocapture
       - name: Collect the install logs
         if: failure()
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force D:\simi-logs | Out-Null
-          Copy-Item "$env:TEMP\simi-*.log" D:\simi-logs -ErrorAction SilentlyContinue
+          Copy-Item "$env:SIMI_TEMP\simi-*.log" D:\simi-logs -ErrorAction SilentlyContinue
           Copy-Item "C:\Program Files\Simi GCS\logs\*" D:\simi-logs -ErrorAction SilentlyContinue
           Get-ChildItem D:\simi-logs | ForEach-Object { $_.Name }
       - uses: actions/upload-artifact@v4
