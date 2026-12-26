@@ -95,9 +95,10 @@ fn install_dir_is_where_the_lock_check_looks() {
     );
 }
 
-/// Runs the built MSI's `InstallExecuteSequence` up to `CostFinalize` in a session opened
+/// Runs the built MSI's `InstallExecuteSequence` up to `InstallValidate` in a session opened
 /// without installing, with every public directory set as `msiexec` would set it from the
-/// command line, and reads where each directory resolves.
+/// command line, and reads where each directory resolves. WiX schedules `SetDirectory` after
+/// `CostFinalize`, so the run goes past it.
 #[cfg(windows)]
 #[test]
 #[ignore = "needs the built MSI; installer.yml sets SIMI_RELEASE_DIR"]
@@ -129,14 +130,15 @@ $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @('SELECT `Action`, `Cond
 Invoke-Com $view 'Execute' 'InvokeMethod' $null | Out-Null
 while ($true) {
   $row = Invoke-Com $view 'Fetch' 'InvokeMethod' $null
-  if ($null -eq $row) { throw 'the sequence has no CostFinalize' }
+  if ($null -eq $row) { throw 'the sequence has no InstallValidate' }
   $action = Invoke-Com $row 'StringData' 'GetProperty' @(1)
+  if ($action -eq 'InstallValidate') { break }
   $condition = Invoke-Com $row 'StringData' 'GetProperty' @(2)
   if ([int](Invoke-Com $row 'StringData' 'GetProperty' @(3)) -le 0) { continue }
   if ($condition -and (Invoke-Com $session 'EvaluateCondition' 'InvokeMethod' @($condition)) -ne 1) { continue }
   $status = Invoke-Com $session 'DoAction' 'InvokeMethod' @($action)
+  [Console]::Error.WriteLine("$action $status")
   if ($status -ne 0 -and $status -ne 1) { throw "$action returned $status" }
-  if ($action -eq 'CostFinalize') { break }
 }
 foreach ($id in @('INSTALLDIR', 'VARDIR', 'LOGSDIR')) {
   "$id=$(Invoke-Com $session 'TargetPath' 'GetProperty' @($id))"
@@ -155,5 +157,10 @@ foreach ($id in @('INSTALLDIR', 'VARDIR', 'LOGSDIR')) {
          VARDIR={program_files}\\Simi GCS\\var\\\n\
          LOGSDIR={program_files}\\Simi GCS\\logs\\\n"
     );
-    assert_eq!(resolved.to_lowercase(), expected.to_lowercase());
+    assert_eq!(
+        resolved.to_lowercase(),
+        expected.to_lowercase(),
+        "actions run:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
