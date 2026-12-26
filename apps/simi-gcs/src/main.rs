@@ -2,6 +2,7 @@ mod assembly;
 mod config;
 mod install_token;
 mod logging;
+mod service;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ use crate::config::GcsConfig;
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
        simi-gcs reset-password <username> [--root <dir>]
        simi-gcs openapi
+       simi-gcs service --root <dir>
+       simi-gcs lock-check --root <dir>
 
 serve           Serves the GCS. <dir> (default: the current directory) holds
                 var/gcs-config.json, var/gcs.db, var/gcs-identity.key,
@@ -52,7 +55,11 @@ serve           Serves the GCS. <dir> (default: the current directory) holds
 reset-password  Gives <username> a temporary password, printed once, to be
                 changed at next login. Ends their sessions, within 30 s when
                 the server is running. Run it at the server's console.
-openapi         Prints the OpenAPI document of every route and exits.";
+openapi         Prints the OpenAPI document of every route and exits.
+service         Serves the GCS as the Windows service SimiGCS. Only the
+                service manager starts it.
+lock-check      Exits 0 when no GCS holds <dir>/var/gcs.lock, 3 when one
+                does, and 1 when that cannot be told.";
 
 type Error = Box<dyn std::error::Error>;
 
@@ -137,19 +144,15 @@ fn parse(args: &[String]) -> Option<Command> {
 }
 
 fn main() -> ExitCode {
-    run(run_command())
-}
-
-async fn run_command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
-        Some(Command::Serve { root }) => serve(&root).await,
+        Some(Command::Serve { root }) => run(serve(&root, ctrl_c(), || {})),
         Some(Command::ResetPassword { username, root }) => {
-            reset_password(&root, &username).map(|()| Stopped::Done)
+            run(async { reset_password(&root, &username) }).map(|()| Stopped::Done)
         }
-        Some(Command::OpenApi) => print_openapi().await.map(|()| Stopped::Done),
-        Some(Command::Service { root }) => todo!("G8-04: SCM entry on {}", root.display()),
-        Some(Command::LockCheck { root }) => todo!("G8-04: lock-check of {}", root.display()),
+        Some(Command::OpenApi) => run(print_openapi()).map(|()| Stopped::Done),
+        Some(Command::Service { root }) => return service::run(root),
+        Some(Command::LockCheck { root }) => return service::lock_check(&root),
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -159,11 +162,14 @@ async fn run_command() -> ExitCode {
         Ok(Stopped::Done) => ExitCode::SUCCESS,
         Ok(Stopped::ForRestart) => ExitCode::from(RESTART_EXIT_CODE),
         Err(error) => {
-            tracing::error!(%error, "simi-gcs stopped");
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+async fn ctrl_c() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 enum Stopped {
@@ -172,10 +178,29 @@ enum Stopped {
     ForRestart,
 }
 
-async fn serve(root: &Path) -> Result<Stopped, Error> {
+/// Serves until `shutdown` completes or an admin asks for a restart. `on_locked` runs once this
+/// process holds `var/gcs.lock`, which is when the service reports itself running.
+async fn serve(
+    root: &Path,
+    shutdown: impl Future<Output = ()>,
+    on_locked: impl FnOnce(),
+) -> Result<Stopped, Error> {
     let var = root.join("var");
     std::fs::create_dir_all(&var)?;
     let _log_writer = logging::init(&root.join("logs"))?;
+    let result = serve_logged(root, var, shutdown, on_locked).await;
+    if let Err(error) = &result {
+        tracing::error!(%error, "simi-gcs stopped");
+    }
+    result
+}
+
+async fn serve_logged(
+    root: &Path,
+    var: PathBuf,
+    shutdown: impl Future<Output = ()>,
+    on_locked: impl FnOnce(),
+) -> Result<Stopped, Error> {
     // A pending restore swaps its files in before anything below opens one.
     match restore::apply_pending(&var, MIGRATIONS).await? {
         ApplyOutcome::NothingPending => {}
@@ -185,6 +210,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
 
     let secrets = simi_secrets::Secrets::open(var.join("gcs-secrets.json"))?;
     let store = Store::open(&var.join("gcs.db"))?;
+    on_locked();
     store.migrate(MIGRATIONS).await?;
     ops_mission::upload::mark_interrupted(&store).await?;
     ops_mission::rehearsal::mark_interrupted(&store).await?;
@@ -548,7 +574,7 @@ async fn serve(root: &Path) -> Result<Stopped, Error> {
         let mut restart_requested = restart_requested;
         let signal = async move {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
+                () = shutdown => {}
                 _ = restart_requested.wait_for(|requested| *requested) => {}
             }
         };

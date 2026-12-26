@@ -1,0 +1,128 @@
+name: installer
+
+on:
+  pull_request:
+    paths:
+      - "deploy/windows/**"
+      - "apps/simi-gcs/src/main.rs"
+      - "apps/simi-gcs/src/service.rs"
+      - ".github/workflows/installer.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/windows/**"
+      - "apps/simi-gcs/src/main.rs"
+      - "apps/simi-gcs/src/service.rs"
+      - ".github/workflows/installer.yml"
+  schedule:
+    - cron: "30 19 * * *" # 04:30 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TARGET_DIR: D:\target
+  SIMI_CACHE: D:\simi-cache
+  SIMI_VC: D:\simi-vc
+  SIMI_OUT: D:\simi-release
+  SIMI_VERSION: 0.0.1
+
+jobs:
+  # The fresh hosted runner is the clean PC (design G8-04 Q3). The job builds the signed
+  # release, installs it and walks it through install, maintenance and uninstall.
+  install_clean_vm:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> D:\\target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the GCS web app
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build the release binaries
+        run: cargo build --release -p simi-gcs -p simi-gcs-shell -p simi-predictor -p simi-installer
+      - name: Install WiX and its firewall extension
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content deploy/windows/installer/dotnet-tools.json | ConvertFrom-Json).tools.wix.version
+          dotnet tool install wix --version $version --tool-path D:\wix
+          D:\wix\wix.exe extension add -g "WixToolset.Firewall.wixext/$version"
+          $extension = Get-ChildItem "$env:USERPROFILE\.wix\extensions\WixToolset.Firewall.wixext\$version" -Recurse -Filter WixToolset.Firewall.wixext.dll | Select-Object -First 1
+          if (-not $extension) { throw "the firewall extension $version is not in the WiX cache" }
+          "SIMI_WIX=D:\wix\wix.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SIMI_WIX_FIREWALL=$($extension.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Make and trust a test code signing certificate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Simi GCS CI test' -CertStoreLocation Cert:\CurrentUser\My -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(2)
+          $cer = Join-Path $env:RUNNER_TEMP 'simi-ci.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          "SIMI_SIGN_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Builder tests with signtool and WiX
+        run: cargo test -p simi-installer --test build -- --include-ignored
+      - name: Copy the VC++ runtime and OpenMP DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          if (-not $redist) { throw "no VC++ redist under $vs" }
+          New-Item -ItemType Directory -Force $env:SIMI_VC | Out-Null
+          Copy-Item "$($redist.FullName)\x64\Microsoft.VC*.CRT\*.dll", "$($redist.FullName)\x64\Microsoft.VC*.OpenMP\*.dll" $env:SIMI_VC
+          Get-ChildItem $env:SIMI_VC | ForEach-Object { $_.Name }
+      - uses: actions/cache@v4
+        with:
+          path: D:\simi-cache
+          key: installer-payload-${{ hashFiles('deploy/windows/installer/payload.toml', 'deploy/windows/*.version') }}
+      - name: Fetch the pinned payload
+        run: D:\target\release\simi-installer.exe fetch --cache ${{ env.SIMI_CACHE }}
+      - name: Build the signed release
+        run: >-
+          D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_VERSION }}
+          --bins D:\target\release --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
+          --vc-redist ${{ env.SIMI_VC }} --sign ${{ env.SIMI_SIGN_THUMBPRINT }} --out ${{ env.SIMI_OUT }}
+      - name: Install, maintain and uninstall on the clean runner
+        env:
+          SIMI_INSTALL_CLEAN_VM: "1"
+          SIMI_RELEASE_DIR: ${{ env.SIMI_OUT }}\simi-gcs-${{ env.SIMI_VERSION }}-x64
+        run: cargo test -p simi-installer --test install_clean_vm -- --ignored --nocapture
+      - name: Collect the install logs
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\simi-logs | Out-Null
+          Copy-Item "$env:TEMP\simi-*.log" D:\simi-logs -ErrorAction SilentlyContinue
+          Copy-Item "C:\Program Files\Simi GCS\logs\*" D:\simi-logs -ErrorAction SilentlyContinue
+          Get-ChildItem D:\simi-logs | ForEach-Object { $_.Name }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: install-clean-vm-logs
+          path: D:\simi-logs
+          if-no-files-found: ignore
