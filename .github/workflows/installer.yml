@@ -41,6 +41,11 @@ jobs:
   install_clean_vm:
     runs-on: windows-2025
     timeout-minutes: 180
+    # The tests and the builder start Windows PowerShell; under a pwsh step it would inherit
+    # pwsh's PSModulePath and fail to load Get-AuthenticodeSignature and Add-Type.
+    defaults:
+      run:
+        shell: cmd
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
@@ -58,6 +63,7 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Build the GCS web app
         working-directory: web
+        shell: pwsh
         run: |
           pnpm install --frozen-lockfile
           pnpm build
