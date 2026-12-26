@@ -9,6 +9,7 @@ pub mod install_token;
 pub mod listener;
 pub mod model_files;
 pub mod network;
+pub mod quit_check;
 pub mod removable;
 pub mod restore;
 pub mod retention;

@@ -1,9 +1,9 @@
 //! `cargo xtask guard-sites` (G5-30, spec appendix B rows B1 to B4 of the design).
 //!
 //! The fixture `tests/fixtures/guard-sites/clean` is a small workspace that passes: an `ops-api`
-//! with four sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
+//! with three sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
 //! in a test target, one in a `#[cfg(test)]` module), `AssistantCardExecute` tested through a
-//! `#[path]` module and never called (delegated), `ShellQuit` neither (pending).
+//! `#[path]` module and never called (delegated).
 //! Each case copies it, changes one thing, and expects the refusal that thing earns.
 
 use std::collections::BTreeSet;
@@ -186,15 +186,10 @@ fn guard_sites_real_repo_passes() {
 
     for (site, line) in &lines {
         match site.as_str() {
-            "ShellQuit" => {
-                assert_eq!(line.matches("pending G8-05").count(), 2, "{line}");
-            }
             "AssistantCardExecute" => {
                 assert!(line.contains("delegated"), "{line}");
-                assert!(!line.contains("pending"), "{line}");
             }
             _ => {
-                assert!(!line.contains("pending"), "{line}");
                 assert!(!line.contains("delegated"), "{line}");
             }
         }
@@ -287,33 +282,6 @@ pub mod params;
         )
     };
 
-    refused(
-        "stale-pending-test",
-        &[(
-            "pilot/tests/shell.rs",
-            Some(
-                "use ops_api::guard::{ArmedGuard, GuardSite};
-
-#[test]
-fn b_site_shell_quit() {
-    assert!(ArmedGuard.check(GuardSite::ShellQuit));
-}
-",
-            ),
-        )],
-        &["remove ShellQuit from PENDING_TESTS"],
-    );
-
-    let shell = lib("pub fn shell_site() -> GuardSite {
-    GuardSite::ShellQuit
-}
-");
-    refused(
-        "stale-pending-caller",
-        &[("pilot/src/lib.rs", Some(&shell))],
-        &["remove ShellQuit from PENDING_CALLERS"],
-    );
-
     let card = lib("pub fn card_site() -> GuardSite {
     GuardSite::AssistantCardExecute
 }
@@ -325,14 +293,17 @@ fn b_site_shell_quit() {
     );
 
     let guard = fs::read_to_string(clean().join("ops-api/src/guard.rs")).unwrap();
-    let without_shell = guard.replace("    ShellQuit => GuardPolicy::Maintenance,\n", "");
-    assert_ne!(without_shell, guard, "the fixture declares ShellQuit");
+    let without_card = guard.replace(
+        "    AssistantCardExecute => GuardPolicy::Maintenance,\n",
+        "",
+    );
+    assert_ne!(
+        without_card, guard,
+        "the fixture declares AssistantCardExecute"
+    );
     refused(
         "stale-no-site",
-        &[("ops-api/src/guard.rs", Some(&without_shell))],
-        &[
-            "remove ShellQuit from PENDING_TESTS",
-            "remove ShellQuit from PENDING_CALLERS",
-        ],
+        &[("ops-api/src/guard.rs", Some(&without_card))],
+        &["remove AssistantCardExecute from DELEGATED: no such site"],
     );
 }

@@ -1434,6 +1434,72 @@
         ],
         "type": "object"
       },
+      "QuitBlocker": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/HoldReason"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "name",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "QuitCheck": {
+        "description": "The verdict. `confirm` always names a blocker or says the links are settling.",
+        "oneOf": [
+          {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "clear"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "blockers": {
+                "description": "In sysid order.",
+                "items": {
+                  "$ref": "#/components/schemas/QuitBlocker"
+                },
+                "type": "array"
+              },
+              "links_settling": {
+                "type": "boolean"
+              },
+              "verdict": {
+                "enum": [
+                  "confirm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "blockers",
+              "links_settling",
+              "verdict"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ReadyState": {
         "description": "What readiness checks. `ready` is true only when every part is up and the listener serves.",
         "properties": {
@@ -3940,6 +4006,46 @@
           }
         ],
         "summary": "This PC's network adapters and their addresses."
+      }
+    },
+    "/api/platform/v1/quit-check": {
+      "get": {
+        "operationId": "get_quit_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuitCheck"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`quit_check_local_only`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Whether the desktop shell may quit without asking the operator. Loopback peers only."
       }
     },
     "/api/platform/v1/restore": {

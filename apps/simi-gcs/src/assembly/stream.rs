@@ -2524,10 +2524,18 @@ pub(crate) mod tests {
                             ops.manager.vehicle_links(),
                             tokio::time::Instant::now(),
                         ),
-                        name_of: std::sync::Arc::new(|sysid: ops_api::Sysid| {
-                            sysid.get().to_string()
-                        }),
+                        name_of: crate::namer(&registry),
                         listen: std::net::Ipv4Addr::LOCALHOST.into(),
+                    },
+                ),
+                quit_check: &crate::assembly::platform::quit_check::QuitChecker::new(
+                    crate::assembly::platform::quit_check::QuitCheckParts {
+                        guard: ops.guard.clone(),
+                        links: crate::assembly::platform::listener::LinksHeard::new(
+                            ops.manager.vehicle_links(),
+                            tokio::time::Instant::now(),
+                        ),
+                        name_of: crate::namer(&registry),
                     },
                 ),
                 model_files: &crate::assembly::platform::model_files::ModelFiles::new(

@@ -33,6 +33,7 @@ use crate::assembly::platform::health::{Health, ScrapeToken};
 use crate::assembly::platform::inbox::Inbox;
 use crate::assembly::platform::listener::{self, LinksHeard, ListenerState, Stop, WatchedListener};
 use crate::assembly::platform::model_files::{ModelFiles, ModelFilesParts};
+use crate::assembly::platform::quit_check::{QuitCheckParts, QuitChecker};
 use crate::assembly::platform::restore::{self, ApplyOutcome, RestoreParts, Restores};
 use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
@@ -474,6 +475,11 @@ async fn serve_logged(
         name_of: namer(&registry),
         listen: config.listen,
     });
+    let quit_check = QuitChecker::new(QuitCheckParts {
+        guard: ops.guard.clone(),
+        links: LinksHeard::new(ops.manager.vehicle_links(), links_since),
+        name_of: namer(&registry),
+    });
     let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
@@ -514,6 +520,7 @@ async fn serve_logged(
             exports: &exports,
             restores: &restores,
             upgrade_check: &upgrade_check,
+            quit_check: &quit_check,
             model_files: &model_files,
             host: &host,
             first_run: &first_run,
@@ -1013,6 +1020,11 @@ async fn print_openapi() -> Result<(), Error> {
         name_of: namer(&registry),
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
     });
+    let quit_check = QuitChecker::new(QuitCheckParts {
+        guard: ops.guard.clone(),
+        links: LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now()),
+        name_of: namer(&registry),
+    });
     let model_files = ModelFiles::new(ModelFilesParts::product(models.clone()));
     let retention = Retention::open(RetentionParts {
         backup: backups.facts_port(),
@@ -1071,6 +1083,7 @@ async fn print_openapi() -> Result<(), Error> {
             exports: &exports,
             restores: &restores,
             upgrade_check: &upgrade_check,
+            quit_check: &quit_check,
             model_files: &model_files,
             host: &host,
             first_run: &first_run,

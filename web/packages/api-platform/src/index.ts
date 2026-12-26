@@ -404,6 +404,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/quit-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the desktop shell may quit without asking the operator. Loopback peers only. */
+        get: operations["get_quit_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/restore": {
         parameters: {
             query?: never;
@@ -1114,6 +1131,23 @@ export interface components {
             /** @description `var/install-token`. */
             path: string;
             state: components["schemas"]["InstallTokenState"];
+        };
+        QuitBlocker: {
+            name: string;
+            reason: components["schemas"]["HoldReason"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @description The verdict. `confirm` always names a blocker or says the links are settling. */
+        QuitCheck: {
+            /** @enum {string} */
+            verdict: "clear";
+        } | {
+            /** @description In sysid order. */
+            blockers: components["schemas"]["QuitBlocker"][];
+            links_settling: boolean;
+            /** @enum {string} */
+            verdict: "confirm";
         };
         /** @description What readiness checks. `ready` is true only when every part is up and the listener serves. */
         ReadyState: {
@@ -2703,6 +2737,50 @@ export interface operations {
             };
             /** @description `adapters_unavailable`: the OS did not list them */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_quit_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuitCheck"];
+                };
+            };
+            /** @description `quit_check_local_only` */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
