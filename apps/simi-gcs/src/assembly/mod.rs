@@ -117,6 +117,8 @@ pub struct Domains<'a> {
     pub exports: &'a platform::backup::export::Exports,
     /// Restores from a kept backup or an uploaded export.
     pub restores: &'a platform::restore::Restores,
+    /// Whether the upgrader may stop the service.
+    pub upgrade_check: &'a platform::upgrade_check::UpgradeChecker,
     /// The desktop shell's quit check.
     pub quit_check: &'a platform::quit_check::QuitChecker,
     /// Model file restores from a removable drive.
@@ -185,6 +187,7 @@ pub fn assemble(
         backups,
         exports,
         restores,
+        upgrade_check,
         quit_check,
         model_files,
         host,
@@ -524,6 +527,10 @@ pub fn assemble(
             platform::backup::export::routes(exports.clone()),
         )
         .nest(PLATFORM_API, platform::restore::routes(restores.clone()))
+        .nest(
+            PLATFORM_API,
+            platform::upgrade_check::routes(upgrade_check.clone()),
+        )
         .nest(
             PLATFORM_API,
             platform::quit_check::routes(quit_check.clone()),

@@ -1,0 +1,147 @@
+name: upgrader
+
+on:
+  pull_request:
+    paths:
+      - "deploy/windows/upgrader/**"
+      - "apps/simi-gcs/src/assembly/platform/upgrade_check.rs"
+      - ".github/workflows/upgrader.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/windows/upgrader/**"
+      - "apps/simi-gcs/src/assembly/platform/upgrade_check.rs"
+      - ".github/workflows/upgrader.yml"
+  schedule:
+    - cron: "0 20 * * *" # 05:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TARGET_DIR: D:\target
+  SIMI_CACHE: D:\simi-cache
+  SIMI_VC: D:\simi-vc
+  SIMI_N: "0.0.1"
+  SIMI_N1: "0.0.2"
+
+jobs:
+  # The fresh hosted runner is the GCS PC (design G8-06 V1-V5). N is the default build; N+1
+  # carries the `upgrade-probe` migration, which fails once the test pre-creates its table.
+  upgrade_rollback_on_migration_failure:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    # The upgrader starts Windows PowerShell for Get-Acl; under a pwsh step it would inherit
+    # pwsh's PSModulePath and fail to load it.
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> D:\\target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the GCS web app
+        working-directory: web
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build release N's binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p simi-gcs -p simi-gcs-shell -p simi-predictor -p simi-installer
+          if ($LASTEXITCODE -ne 0) { throw "cargo build exited $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force D:\bins-n | Out-Null
+          Copy-Item D:\target\release\simi-gcs.exe, D:\target\release\simi-gcs-shell.exe, D:\target\release\simi-predictor.exe D:\bins-n
+      - name: Build release N+1's server with the upgrade probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p simi-gcs --features upgrade-probe
+          if ($LASTEXITCODE -ne 0) { throw "cargo build exited $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force D:\bins-n1 | Out-Null
+          Copy-Item D:\target\release\simi-gcs.exe, D:\bins-n\simi-gcs-shell.exe, D:\bins-n\simi-predictor.exe D:\bins-n1
+      - name: Install WiX and its firewall and util extensions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content deploy/windows/installer/dotnet-tools.json | ConvertFrom-Json).tools.wix.version
+          dotnet tool install wix --version $version --tool-path D:\wix
+          "SIMI_WIX=D:\wix\wix.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($pair in @(@('WixToolset.Firewall.wixext', 'SIMI_WIX_FIREWALL'), @('WixToolset.Util.wixext', 'SIMI_WIX_UTIL'))) {
+            $id, $variable = $pair
+            D:\wix\wix.exe extension add -g "$id/$version"
+            if ($LASTEXITCODE -ne 0) { throw "wix extension add $id/$version exited $LASTEXITCODE" }
+            $extension = Get-ChildItem "$env:USERPROFILE\.wix\extensions\$id\$version" -Recurse -Filter "$id.dll" | Select-Object -First 1
+            if (-not $extension) { throw "the extension $id $version is not in the WiX cache" }
+            "$variable=$($extension.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+      - name: Copy the VC++ runtime and OpenMP DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          if (-not $redist) { throw "no VC++ redist under $vs" }
+          New-Item -ItemType Directory -Force $env:SIMI_VC | Out-Null
+          Copy-Item "$($redist.FullName)\x64\Microsoft.VC*.CRT\*.dll", "$($redist.FullName)\x64\Microsoft.VC*.OpenMP\*.dll" $env:SIMI_VC
+      - uses: actions/cache@v4
+        with:
+          path: D:\simi-cache
+          key: installer-payload-${{ hashFiles('deploy/windows/installer/payload.toml', 'deploy/windows/*.version') }}
+      - name: Fetch the pinned payload
+        run: D:\target\release\simi-installer.exe fetch --cache ${{ env.SIMI_CACHE }}
+      - name: Build releases N and N+1
+        run: >-
+          D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_N }}
+          --bins D:\bins-n --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
+          --vc-redist ${{ env.SIMI_VC }} --out D:\simi-release-n &&
+          D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_N1 }}
+          --bins D:\bins-n1 --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
+          --vc-redist ${{ env.SIMI_VC }} --out D:\simi-release-n1
+      # The scenario polls without its own bound; a stuck step ends here, not at the job limit.
+      - name: Upgrade, roll back on a failed migration, upgrade again
+        timeout-minutes: 90
+        env:
+          SIMI_UPGRADE_VM: "1"
+          SIMI_UPGRADE_N: D:\simi-release-n\simi-gcs-${{ env.SIMI_N }}-x64
+          SIMI_UPGRADE_N1: D:\simi-release-n1\simi-gcs-${{ env.SIMI_N1 }}-x64
+        run: cargo test -p simi-upgrader --test upgrade_vm -- --ignored --nocapture
+      - name: Collect the upgrade logs
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\simi-logs | Out-Null
+          $upgrade = 'C:\Program Files\Simi GCS\var\upgrade'
+          Copy-Item "$upgrade\last.json", "$upgrade\journal.json" D:\simi-logs -ErrorAction SilentlyContinue
+          Get-ChildItem $upgrade -Recurse -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path D:\simi-logs ($_.Directory.Name + '-' + $_.Name))
+          }
+          Copy-Item "C:\Program Files\Simi GCS\logs\*" D:\simi-logs -ErrorAction SilentlyContinue
+          Get-ChildItem D:\simi-logs | ForEach-Object { $_.Name }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: upgrade-rollback-logs
+          path: D:\simi-logs
+          if-no-files-found: ignore

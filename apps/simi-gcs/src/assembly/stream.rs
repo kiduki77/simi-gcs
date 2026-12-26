@@ -2517,6 +2517,17 @@ pub(crate) mod tests {
                         &accounts,
                     ),
                 ),
+                upgrade_check: &crate::assembly::platform::upgrade_check::UpgradeChecker::new(
+                    crate::assembly::platform::upgrade_check::UpgradeCheckParts {
+                        guard: ops.guard.clone(),
+                        links: crate::assembly::platform::listener::LinksHeard::new(
+                            ops.manager.vehicle_links(),
+                            tokio::time::Instant::now(),
+                        ),
+                        name_of: crate::namer(&registry),
+                        listen: std::net::Ipv4Addr::LOCALHOST.into(),
+                    },
+                ),
                 quit_check: &crate::assembly::platform::quit_check::QuitChecker::new(
                     crate::assembly::platform::quit_check::QuitCheckParts {
                         guard: ops.guard.clone(),

@@ -1,9 +1,9 @@
 //! `cargo xtask guard-sites` (G5-30, spec appendix B rows B1 to B4 of the design).
 //!
 //! The fixture `tests/fixtures/guard-sites/clean` is a small workspace that passes: an `ops-api`
-//! with four sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
+//! with three sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
 //! in a test target, one in a `#[cfg(test)]` module), `AssistantCardExecute` tested through a
-//! `#[path]` module and never called (delegated), and `Upgrade` neither (pending).
+//! `#[path]` module and never called (delegated).
 //! Each case copies it, changes one thing, and expects the refusal that thing earns.
 
 use std::collections::BTreeSet;
@@ -186,15 +186,10 @@ fn guard_sites_real_repo_passes() {
 
     for (site, line) in &lines {
         match site.as_str() {
-            "Upgrade" => {
-                assert_eq!(line.matches("pending G8-06").count(), 2, "{line}");
-            }
             "AssistantCardExecute" => {
                 assert!(line.contains("delegated"), "{line}");
-                assert!(!line.contains("pending"), "{line}");
             }
             _ => {
-                assert!(!line.contains("pending"), "{line}");
                 assert!(!line.contains("delegated"), "{line}");
             }
         }
@@ -287,33 +282,6 @@ pub mod params;
         )
     };
 
-    refused(
-        "stale-pending-test",
-        &[(
-            "pilot/tests/upgrade.rs",
-            Some(
-                "use ops_api::guard::{ArmedGuard, GuardSite};
-
-#[test]
-fn b_site_upgrade() {
-    assert!(ArmedGuard.check(GuardSite::Upgrade));
-}
-",
-            ),
-        )],
-        &["remove Upgrade from PENDING_TESTS"],
-    );
-
-    let upgrade = lib("pub fn upgrade_site() -> GuardSite {
-    GuardSite::Upgrade
-}
-");
-    refused(
-        "stale-pending-caller",
-        &[("pilot/src/lib.rs", Some(&upgrade))],
-        &["remove Upgrade from PENDING_CALLERS"],
-    );
-
     let card = lib("pub fn card_site() -> GuardSite {
     GuardSite::AssistantCardExecute
 }
@@ -325,14 +293,17 @@ fn b_site_upgrade() {
     );
 
     let guard = fs::read_to_string(clean().join("ops-api/src/guard.rs")).unwrap();
-    let without_upgrade = guard.replace("    Upgrade => GuardPolicy::Maintenance,\n", "");
-    assert_ne!(without_upgrade, guard, "the fixture declares Upgrade");
+    let without_card = guard.replace(
+        "    AssistantCardExecute => GuardPolicy::Maintenance,\n",
+        "",
+    );
+    assert_ne!(
+        without_card, guard,
+        "the fixture declares AssistantCardExecute"
+    );
     refused(
         "stale-no-site",
-        &[("ops-api/src/guard.rs", Some(&without_upgrade))],
-        &[
-            "remove Upgrade from PENDING_TESTS",
-            "remove Upgrade from PENDING_CALLERS",
-        ],
+        &[("ops-api/src/guard.rs", Some(&without_card))],
+        &["remove AssistantCardExecute from DELEGATED: no such site"],
     );
 }

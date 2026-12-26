@@ -1,6 +1,6 @@
 # CI 작업 규칙
 
-- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`, `predictor.yml`, `installer.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
+- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`, `predictor.yml`, `installer.yml`, `upgrader.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업도 모든 PR, `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`)에서 돈다. 저장소가 공개라 Actions 시간 제한이 없다.
@@ -39,6 +39,9 @@
   - runner에서 시험용 코드 서명 인증서를 만들어 `LocalMachine\Root`와 `TrustedPublisher`에 넣는다. 외부 시간 도장 서버는 부르지 않는다.
   - `--include-ignored`로 builder의 서명 시험(B6, B11)을 돈다. 그 뒤 `simi-installer fetch`가 고정한 archive를 받고(Actions 캐시, 열쇠는 `payload.toml`과 `deploy/windows/*.version`), `simi-installer build`가 서명한 release를 `D:`에 만든다.
   - 마지막으로 `install_clean_vm` 시험이 그 release를 설치하고 수리, 제거, 다시 설치까지 차례로 본다. 서비스와 방화벽 규칙을 설치하므로 개발 PC에서는 돌리지 않는다. 실패하면 `msiexec` 기록과 `logs/`를 artifact로 올린다.
+- `upgrader.yml`은 `windows-2025`에서 작업 `upgrade_rollback_on_migration_failure` 하나를 돈다(G8-06). `deploy/windows/upgrader/**`, `apps/simi-gcs/src/assembly/platform/upgrade_check.rs`, 이 workflow를 바꾼 PR과 `main` push, 매일 밤(05:00 KST), 수동 실행에서 돈다. 제한 시간은 240분이다.
+  - `installer.yml`처럼 갓 뜬 hosted runner를 GCS PC로 쓴다. 서명 없이 `ci` release 둘을 만든다. N `0.0.1`은 기본 기능, N+1 `0.0.2`는 `simi-gcs`의 기능 `upgrade-probe`로 빌드한다. 이 기능은 마이그레이션 하나를 더하고, 시험이 그 표를 미리 만들어 두면 N+1의 시작이 실패한다.
+  - `SIMI_UPGRADE_VM=1`과 두 release 폴더를 주고 `upgrade_vm` 시험을 `--ignored`로 돈다. N 설치, 깨진 cab 거부, 실패한 마이그레이션에서 N으로 되돌림, 실패를 뺀 뒤 N+1로 올림, 같은 판 거부를 차례로 본다. 서비스를 설치하므로 개발 PC에서는 돌리지 않는다. 실패하면 `var\upgrade`의 기록과 `logs/`를 artifact로 올린다.
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
 - 로컬에서는 같은 명령을 그대로 돌린다. `cargo xtask <gen|graph>`는 `.cargo/config.toml`의 별칭이다.
