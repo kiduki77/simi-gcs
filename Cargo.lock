@@ -5247,6 +5247,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "simi-upgrader"
+version = "0.0.0"
+dependencies = [
+ "fs4",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simi-store",
+ "tempfile",
+ "tokio",
+ "windows-service",
+]
+
+[[package]]
 name = "simi-win"
 version = "0.0.0"
 dependencies = [

@@ -21,10 +21,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage: cargo xtask guard-sites [--manifest-path <Cargo.toml>]";
 
-/// Sites whose `b_site_*` test arrives with the unit named.
-const PENDING_TESTS: &[(&str, &str)] = &[("Upgrade", "G8-06")];
-/// Sites whose product caller arrives with the unit named.
-const PENDING_CALLERS: &[(&str, &str)] = &[("Upgrade", "G8-06")];
 /// Sites checked by a caller that receives the site from elsewhere, so no product code names
 /// them: the assistant's card execution passes the site its card carries.
 const DELEGATED: &[&str] = &["AssistantCardExecute"];
@@ -537,26 +533,15 @@ fn walk(manifest_path: &Path) -> Result<(Vec<Site>, Found)> {
     Ok((sites, walk.found))
 }
 
-fn pending(list: &[(&str, &'static str)], site: &str) -> Option<&'static str> {
-    list.iter()
-        .find(|(name, _)| *name == site)
-        .map(|(_, unit)| *unit)
-}
-
 /// One line per site for stdout, and the problems for stderr.
 fn judge(sites: &[Site], found: &Found) -> (Vec<String>, Vec<String>) {
     let mut lines = Vec::new();
     let mut problems = Vec::new();
     for site in sites {
         let name = site.name.as_str();
-        let test = match (found.tests.get(name), pending(PENDING_TESTS, name)) {
-            (Some(location), Some(_)) => {
-                problems.push(format!("remove {name} from PENDING_TESTS"));
-                location.to_string()
-            }
-            (Some(location), None) => location.to_string(),
-            (None, Some(unit)) => format!("pending {unit}"),
-            (None, None) => {
+        let test = match found.tests.get(name) {
+            Some(location) => location.to_string(),
+            None => {
                 problems.push(format!(
                     "{name} has no live test: no `fn {TEST_PREFIX}{}` with a test attribute \
                      and no #[ignore] in any target",
@@ -566,19 +551,14 @@ fn judge(sites: &[Site], found: &Found) -> (Vec<String>, Vec<String>) {
             }
         };
         let delegated = DELEGATED.contains(&name);
-        let caller = match (found.callers.get(name), pending(PENDING_CALLERS, name)) {
-            (Some(location), Some(_)) => {
-                problems.push(format!("remove {name} from PENDING_CALLERS"));
-                location.to_string()
-            }
-            (Some(location), None) if delegated => {
+        let caller = match found.callers.get(name) {
+            Some(location) if delegated => {
                 problems.push(format!("remove {name} from DELEGATED"));
                 location.to_string()
             }
-            (Some(location), None) => location.to_string(),
-            (None, Some(unit)) => format!("pending {unit}"),
-            (None, None) if delegated => "delegated".to_owned(),
-            (None, None) => {
+            Some(location) => location.to_string(),
+            None if delegated => "delegated".to_owned(),
+            None => {
                 problems.push(format!(
                     "{name} has no product caller: no `{GUARD_ENUM}::{name}` outside \
                      #[cfg(test)] in any lib or bin target"
@@ -593,22 +573,9 @@ fn judge(sites: &[Site], found: &Found) -> (Vec<String>, Vec<String>) {
     }
 
     let declared: BTreeSet<&str> = sites.iter().map(|site| site.name.as_str()).collect();
-    let lists: [(&str, Vec<&str>); 3] = [
-        (
-            "PENDING_TESTS",
-            PENDING_TESTS.iter().map(|(name, _)| *name).collect(),
-        ),
-        (
-            "PENDING_CALLERS",
-            PENDING_CALLERS.iter().map(|(name, _)| *name).collect(),
-        ),
-        ("DELEGATED", DELEGATED.to_vec()),
-    ];
-    for (list, names) in lists {
-        for name in names {
-            if !declared.contains(name) {
-                problems.push(format!("remove {name} from {list}: no such site"));
-            }
+    for name in DELEGATED {
+        if !declared.contains(name) {
+            problems.push(format!("remove {name} from DELEGATED: no such site"));
         }
     }
     (lines, problems)

@@ -37,6 +37,7 @@ use crate::assembly::platform::quit_check::{QuitCheckParts, QuitChecker};
 use crate::assembly::platform::restore::{self, ApplyOutcome, RestoreParts, Restores};
 use crate::assembly::platform::retention::{Retention, RetentionParts};
 use crate::assembly::platform::system_check::{PortRole, Protocol, WatchedPort};
+use crate::assembly::platform::upgrade_check::{UpgradeCheckParts, UpgradeChecker};
 use crate::assembly::sim_host::{SimHost, SimHostParts, SimMedia};
 use crate::assembly::studio_link::{self, StudioLink};
 use crate::assembly::{AllowedHosts, Domains};
@@ -85,6 +86,8 @@ pub(crate) const MIGRATIONS: &[MigrationSet] = &[
     assembly::platform::retention::MIGRATIONS,
     assembly::platform::backup::MIGRATIONS,
     assembly::platform::inbox::MIGRATIONS,
+    #[cfg(feature = "upgrade-probe")]
+    assembly::platform::upgrade_check::PROBE_MIGRATIONS,
 ];
 
 /// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still
@@ -466,6 +469,12 @@ async fn serve_logged(
         restart,
         &accounts,
     ));
+    let upgrade_check = UpgradeChecker::new(UpgradeCheckParts {
+        guard: ops.guard.clone(),
+        links: LinksHeard::new(ops.manager.vehicle_links(), links_since),
+        name_of: namer(&registry),
+        listen: config.listen,
+    });
     let quit_check = QuitChecker::new(QuitCheckParts {
         guard: ops.guard.clone(),
         links: LinksHeard::new(ops.manager.vehicle_links(), links_since),
@@ -510,6 +519,7 @@ async fn serve_logged(
             backups: &backups,
             exports: &exports,
             restores: &restores,
+            upgrade_check: &upgrade_check,
             quit_check: &quit_check,
             model_files: &model_files,
             host: &host,
@@ -1004,6 +1014,12 @@ async fn print_openapi() -> Result<(), Error> {
         RestartRequest::new().0,
         &accounts,
     ));
+    let upgrade_check = UpgradeChecker::new(UpgradeCheckParts {
+        guard: ops.guard.clone(),
+        links: LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now()),
+        name_of: namer(&registry),
+        listen: std::net::Ipv4Addr::LOCALHOST.into(),
+    });
     let quit_check = QuitChecker::new(QuitCheckParts {
         guard: ops.guard.clone(),
         links: LinksHeard::new(ops.manager.vehicle_links(), tokio::time::Instant::now()),
@@ -1066,6 +1082,7 @@ async fn print_openapi() -> Result<(), Error> {
             backups: &backups,
             exports: &exports,
             restores: &restores,
+            upgrade_check: &upgrade_check,
             quit_check: &quit_check,
             model_files: &model_files,
             host: &host,

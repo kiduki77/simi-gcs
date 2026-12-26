@@ -20,7 +20,6 @@ guard_sites! {
     FenceUpload => GuardPolicy::Maintenance,
     ParamWrite => GuardPolicy::Maintenance,
     AssistantCardExecute => GuardPolicy::Maintenance,
-    Upgrade => GuardPolicy::Maintenance,
 }
 
 pub struct ArmedGuard;
