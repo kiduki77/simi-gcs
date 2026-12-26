@@ -1,5 +1,5 @@
 //! The [`Host`] of a real GCS PC: the SCM through `windows-service` and `sc.exe`, `msiexec`, a
-//! plain HTTP/1.1 client for the GCS's loopback listener, `icacls` and `Get-Acl`.
+//! plain HTTP/1.1 client for the GCS's loopback listener, and `Set-Acl` and `Get-Acl`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -72,6 +72,30 @@ fn run(program: &str, raw: &str) -> Result<std::process::Output, HostError> {
         .raw_arg(raw)
         .output()
         .map_err(|error| failed(format!("{program}: {error}")))
+}
+
+/// Owner and group Administrators; SYSTEM and Administrators full, inherited, nobody else.
+const PRIVATE_SDDL: &str = "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// A PowerShell single-quoted literal.
+fn literal(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
+}
+
+/// Runs `script` in Windows PowerShell and gives its trimmed standard output.
+fn powershell(script: &str) -> Result<String, HostError> {
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|error| failed(format!("powershell: {error}")))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(failed(format!(
+            "powershell: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
 }
 
 fn quoted(path: &Path) -> String {
@@ -294,43 +318,25 @@ impl Host for WindowsHost {
     }
 
     fn protect_dir(&mut self, dir: &Path) -> Result<(), HostError> {
-        for raw in [
-            format!("{} /setowner *S-1-5-32-544 /q", quoted(dir)),
-            format!(
-                "{} /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /q",
-                quoted(dir)
-            ),
-        ] {
-            let output = run("icacls.exe", &raw)?;
-            if !output.status.success() {
-                return Err(failed(format!(
-                    "icacls {raw}: {}",
-                    String::from_utf8_lossy(&output.stdout).trim()
-                )));
-            }
-        }
-        Ok(())
+        // One Set-Acl writes the owner and the whole protected DACL. `icacls /inheritance:r`
+        // with `/grant:r` left the service SID's inherited entry in as an explicit one on the
+        // runner (2026-12-27).
+        powershell(&format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $acl = New-Object System.Security.AccessControl.DirectorySecurity; \
+             $acl.SetSecurityDescriptorSddlForm('{PRIVATE_SDDL}'); \
+             Set-Acl -LiteralPath {} -AclObject $acl",
+            literal(dir)
+        ))
+        .map(|_| ())
     }
 
     fn dir_sddl(&mut self, dir: &Path) -> Result<String, HostError> {
-        let literal = dir.display().to_string().replace('\'', "''");
-        let output = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("(Get-Acl -LiteralPath '{literal}').Sddl"),
-            ])
-            .output()
-            .map_err(|error| failed(format!("powershell: {error}")))?;
-        let sddl = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if output.status.success() && !sddl.is_empty() {
-            Ok(sddl)
+        let sddl = powershell(&format!("(Get-Acl -LiteralPath {}).Sddl", literal(dir)))?;
+        if sddl.is_empty() {
+            Err(failed("Get-Acl printed no SDDL"))
         } else {
-            Err(failed(format!(
-                "Get-Acl: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )))
+            Ok(sddl)
         }
     }
 
