@@ -23,6 +23,11 @@ dev = []
 allow = []
 dev = []
 
+# Windows 호출 가운데 안전한 crate가 주지 않는 것. workspace에서 unsafe를 쓰는 하나뿐인 crate다(선호 37, G8-04).
+[simi-win]
+allow = []
+dev = []
+
 # var/gcs-secrets.json의 하나뿐인 주인. 비밀을 두는 영역 crate와 조립 코드가 이것에 기댄다(G3-05).
 [simi-secrets]
 allow = []
@@ -123,7 +128,7 @@ allow = ["ops-api", "simi-wire", "simi-store", "simi-http"]
 dev = ["simi-identity"]
 
 [assistant]
-allow = ["cli-sandbox", "simi-store", "simi-http", "simi-secrets"]
+allow = ["cli-sandbox", "simi-store", "simi-http", "simi-secrets", "simi-win"]
 dev = []
 
 [xtask]

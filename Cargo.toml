@@ -31,6 +31,7 @@ members = [
     "crates/simi-mavlink",
     "crates/simi-secrets",
     "crates/simi-store",
+    "crates/simi-win",
     "crates/simi-wire",
     "crates/world-api",
     "deploy/windows/installer",

@@ -6,6 +6,8 @@ on:
       - "deploy/windows/**"
       - "apps/simi-gcs/src/main.rs"
       - "apps/simi-gcs/src/service.rs"
+      - "crates/simi-win/**"
+      - "crates/assistant/src/shell/**"
       - ".github/workflows/installer.yml"
   push:
     branches: [main]
@@ -13,6 +15,8 @@ on:
       - "deploy/windows/**"
       - "apps/simi-gcs/src/main.rs"
       - "apps/simi-gcs/src/service.rs"
+      - "crates/simi-win/**"
+      - "crates/assistant/src/shell/**"
       - ".github/workflows/installer.yml"
   schedule:
     - cron: "30 19 * * *" # 04:30 KST

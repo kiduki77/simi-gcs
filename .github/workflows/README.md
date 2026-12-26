@@ -34,7 +34,7 @@
   - `deploy/windows/predictor.version`의 판으로 release의 CPU 판 `onnxruntime-linux-x64-<판>.tgz`를 받고, 주석 줄의 sha256과 맞춰 본다. 다르면 작업이 실패한다. 받은 archive는 Actions 캐시에 둔다.
   - 이 기계에는 GPU가 없다. 그래서 도우미는 `no_cuda`로 끝나야 한다. CPU 세션은 `head_parity` 시험이 스스로 만든다. 도우미에는 CPU 세션을 만드는 길이 없다.
   - `head_parity`는 ONNX Runtime이 있어야 해서 `rust.yml`의 nextest `ci` 프로필에서 뺀다(`.config/nextest.toml`).
-- `installer.yml`은 `windows-2025`에서 작업 `install_clean_vm` 하나를 돈다(G8-04). `deploy/windows/**`, `apps/simi-gcs/src/main.rs`, `apps/simi-gcs/src/service.rs`, 이 workflow를 바꾼 PR과 `main` push, 매일 밤(04:30 KST), 수동 실행에서 돈다. 제한 시간은 180분이다.
+- `installer.yml`은 `windows-2025`에서 작업 `install_clean_vm` 하나를 돈다(G8-04). `deploy/windows/**`, `apps/simi-gcs/src/main.rs`, `apps/simi-gcs/src/service.rs`, `crates/simi-win/**`, `crates/assistant/src/shell/**`, 이 workflow를 바꾼 PR과 `main` push, 매일 밤(04:30 KST), 수동 실행에서 돈다. 제한 시간은 180분이다.
   - 갓 뜬 hosted runner를 깨끗한 PC로 쓴다. 웹 앱과 release 바이너리를 빌드하고, `deploy/windows/installer/dotnet-tools.json`에 고정한 WiX와 그 방화벽 확장을 받는다.
   - runner에서 시험용 코드 서명 인증서를 만들어 `LocalMachine\Root`와 `TrustedPublisher`에 넣는다. 외부 시간 도장 서버는 부르지 않는다.
   - `--include-ignored`로 builder의 서명 시험(B6, B11)을 돈다. 그 뒤 `simi-installer fetch`가 고정한 archive를 받고(Actions 캐시, 열쇠는 `payload.toml`과 `deploy/windows/*.version`), `simi-installer build`가 서명한 release를 `D:`에 만든다.
