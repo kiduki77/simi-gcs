@@ -33,6 +33,7 @@ members = [
     "crates/simi-store",
     "crates/simi-wire",
     "crates/world-api",
+    "deploy/windows/installer",
     "xtask",
 ]
 

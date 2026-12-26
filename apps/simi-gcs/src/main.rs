@@ -99,6 +99,8 @@ enum Command {
     Serve { root: PathBuf },
     ResetPassword { username: String, root: PathBuf },
     OpenApi,
+    Service { root: PathBuf },
+    LockCheck { root: PathBuf },
 }
 
 fn parse(args: &[String]) -> Option<Command> {
@@ -120,6 +122,16 @@ fn parse(args: &[String]) -> Option<Command> {
             })
         }
         [command] if command == "openapi" => Some(Command::OpenApi),
+        [command, flag, root] if command == "service" && flag == "--root" => {
+            Some(Command::Service {
+                root: PathBuf::from(root),
+            })
+        }
+        [command, flag, root] if command == "lock-check" && flag == "--root" => {
+            Some(Command::LockCheck {
+                root: PathBuf::from(root),
+            })
+        }
         _ => None,
     }
 }
@@ -136,6 +148,8 @@ async fn run_command() -> ExitCode {
             reset_password(&root, &username).map(|()| Stopped::Done)
         }
         Some(Command::OpenApi) => print_openapi().await.map(|()| Stopped::Done),
+        Some(Command::Service { root }) => todo!("G8-04: SCM entry on {}", root.display()),
+        Some(Command::LockCheck { root }) => todo!("G8-04: lock-check of {}", root.display()),
         None => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

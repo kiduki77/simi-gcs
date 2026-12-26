@@ -139,3 +139,8 @@ dev = ["record-api", "cli-sandbox"]
 [simi-gcs-shell]
 allow = ["cli-sandbox"]
 dev = []
+
+# Windows 설치기 빌더(G8-04). 서버의 고정값 파일을 글로 읽고 workspace crate에 기대지 않는다.
+[simi-installer]
+allow = []
+dev = []
