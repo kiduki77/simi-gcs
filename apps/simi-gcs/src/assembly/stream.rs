@@ -2517,6 +2517,19 @@ pub(crate) mod tests {
                         &accounts,
                     ),
                 ),
+                upgrade_check: &crate::assembly::platform::upgrade_check::UpgradeChecker::new(
+                    crate::assembly::platform::upgrade_check::UpgradeCheckParts {
+                        guard: ops.guard.clone(),
+                        links: crate::assembly::platform::listener::LinksHeard::new(
+                            ops.manager.vehicle_links(),
+                            tokio::time::Instant::now(),
+                        ),
+                        name_of: std::sync::Arc::new(|sysid: ops_api::Sysid| {
+                            sysid.get().to_string()
+                        }),
+                        listen: std::net::Ipv4Addr::LOCALHOST.into(),
+                    },
+                ),
                 model_files: &crate::assembly::platform::model_files::ModelFiles::new(
                     crate::assembly::platform::model_files::ModelFilesParts::product(
                         models.clone(),

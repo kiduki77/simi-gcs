@@ -35,6 +35,7 @@ members = [
     "crates/simi-wire",
     "crates/world-api",
     "deploy/windows/installer",
+    "deploy/windows/upgrader",
     "xtask",
 ]
 

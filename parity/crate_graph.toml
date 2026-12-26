@@ -149,3 +149,8 @@ dev = []
 [simi-installer]
 allow = []
 dev = []
+
+# Simi 판 사이 업그레이드기(G8-06). VACUUM INTO 사본을 simi-store로 뜬다.
+[simi-upgrader]
+allow = ["simi-store"]
+dev = []

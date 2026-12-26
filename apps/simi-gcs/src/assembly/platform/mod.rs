@@ -14,6 +14,7 @@ pub mod restore;
 pub mod retention;
 pub mod settings;
 pub mod system_check;
+pub mod upgrade_check;
 pub mod vworld;
 
 use std::path::{Path, PathBuf};
