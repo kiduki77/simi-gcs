@@ -442,6 +442,10 @@ fn migration_failure_returns_to_n(n: &Release, n1: &Release) {
     assert_eq!(last["outcome"], "rolled_back", "{last}");
     assert_eq!(last["stops_sent"], 1, "{last}");
 
+    let reason = last["params"]["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let events = scm_events(&since);
     let installs: Vec<usize> = events
         .iter()
@@ -451,17 +455,29 @@ fn migration_failure_returns_to_n(n: &Release, n1: &Release) {
         .collect();
     assert!(installs.len() >= 2, "N+1, then N, installed: {events:#?}");
     let (n1_installed, n_reinstalled) = (installs[0], installs[1]);
-    let disabled = events[n1_installed..n_reinstalled]
-        .iter()
-        .position(|event| event.id == 7040)
-        .map(|at| n1_installed + at)
-        .unwrap_or_else(|| panic!("N+1's start type was changed: {events:#?}"));
-    assert!(
-        !events[disabled..n_reinstalled]
+    if reason.starts_with("msi_exit_") {
+        // N+1's own MSI caught the failed start and rolled back (U8): the upgrader never had a
+        // running N+1 to disable, and nothing of N+1 runs after N is back.
+        assert!(
+            !events[n_reinstalled..]
+                .iter()
+                .skip(1)
+                .any(|event| event.id == 7045),
+            "{events:#?}"
+        );
+    } else {
+        let disabled = events[n1_installed..n_reinstalled]
             .iter()
-            .any(ScmEvent::is_running),
-        "no new N+1 process after its start type went disabled: {events:#?}"
-    );
+            .position(|event| event.id == 7040)
+            .map(|at| n1_installed + at)
+            .unwrap_or_else(|| panic!("N+1's start type was changed: {events:#?}"));
+        assert!(
+            !events[disabled..n_reinstalled]
+                .iter()
+                .any(ScmEvent::is_running),
+            "no new N+1 process after its start type went disabled: {events:#?}"
+        );
+    }
 
     wait_running();
     assert_tree_matches(n);
