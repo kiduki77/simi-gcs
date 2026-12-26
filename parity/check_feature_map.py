@@ -2,15 +2,20 @@
 
 사용: python parity/check_feature_map.py <old openapi.json>
 feature_map/*.tsv(기능ID, 메서드, 경로)와 docs/spec/parts/*.md(#### 기능ID)를 대조한다.
+
+사용: python parity/check_feature_map.py --new
+기존 연산마다 새 연산(new_operation)과 그것을 만든 PR(pr)이 있는지 검사한다. 옛 저장소는 읽지 않는다.
 """
 
 import json
 import re
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+FEATURE_MAP = ROOT / "parity" / "feature_map"
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 EXTRA_METHODS = {"WS", "HOOK"}
 
@@ -25,9 +30,9 @@ def openapi_operations(path: Path) -> set[tuple[str, str]]:
     }
 
 
-def mapped_operations() -> dict[tuple[str, str], list[str]]:
+def mapped_operations(feature_map: Path = FEATURE_MAP) -> dict[tuple[str, str], list[str]]:
     owners: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for tsv in sorted((ROOT / "parity" / "feature_map").glob("*.tsv")):
+    for tsv in sorted(feature_map.glob("*.tsv")):
         for lineno, line in enumerate(tsv.read_text(encoding="utf-8").splitlines(), 1):
             if not line.strip():
                 continue
@@ -46,7 +51,25 @@ def spec_feature_ids() -> set[str]:
     return ids
 
 
+@dataclass(frozen=True)
+class NewReport:
+    """What `--new` found. Each problem is `{"code": ..., **params}`."""
+
+    rows: int
+    problems: list[dict]
+
+
+def check_new(root: Path = ROOT) -> NewReport:
+    raise NotImplementedError("G8-07: check_feature_map.py --new")
+
+
+def main_new() -> int:
+    raise NotImplementedError("G8-07: check_feature_map.py --new prints `problems <n>` and one line per problem")
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--new"]:
+        return main_new()
     sys.stdout.reconfigure(encoding="utf-8")
     expected = openapi_operations(Path(sys.argv[1]))
     owners = mapped_operations()

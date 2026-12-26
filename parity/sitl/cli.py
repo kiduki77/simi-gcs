@@ -100,8 +100,8 @@ def selected_stack_names() -> list[str]:
     return [n.strip() for n in raw.split(",") if n.strip()] or stack_names()
 
 
-def load_stack(name: str) -> Stack:
-    path = STACKS_DIR / f"{name}.toml"
+def load_stack(name: str, stacks_dir: Path = STACKS_DIR) -> Stack:
+    path = stacks_dir / f"{name}.toml"
     if not path.is_file():
         raise HarnessError(f"unknown stack {name!r}; stacks are {', '.join(stack_names())}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
