@@ -107,7 +107,9 @@ jobs:
           D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_VERSION }}
           --bins D:\target\release --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
           --vc-redist ${{ env.SIMI_VC }} --sign ${{ env.SIMI_SIGN_THUMBPRINT }} --out ${{ env.SIMI_OUT }}
+      # The scenario polls without its own bound; a stuck step ends here, not at the job limit.
       - name: Install, maintain and uninstall on the clean runner
+        timeout-minutes: 45
         env:
           SIMI_INSTALL_CLEAN_VM: "1"
           SIMI_RELEASE_DIR: ${{ env.SIMI_OUT }}\simi-gcs-${{ env.SIMI_VERSION }}-x64
