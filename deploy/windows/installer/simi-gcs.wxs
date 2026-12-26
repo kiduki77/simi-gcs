@@ -52,7 +52,7 @@
     </ComponentGroup>
 
     <Component Id="Server" Directory="INSTALLDIR" Guid="677398CA-D455-48C3-95DC-E51046DA8F0F">
-      <File Id="SimiGcsExe" Source="!(bindpath.tree)simi-gcs.exe" KeyPath="yes" />
+      <File Id="SimiGcsExe" Name="simi-gcs.exe" Source="!(bindpath.tree)simi-gcs.exe" KeyPath="yes" />
       <ServiceInstall Id="SimiGcsService"
                       Name="SimiGCS"
                       DisplayName="Simi GCS"
@@ -104,7 +104,7 @@
     </Component>
 
     <Component Id="Shell" Directory="INSTALLDIR" Guid="B27940C4-B70D-47C4-B4BB-1295B2959FB9">
-      <File Id="SimiGcsShellExe" Source="!(bindpath.tree)simi-gcs-shell.exe" KeyPath="yes" />
+      <File Id="SimiGcsShellExe" Name="simi-gcs-shell.exe" Source="!(bindpath.tree)simi-gcs-shell.exe" KeyPath="yes" />
     </Component>
 
     <Component Id="ShellAtLogon" Directory="INSTALLDIR" Guid="637846FD-84B9-4C27-BF55-3F3804EE1C8C">
