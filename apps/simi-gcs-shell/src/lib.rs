@@ -7,6 +7,7 @@ pub mod codex_catalog;
 pub mod lifecycle;
 pub mod locator;
 pub mod pipe;
+pub mod quit;
 pub mod runner;
 pub mod services;
 #[cfg(windows)]

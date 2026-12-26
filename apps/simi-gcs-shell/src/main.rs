@@ -15,7 +15,7 @@ fn main() {
 mod shell {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cli_sandbox::bridge::{Allowed, GCS_PORT};
     use simi_gcs_shell::lifecycle::{APP_PATH, Effect, Event, Shell, server_answers};
@@ -24,10 +24,14 @@ mod shell {
         BridgeContext, PIPE_NAME, SERVICE_NAME, create_listener, debug_sddl, pipe_sddl, serve,
         service_sid,
     };
+    use simi_gcs_shell::quit::{
+        OneAnswer, QUIT_PROBE_DEADLINE, QuitDecision, check_quit, probe_finished, quit_prompt,
+    };
     use simi_gcs_shell::runner::{RunContext, sweep_run_dirs};
     use simi_gcs_shell::services::{Pacing, Scm, bring_up};
     use simi_gcs_shell::tray::{self, WINDOW_LABEL};
     use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     use tauri_plugin_notification::NotificationExt;
 
     /// How often the shell looks for the server while it waits.
@@ -44,6 +48,7 @@ mod shell {
                 tray::show_window(app);
             }))
             .plugin(tauri_plugin_notification::init())
+            .plugin(tauri_plugin_dialog::init())
             .setup({
                 let state = Arc::clone(&state);
                 move |app| {
@@ -88,6 +93,10 @@ mod shell {
                         .body(text)
                         .show();
                 }
+                Effect::CheckQuit => {
+                    tauri::async_runtime::spawn(check_before_quit(app.clone(), Arc::clone(state)));
+                }
+                Effect::AskToQuit(decision) => ask_to_quit(app, state, &decision),
                 Effect::Exit => app.exit(0),
             }
         }
@@ -99,6 +108,36 @@ mod shell {
             Err(error) => Event::ServiceFailed(error),
         };
         step(&app, &state, event);
+    }
+
+    async fn check_before_quit(app: AppHandle, state: State) {
+        let deadline = Instant::now() + QUIT_PROBE_DEADLINE;
+        let joined =
+            tauri::async_runtime::spawn_blocking(move || check_quit(GCS_PORT, deadline)).await;
+        step(&app, &state, probe_finished(joined));
+    }
+
+    /// The native quit dialog, in front of the app window when there is one. Closing it, or a
+    /// dialog that never answers, counts as cancel.
+    fn ask_to_quit(app: &AppHandle, state: &State, decision: &QuitDecision) {
+        let answer = OneAnswer::new({
+            let app = app.clone();
+            let state = Arc::clone(state);
+            move |confirmed| step(&app, &state, Event::QuitAnswered { confirmed })
+        });
+        let mut dialog = app
+            .dialog()
+            .message(quit_prompt(decision))
+            .title("Simi GCS 종료")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "종료".to_owned(),
+                "취소".to_owned(),
+            ));
+        if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+            dialog = dialog.parent(&window);
+        }
+        dialog.show(move |confirmed| answer.answer(confirmed));
     }
 
     async fn watch_server(app: AppHandle, state: State) {

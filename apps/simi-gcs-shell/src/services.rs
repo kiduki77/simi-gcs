@@ -1,5 +1,6 @@
 //! The `SimiGCS` service as the shell sees it: its state and a start request. The shell has no
-//! way to stop or pause it; stopping on quit arrives with G8-05 behind `ArmedGuard(ShellQuit)`.
+//! way to stop or pause it. Quitting the shell leaves the service running, so links, failsafes
+//! and recording go on (G8-05).
 
 use std::time::Duration;
 

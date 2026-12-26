@@ -22,9 +22,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "usage: cargo xtask guard-sites [--manifest-path <Cargo.toml>]";
 
 /// Sites whose `b_site_*` test arrives with the unit named.
-const PENDING_TESTS: &[(&str, &str)] = &[("ShellQuit", "G8-05"), ("Upgrade", "G8-06")];
+const PENDING_TESTS: &[(&str, &str)] = &[("Upgrade", "G8-06")];
 /// Sites whose product caller arrives with the unit named.
-const PENDING_CALLERS: &[(&str, &str)] = &[("ShellQuit", "G8-05"), ("Upgrade", "G8-06")];
+const PENDING_CALLERS: &[(&str, &str)] = &[("Upgrade", "G8-06")];
 /// Sites checked by a caller that receives the site from elsewhere, so no product code names
 /// them: the assistant's card execution passes the site its card carries.
 const DELEGATED: &[&str] = &["AssistantCardExecute"];

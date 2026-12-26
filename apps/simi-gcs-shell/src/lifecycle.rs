@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
+use crate::quit::{QuitDecision, QuitProbe, decide_quit};
 use crate::services::ServiceError;
 
 /// How long one look at the server may take.
@@ -25,7 +26,7 @@ pub enum Phase {
     ServerSilent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     ServiceRunning,
     ServiceFailed(ServiceError),
@@ -34,15 +35,34 @@ pub enum Event {
     /// The bridge pipe could not be made: another shell has it, or another process took the name.
     BridgeUnavailable,
     QuitRequested,
+    /// The quit check this quit request started has finished.
+    QuitChecked(QuitProbe),
+    /// The operator answered the quit dialog.
+    QuitAnswered {
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     WatchServer,
+    /// Run the quit check.
+    CheckQuit,
+    /// Show the quit dialog.
+    AskToQuit(QuitDecision),
     OpenApp,
     Tooltip(String),
     Notify(&'static str),
     Exit,
+}
+
+/// Where a quit request is. A check result is taken only while `Checking`, and a dialog answer
+/// only while `Confirming`, so a stale one never closes the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitPhase {
+    Idle,
+    Checking,
+    Confirming,
 }
 
 /// The shell's state.
@@ -50,6 +70,7 @@ pub enum Effect {
 pub struct Shell {
     pub phase: Phase,
     pub bridge: bool,
+    quit: QuitPhase,
 }
 
 impl Default for Shell {
@@ -57,6 +78,7 @@ impl Default for Shell {
         Shell {
             phase: Phase::StartingService,
             bridge: true,
+            quit: QuitPhase::Idle,
         }
     }
 }
@@ -89,7 +111,31 @@ impl Shell {
                 self.bridge = false;
                 effects.push(Effect::Notify(NO_BRIDGE));
             }
-            Event::QuitRequested => return vec![Effect::Exit],
+            Event::QuitRequested => {
+                if self.quit == QuitPhase::Idle {
+                    self.quit = QuitPhase::Checking;
+                    effects.push(Effect::CheckQuit);
+                }
+            }
+            Event::QuitChecked(probe) => {
+                if self.quit == QuitPhase::Checking {
+                    match decide_quit(probe) {
+                        QuitDecision::QuitNow => return vec![Effect::Exit],
+                        decision => {
+                            self.quit = QuitPhase::Confirming;
+                            effects.push(Effect::AskToQuit(decision));
+                        }
+                    }
+                }
+            }
+            Event::QuitAnswered { confirmed } => {
+                if self.quit == QuitPhase::Confirming {
+                    if confirmed {
+                        return vec![Effect::Exit];
+                    }
+                    self.quit = QuitPhase::Idle;
+                }
+            }
         }
         effects.push(Effect::Tooltip(self.tooltip()));
         effects
@@ -103,14 +149,20 @@ impl Shell {
             Phase::ServiceFailed(error) => service_text(error),
             Phase::ServerSilent => SERVER_SILENT,
         };
-        if self.bridge {
-            format!("Simi GCS\n{phase}")
-        } else {
-            format!("Simi GCS\n{phase}\n{NO_BRIDGE}")
+        let mut text = format!("Simi GCS\n{phase}");
+        if !self.bridge {
+            text.push('\n');
+            text.push_str(NO_BRIDGE);
         }
+        if self.quit == QuitPhase::Checking {
+            text.push('\n');
+            text.push_str(QUITTING);
+        }
+        text
     }
 }
 
+const QUITTING: &str = "종료하기 전에 기체 상태를 확인하는 중입니다.";
 const SERVER_SILENT: &str = "GCS 서버가 응답하지 않습니다. 서비스 로그를 확인하세요.";
 const NO_BRIDGE: &str =
     "AI 도우미 연결을 열지 못했습니다. 이 PC에서 다른 셸이 이미 실행 중일 수 있습니다.";
@@ -148,19 +200,61 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::quit::{QuitAnswer, QuitBlocker, QuitReason};
     use crate::services::tests::{Call, FakeScm, OnStart};
     use crate::services::{Pacing, RunState, bring_up};
 
+    fn without_tooltips(effects: Vec<Effect>) -> Vec<Effect> {
+        effects
+            .into_iter()
+            .filter(|effect| !matches!(effect, Effect::Tooltip(_)))
+            .collect()
+    }
+
+    /// G8-05 H7, invariant I2: a confirmed quit and a clear quit add no call to the SCM.
     #[tokio::test(start_paused = true)]
     async fn quit_never_stops_the_service() {
-        for state in [RunState::Stopped, RunState::Running, RunState::StartPending] {
+        let armed = QuitProbe::Answered(QuitAnswer::Confirm {
+            blockers: vec![QuitBlocker {
+                sysid: 2,
+                name: "정찰2".to_owned(),
+                reason: QuitReason::Armed,
+            }],
+            links_settling: false,
+        });
+        let clear = QuitProbe::Answered(QuitAnswer::Clear);
+        for (state, probe, asks) in [
+            (RunState::Stopped, armed.clone(), true),
+            (RunState::Running, armed, true),
+            (RunState::StartPending, clear.clone(), false),
+            (RunState::Running, clear, false),
+        ] {
             let scm = FakeScm::new(Ok(state), OnStart::Runs);
             let mut shell = Shell::default();
             bring_up(&scm, Pacing::PRODUCT).await.unwrap();
             shell.step(Event::ServiceRunning);
             shell.step(Event::ServerAnswered);
             let before = scm.calls();
-            assert_eq!(shell.step(Event::QuitRequested), [Effect::Exit]);
+            assert_eq!(
+                without_tooltips(shell.step(Event::QuitRequested)),
+                [Effect::CheckQuit]
+            );
+            let checked = without_tooltips(shell.step(Event::QuitChecked(probe)));
+            if asks {
+                assert!(
+                    matches!(
+                        checked[..],
+                        [Effect::AskToQuit(QuitDecision::Confirm { .. })]
+                    ),
+                    "{checked:?}"
+                );
+                assert_eq!(
+                    without_tooltips(shell.step(Event::QuitAnswered { confirmed: true })),
+                    [Effect::Exit]
+                );
+            } else {
+                assert_eq!(checked, [Effect::Exit]);
+            }
             assert_eq!(
                 scm.calls(),
                 before,
