@@ -52,3 +52,9 @@ drone = "tests/vectors-geo.json"
 sha256 = "e193fde40ad94d8515f048872616857f4f05845f47dfcbd144025701417b4b62"
 dir = "crates/cli-sandbox/vectors"
 gcs = "deploy/windows/desktop_app/shell/tests/fixtures/assistant_bridge_vectors.json"
+
+# Native Windows SITL for parity/sitl/stacks/windows-ardupilot.toml (release.yml). Never in [images]:
+# sitl-e2e.yml pulls every [images] value. ArduCopter is built under Cygwin from this ArduPilot tag,
+# the release the `ardupilot` image runs.
+[native.ardupilot]
+tag = "Copter-4.5.7"
