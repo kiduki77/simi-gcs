@@ -152,19 +152,28 @@ fn service_definition() {
     assert_eq!(arguments, r#"service --root "[INSTALLDIR].""#);
     assert!(!arguments.contains("\\\""), "{arguments}");
 
-    let failure = children(service, "ServiceConfigFailureActions");
-    assert_eq!(failure.len(), 1, "failure actions under the service");
-    assert_eq!(attr(failure[0], "ResetPeriod"), Some("86400"));
-    let actions: Vec<(Option<&str>, Option<&str>)> = children(failure[0], "Failure")
-        .into_iter()
-        .map(|action| (attr(action, "Action"), attr(action, "Delay")))
-        .collect();
-    assert_eq!(
-        actions,
-        vec![(Some("restartService"), Some("5000")); 3],
-        "restart after 5 s, three times, the last repeating"
+    const UTIL: &str = "http://wixtoolset.org/schemas/v4/wxs/util";
+    assert!(
+        children(service, "ServiceConfigFailureActions").is_empty(),
+        "MsiServiceConfigFailureActions cannot set a restart action (error 1939)"
     );
-    let config = children(service, "ServiceConfig");
+    let (restart, config): (Vec<Node>, Vec<Node>) = children(service, "ServiceConfig")
+        .into_iter()
+        .partition(|node| node.tag_name().namespace() == Some(UTIL));
+    assert_eq!(restart.len(), 1, "failure actions under the service");
+    for attribute in [
+        "FirstFailureActionType",
+        "SecondFailureActionType",
+        "ThirdFailureActionType",
+    ] {
+        assert_eq!(
+            attr(restart[0], attribute),
+            Some("restart"),
+            "restart after every failure, the last repeating"
+        );
+    }
+    assert_eq!(attr(restart[0], "RestartServiceDelayInSeconds"), Some("5"));
+    assert_eq!(attr(restart[0], "ResetPeriodInDays"), Some("1"));
     assert_eq!(config.len(), 1, "service config under the service");
     assert_eq!(
         attr(config[0], "FailureActionsWhen"),
