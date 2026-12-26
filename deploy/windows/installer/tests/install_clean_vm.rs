@@ -191,7 +191,7 @@ fn lock_check() -> i32 {
 
 fn firewall_rules() -> BTreeSet<String> {
     powershell(&format!(
-        "Get-NetFirewallRule -Group '{GROUP}' -ErrorAction SilentlyContinue | ForEach-Object {{ \
+        "Get-NetFirewallRule | Where-Object Group -eq '{GROUP}' | ForEach-Object {{ \
            $port = $_ | Get-NetFirewallPortFilter; \
            $app = $_ | Get-NetFirewallApplicationFilter; \
            $address = $_ | Get-NetFirewallAddressFilter; \
