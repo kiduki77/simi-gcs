@@ -2419,6 +2419,72 @@
         ],
         "type": "string"
       },
+      "UpgradeBlocker": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/HoldReason"
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sysid",
+          "name",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "UpgradeCheck": {
+        "description": "The verdict. `blocked` always names a blocker or says the links are settling.",
+        "oneOf": [
+          {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "clear"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "blockers": {
+                "description": "In sysid order.",
+                "items": {
+                  "$ref": "#/components/schemas/UpgradeBlocker"
+                },
+                "type": "array"
+              },
+              "links_settling": {
+                "type": "boolean"
+              },
+              "verdict": {
+                "enum": [
+                  "blocked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "blockers",
+              "links_settling",
+              "verdict"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "VideoCheck": {
         "properties": {
           "address": {
@@ -4455,6 +4521,46 @@
           }
         ],
         "summary": "Every check of the GCS host, one row each. Only reads."
+      }
+    },
+    "/api/platform/v1/upgrade-check": {
+      "get": {
+        "operationId": "get_upgrade_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpgradeCheck"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`upgrade_check_local_only`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "summary": "Whether the upgrader may stop the service. Loopback peers, or the booted listen address\nwhen it names one adapter."
       }
     },
     "/api/platform/v1/video/test": {

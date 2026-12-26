@@ -85,6 +85,8 @@ pub(crate) const MIGRATIONS: &[MigrationSet] = &[
     assembly::platform::retention::MIGRATIONS,
     assembly::platform::backup::MIGRATIONS,
     assembly::platform::inbox::MIGRATIONS,
+    #[cfg(feature = "upgrade-probe")]
+    assembly::platform::upgrade_check::PROBE_MIGRATIONS,
 ];
 
 /// How long the runtime waits, after `main`'s sequence ended, for blocking threads that still

@@ -1,9 +1,9 @@
 //! `cargo xtask guard-sites` (G5-30, spec appendix B rows B1 to B4 of the design).
 //!
 //! The fixture `tests/fixtures/guard-sites/clean` is a small workspace that passes: an `ops-api`
-//! with five sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
+//! with four sites, `FenceUpload` and `ParamWrite` called from `pilot` and tested there (one test
 //! in a test target, one in a `#[cfg(test)]` module), `AssistantCardExecute` tested through a
-//! `#[path]` module and never called (delegated), `ShellQuit` and `Upgrade` neither (pending).
+//! `#[path]` module and never called (delegated), `ShellQuit` neither (pending).
 //! Each case copies it, changes one thing, and expects the refusal that thing earns.
 
 use std::collections::BTreeSet;
@@ -189,9 +189,6 @@ fn guard_sites_real_repo_passes() {
             "ShellQuit" => {
                 assert_eq!(line.matches("pending G8-05").count(), 2, "{line}");
             }
-            "Upgrade" => {
-                assert_eq!(line.matches("pending G8-06").count(), 2, "{line}");
-            }
             "AssistantCardExecute" => {
                 assert!(line.contains("delegated"), "{line}");
                 assert!(!line.contains("pending"), "{line}");
@@ -307,14 +304,14 @@ fn b_site_shell_quit() {
         &["remove ShellQuit from PENDING_TESTS"],
     );
 
-    let upgrade = lib("pub fn upgrade_site() -> GuardSite {
-    GuardSite::Upgrade
+    let shell = lib("pub fn shell_site() -> GuardSite {
+    GuardSite::ShellQuit
 }
 ");
     refused(
         "stale-pending-caller",
-        &[("pilot/src/lib.rs", Some(&upgrade))],
-        &["remove Upgrade from PENDING_CALLERS"],
+        &[("pilot/src/lib.rs", Some(&shell))],
+        &["remove ShellQuit from PENDING_CALLERS"],
     );
 
     let card = lib("pub fn card_site() -> GuardSite {
@@ -328,14 +325,14 @@ fn b_site_shell_quit() {
     );
 
     let guard = fs::read_to_string(clean().join("ops-api/src/guard.rs")).unwrap();
-    let without_upgrade = guard.replace("    Upgrade => GuardPolicy::Maintenance,\n", "");
-    assert_ne!(without_upgrade, guard, "the fixture declares Upgrade");
+    let without_shell = guard.replace("    ShellQuit => GuardPolicy::Maintenance,\n", "");
+    assert_ne!(without_shell, guard, "the fixture declares ShellQuit");
     refused(
         "stale-no-site",
-        &[("ops-api/src/guard.rs", Some(&without_upgrade))],
+        &[("ops-api/src/guard.rs", Some(&without_shell))],
         &[
-            "remove Upgrade from PENDING_TESTS",
-            "remove Upgrade from PENDING_CALLERS",
+            "remove ShellQuit from PENDING_TESTS",
+            "remove ShellQuit from PENDING_CALLERS",
         ],
     );
 }

@@ -21,7 +21,6 @@ guard_sites! {
     ParamWrite => GuardPolicy::Maintenance,
     AssistantCardExecute => GuardPolicy::Maintenance,
     ShellQuit => GuardPolicy::Maintenance,
-    Upgrade => GuardPolicy::Maintenance,
 }
 
 pub struct ArmedGuard;

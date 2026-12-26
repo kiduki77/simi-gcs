@@ -78,5 +78,9 @@ tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 
+[features]
+# G8-06 fault seam: one migration that fails when its table exists. Only upgrader.yml builds it.
+upgrade-probe = []
+
 [lints]
 workspace = true

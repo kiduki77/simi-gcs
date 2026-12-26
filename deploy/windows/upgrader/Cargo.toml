@@ -6,13 +6,18 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+hex = "0.4.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
-hex = "0.4.3"
 sha2 = "0.11"
 simi-store = { path = "../../../crates/simi-store" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+
+[target.'cfg(windows)'.dependencies]
+fs4 = { version = "1.1.1", default-features = false }
+windows-service = "0.8"
+
+[dev-dependencies]
 tempfile = "3.27.0"
 
 [lints]

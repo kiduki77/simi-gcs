@@ -564,6 +564,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/upgrade-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the upgrader may stop the service. Loopback peers, or the booted listen address
+         *     when it names one adapter.
+         */
+        get: operations["get_upgrade_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/video/test": {
         parameters: {
             query?: never;
@@ -1436,6 +1456,23 @@ export interface components {
          * @enum {string}
          */
         TokenScope: "sim_attach";
+        UpgradeBlocker: {
+            name: string;
+            reason: components["schemas"]["HoldReason"];
+            /** Format: int32 */
+            sysid: number;
+        };
+        /** @description The verdict. `blocked` always names a blocker or says the links are settling. */
+        UpgradeCheck: {
+            /** @enum {string} */
+            verdict: "clear";
+        } | {
+            /** @description In sysid order. */
+            blockers: components["schemas"]["UpgradeBlocker"][];
+            links_settling: boolean;
+            /** @enum {string} */
+            verdict: "blocked";
+        };
         VideoCheck: {
             /** @description `host:port`. */
             address: string;
@@ -3160,6 +3197,50 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SystemCheckReport"];
                 };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_upgrade_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeCheck"];
+                };
+            };
+            /** @description `upgrade_check_local_only` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description ErrorEnvelope */
             "4XX": {
