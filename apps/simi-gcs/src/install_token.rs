@@ -1,5 +1,5 @@
-//! The installer (G8-04) will write `var/install-token`. Until it exists,
-//! the server writes the token itself on first start.
+//! The MSI (G8-04) creates `var/` and starts the service; the server writes
+//! `var/install-token` on its first start, before it binds HTTP.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};

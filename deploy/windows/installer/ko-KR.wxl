@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="ko-KR" Codepage="949" Language="1042">
+  <String Id="Description" Value="Simi GCS 지상 관제 설치" />
+  <String Id="Downgrade" Value="더 새로운 Simi GCS가 이미 설치되어 있습니다. 낮은 판으로 바꿀 수 없습니다." />
+  <String Id="ServiceDescription" Value="Simi GCS 지상 관제 서버입니다. 멈추면 기체 연결과 화면이 끊깁니다." />
+  <String Id="ShortcutDescription" Value="Simi GCS를 엽니다." />
+</WixLocalization>

@@ -1,6 +1,6 @@
 # CI 작업 규칙
 
-- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`, `predictor.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
+- 관심사 하나에 workflow 파일 하나를 둔다. 지금은 `rust.yml`, `graph.yml`, `parity.yml`, `vectors.yml`, `web.yml`, `sitl-e2e.yml`, `speech.yml`, `field-analysis.yml`, `predictor.yml`, `installer.yml`이다. 동시에 진행하는 PR이 같은 파일을 고치지 않게 하려는 것이다.
 - 비공개 저장소라 GitHub Actions 시간이 한정되어 있다. 그래서 운영체제마다 도는 때가 다르다.
   - Ubuntu 작업은 모든 PR과 `main` push에서 돈다.
   - Windows 작업도 모든 PR, `main` push, 매일 밤(03:00 KST), 수동 실행(`workflow_dispatch`)에서 돈다. 저장소가 공개라 Actions 시간 제한이 없다.
@@ -34,6 +34,11 @@
   - `deploy/windows/predictor.version`의 판으로 release의 CPU 판 `onnxruntime-linux-x64-<판>.tgz`를 받고, 주석 줄의 sha256과 맞춰 본다. 다르면 작업이 실패한다. 받은 archive는 Actions 캐시에 둔다.
   - 이 기계에는 GPU가 없다. 그래서 도우미는 `no_cuda`로 끝나야 한다. CPU 세션은 `head_parity` 시험이 스스로 만든다. 도우미에는 CPU 세션을 만드는 길이 없다.
   - `head_parity`는 ONNX Runtime이 있어야 해서 `rust.yml`의 nextest `ci` 프로필에서 뺀다(`.config/nextest.toml`).
+- `installer.yml`은 `windows-2025`에서 작업 `install_clean_vm` 하나를 돈다(G8-04). `deploy/windows/**`, `apps/simi-gcs/src/main.rs`, `apps/simi-gcs/src/service.rs`, `crates/simi-win/**`, `crates/assistant/src/shell/**`, 이 workflow를 바꾼 PR과 `main` push, 매일 밤(04:30 KST), 수동 실행에서 돈다. 제한 시간은 180분이다.
+  - 갓 뜬 hosted runner를 깨끗한 PC로 쓴다. 웹 앱과 release 바이너리를 빌드하고, `deploy/windows/installer/dotnet-tools.json`에 고정한 WiX와 그 방화벽 확장을 받는다.
+  - runner에서 시험용 코드 서명 인증서를 만들어 `LocalMachine\Root`와 `TrustedPublisher`에 넣는다. 외부 시간 도장 서버는 부르지 않는다.
+  - `--include-ignored`로 builder의 서명 시험(B6, B11)을 돈다. 그 뒤 `simi-installer fetch`가 고정한 archive를 받고(Actions 캐시, 열쇠는 `payload.toml`과 `deploy/windows/*.version`), `simi-installer build`가 서명한 release를 `D:`에 만든다.
+  - 마지막으로 `install_clean_vm` 시험이 그 release를 설치하고 수리, 제거, 다시 설치까지 차례로 본다. 서비스와 방화벽 규칙을 설치하므로 개발 PC에서는 돌리지 않는다. 실패하면 `msiexec` 기록과 `logs/`를 artifact로 올린다.
 - 외부 action은 주 판 태그(`@v5` 등)로 고정한다.
 - workspace의 `members`는 `xtask` 하나로 시작한다. Cargo는 맞는 경로가 없는 `crates/*` glob을 실패로 내므로 glob을 쓰지 않는다. crate를 만드는 PR이 `Cargo.toml`의 `members`에 자기 줄을 더한다.
 - 로컬에서는 같은 명령을 그대로 돌린다. `cargo xtask <gen|graph>`는 `.cargo/config.toml`의 별칭이다.

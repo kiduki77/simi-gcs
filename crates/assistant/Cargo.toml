@@ -32,7 +32,7 @@ utoipa = "6.0.0"
 
 [target.'cfg(windows)'.dependencies]
 interprocess = { version = "2.4", features = ["tokio"] }
-sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+simi-win = { path = "../simi-win" }
 windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
 
 [dev-dependencies]

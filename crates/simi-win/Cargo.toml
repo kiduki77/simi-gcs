@@ -1,0 +1,25 @@
+[package]
+name = "simi-win"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# The one crate allowed `unsafe` (preferences 37), so it cannot take `workspace = true`, which
+# forbids it. The clippy list is the workspace's, plus a SAFETY comment on every block.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+cast_lossless = "warn"
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+undocumented_unsafe_blocks = "deny"

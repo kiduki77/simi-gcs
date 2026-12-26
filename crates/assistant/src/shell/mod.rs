@@ -582,25 +582,14 @@ async fn dial_pipe() -> io::Result<Dialed> {
     use interprocess::os::windows::named_pipe::tokio::DuplexPipeStream;
 
     let stream = DuplexPipeStream::<Bytes>::connect_by_path(cli_sandbox::bridge::PIPE_NAME).await?;
-    let server_exe = stream.server_process_id().ok().and_then(process_exe);
+    let server_exe = stream
+        .server_process_id()
+        .ok()
+        .and_then(simi_win::process_image_path);
     Ok(Dialed {
         stream: Box::new(stream),
         server_exe,
     })
-}
-
-#[cfg(windows)]
-fn process_exe(pid: u32) -> Option<PathBuf> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-
-    let pid = Pid::from_u32(pid);
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-    );
-    system.process(pid)?.exe().map(Path::to_path_buf)
 }
 
 #[cfg(not(windows))]

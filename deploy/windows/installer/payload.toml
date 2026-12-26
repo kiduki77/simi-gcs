@@ -1,0 +1,109 @@
+# 설치 트리에 넣는 외부 archive(G8-04). `simi-installer fetch`가 url에서 받아 sha256을 맞춰 보고,
+# `simi-installer build`가 cache의 archive만 읽는다.
+# pin은 그 component의 고정값 파일(`deploy/windows/*.version`) 주석 줄에 적힌 archive 이름이다.
+# 고정값 파일이 없는 NVIDIA archive는 sha256을 여기에 적는다. 값은 NVIDIA redistrib JSON
+# (cuda redistrib_12.9.1.json, cudnn redistrib_9.10.2.json)의 sha256이다.
+# extract의 from이 `/`로 끝나면 그 아래 파일을 모두 to 디렉터리로 옮긴다.
+# exclude는 넣지 않는 archive 경로이고, skip은 넣지 않는 경로의 무늬다(`*`는 `/`를 넘지 않는다).
+
+[[archive]]
+component = "mediamtx"
+file = "mediamtx_v1.22.1_windows_amd64.zip"
+url = "https://github.com/bluenviron/mediamtx/releases/download/v1.22.1/mediamtx_v1.22.1_windows_amd64.zip"
+license = "MIT"
+pin = "windows_amd64.zip"
+extract = [
+    { from = "mediamtx.exe", to = "mediamtx/mediamtx.exe" },
+    { from = "LICENSE", to = "licenses/mediamtx/LICENSE" },
+]
+
+# COLMAP의 시험 프로그램과 디버그 기호는 넣지 않는다.
+# CUDA 판에 든 ONNX Runtime CUDA 공급자는 cuBLAS, cuFFT, cuDNN을 찾는데 COLMAP은 그것을 함께
+# 싣지 않는다. 깨끗한 PC에서는 어차피 올라오지 않으므로 넣지 않는다.
+[[archive]]
+component = "colmap"
+file = "colmap-x64-windows-cuda.zip"
+url = "https://github.com/colmap/colmap/releases/download/4.0.4/colmap-x64-windows-cuda.zip"
+license = "BSD-3-Clause"
+pin = "colmap-x64-windows-cuda.zip"
+exclude = ["bin/onnxruntime_providers_cuda.dll"]
+skip = ["bin/*_test.exe", "*.pdb"]
+extract = [
+    { from = "bin/", to = "tools/colmap/cuda/bin/" },
+    { from = "plugins/", to = "tools/colmap/cuda/plugins/" },
+    { from = "COLMAP.bat", to = "tools/colmap/cuda/COLMAP.bat" },
+]
+
+[[archive]]
+component = "colmap"
+file = "colmap-x64-windows-nocuda.zip"
+url = "https://github.com/colmap/colmap/releases/download/4.0.4/colmap-x64-windows-nocuda.zip"
+license = "BSD-3-Clause"
+pin = "colmap-x64-windows-nocuda.zip"
+skip = ["bin/*_test.exe", "*.pdb"]
+extract = [
+    { from = "bin/", to = "tools/colmap/cpu/bin/" },
+    { from = "plugins/", to = "tools/colmap/cpu/plugins/" },
+    { from = "COLMAP.bat", to = "tools/colmap/cpu/COLMAP.bat" },
+]
+
+[[archive]]
+component = "onnxruntime"
+file = "onnxruntime-win-x64-gpu-1.23.2.zip"
+url = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-gpu-1.23.2.zip"
+license = "MIT"
+pin = "onnxruntime-win-x64-gpu-1.23.2.zip"
+extract = [
+    { from = "onnxruntime-win-x64-gpu-1.23.2/lib/onnxruntime.dll", to = "tools/predictor/onnxruntime.dll" },
+    { from = "onnxruntime-win-x64-gpu-1.23.2/lib/onnxruntime_providers_cuda.dll", to = "tools/predictor/onnxruntime_providers_cuda.dll" },
+    { from = "onnxruntime-win-x64-gpu-1.23.2/lib/onnxruntime_providers_shared.dll", to = "tools/predictor/onnxruntime_providers_shared.dll" },
+    { from = "onnxruntime-win-x64-gpu-1.23.2/LICENSE", to = "licenses/onnxruntime/LICENSE" },
+    { from = "onnxruntime-win-x64-gpu-1.23.2/ThirdPartyNotices.txt", to = "licenses/onnxruntime/ThirdPartyNotices.txt" },
+]
+
+[[archive]]
+component = "cuda"
+file = "cuda_cudart-windows-x86_64-12.9.79-archive.zip"
+url = "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip"
+license = "NVIDIA CUDA Toolkit EULA"
+version = "12.9"
+sha256 = "179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8"
+extract = [
+    { from = "cuda_cudart-windows-x86_64-12.9.79-archive/bin/cudart64_12.dll", to = "tools/predictor/cudart64_12.dll" },
+    { from = "cuda_cudart-windows-x86_64-12.9.79-archive/LICENSE", to = "licenses/cuda/LICENSE" },
+]
+
+[[archive]]
+component = "cuda"
+file = "libcublas-windows-x86_64-12.9.1.4-archive.zip"
+url = "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/libcublas-windows-x86_64-12.9.1.4-archive.zip"
+license = "NVIDIA CUDA Toolkit EULA"
+version = "12.9"
+sha256 = "d534d98b0b453a98914dbf3adf47d7e84b55037abf02f87466439e1dcef581ed"
+extract = [
+    { from = "libcublas-windows-x86_64-12.9.1.4-archive/bin/cublas64_12.dll", to = "tools/predictor/cublas64_12.dll" },
+    { from = "libcublas-windows-x86_64-12.9.1.4-archive/bin/cublasLt64_12.dll", to = "tools/predictor/cublasLt64_12.dll" },
+]
+
+[[archive]]
+component = "cuda"
+file = "libcufft-windows-x86_64-11.4.1.4-archive.zip"
+url = "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-11.4.1.4-archive.zip"
+license = "NVIDIA CUDA Toolkit EULA"
+version = "12.9"
+sha256 = "f26f80bb9abff3269c548e1559e8c2b4ba58ccb8acc6095bbc6404fc962d4b80"
+extract = [
+    { from = "libcufft-windows-x86_64-11.4.1.4-archive/bin/cufft64_11.dll", to = "tools/predictor/cufft64_11.dll" },
+]
+
+[[archive]]
+component = "cudnn"
+file = "cudnn-windows-x86_64-9.10.2.21_cuda12-archive.zip"
+url = "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/cudnn-windows-x86_64-9.10.2.21_cuda12-archive.zip"
+license = "NVIDIA cuDNN Software License Agreement"
+version = "9.10.2.21"
+sha256 = "c1a4567d822ebda7373fa1f19255dff4942302de741f830160b6c7d1fb31af23"
+extract = [
+    { from = "cudnn-windows-x86_64-9.10.2.21_cuda12-archive/bin/", to = "tools/predictor/" },
+    { from = "cudnn-windows-x86_64-9.10.2.21_cuda12-archive/LICENSE", to = "licenses/cudnn/LICENSE" },
+]

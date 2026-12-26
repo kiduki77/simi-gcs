@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Simi GCS MSI (G8-04). `simi-installer build` compiles it with WiX 5 against the staged tree
+  (bind path `tree`). Every step that could stop a running GCS comes after the lock-check.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Simi GCS"
+           Manufacturer="Simi"
+           Version="$(var.SimiVersion)"
+           UpgradeCode="BD5058B8-2D59-4B43-A5DD-620A61F84C8D"
+           Language="1042"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+    <SummaryInformation Description="!(loc.Description)" />
+    <MajorUpgrade Schedule="afterInstallValidate" DowngradeErrorMessage="!(loc.Downgrade)" />
+    <MediaTemplate EmbedCab="no" CabinetTemplate="simi{0}.cab" MaximumUncompressedMediaSize="1024" />
+
+    <!-- Restart Manager would close a running GCS or shell before the lock-check. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <!-- NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PRIVATE. -->
+    <Property Id="SIMI_FW_PROFILES" Value="3" />
+    <Property Id="SIMI_GCS_EXE" Secure="yes">
+      <DirectorySearch Id="SimiInstalled" Path="[ProgramFiles64Folder]Simi GCS" Depth="0">
+        <FileSearch Name="simi-gcs.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="Simi GCS">
+        <Directory Id="VARDIR" Name="var" />
+        <Directory Id="LOGSDIR" Name="logs" />
+      </Directory>
+    </StandardDirectory>
+    <!-- The layout is fixed. A public directory property from the command line would move the
+         install where SIMI_GCS_EXE cannot find it, and the lock-check would be skipped. -->
+    <SetDirectory Id="INSTALLDIR" Value="[ProgramFiles64Folder]Simi GCS\" Sequence="both" />
+    <SetDirectory Id="VARDIR" Value="[ProgramFiles64Folder]Simi GCS\var\" Sequence="both" />
+    <SetDirectory Id="LOGSDIR" Value="[ProgramFiles64Folder]Simi GCS\logs\" Sequence="both" />
+
+    <Feature Id="Main" Title="Simi GCS" Level="1">
+      <ComponentGroupRef Id="Tree" />
+      <ComponentRef Id="Server" />
+      <ComponentRef Id="Shell" />
+      <ComponentRef Id="ShellAtLogon" />
+      <ComponentRef Id="ShellShortcut" />
+      <ComponentRef Id="OperatorData" />
+      <ComponentRef Id="OperatorLogs" />
+    </Feature>
+
+    <ComponentGroup Id="Tree" Directory="INSTALLDIR">
+      <Files Include="!(bindpath.tree)**">
+        <Exclude Files="!(bindpath.tree)simi-gcs.exe" />
+        <Exclude Files="!(bindpath.tree)simi-gcs-shell.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Component Id="Server" Directory="INSTALLDIR" Guid="677398CA-D455-48C3-95DC-E51046DA8F0F">
+      <File Id="SimiGcsExe" Name="simi-gcs.exe" Source="!(bindpath.tree)simi-gcs.exe" KeyPath="yes" />
+      <ServiceInstall Id="SimiGcsService"
+                      Name="SimiGCS"
+                      DisplayName="Simi GCS"
+                      Description="!(loc.ServiceDescription)"
+                      Type="ownProcess"
+                      Start="auto"
+                      ErrorControl="normal"
+                      Account="NT SERVICE\SimiGCS"
+                      Arguments="service --root &quot;[INSTALLDIR].&quot;"
+                      Vital="yes">
+        <ServiceConfig OnInstall="yes" OnReinstall="yes"
+                       FailureActionsWhen="failedToStopOrReturnedError"
+                       PreShutdownDelay="60000" />
+        <!-- MsiServiceConfigFailureActions opens the service without SERVICE_START, so a restart
+             action fails with error 1939. The util custom action opens it with that right. -->
+        <util:ServiceConfig FirstFailureActionType="restart"
+                            SecondFailureActionType="restart"
+                            ThirdFailureActionType="restart"
+                            RestartServiceDelayInSeconds="5"
+                            ResetPeriodInDays="1" />
+        <!-- The default service DACL, with SERVICE_START (RP) for interactive users. -->
+        <PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" />
+      </ServiceInstall>
+      <ServiceControl Id="SimiGcsControl" Name="SimiGCS"
+                      Start="install" Stop="uninstall" Remove="uninstall" Wait="yes" />
+
+      <fw:FirewallException Id="FwHttp" Name="Simi GCS HTTP"
+                            Program="[INSTALLDIR]simi-gcs.exe" Protocol="tcp" Port="8000"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwTransfer" Name="Simi GCS transfer"
+                            Program="[INSTALLDIR]simi-gcs.exe" Protocol="tcp" Port="8010"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwStudioLink" Name="Simi GCS studio link"
+                            Program="[INSTALLDIR]simi-gcs.exe" Protocol="tcp" Port="8443"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwMavlink" Name="Simi GCS MAVLink"
+                            Program="[INSTALLDIR]simi-gcs.exe" Protocol="udp" Port="14600-14849"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwBeacon" Name="Simi GCS beacon"
+                            Program="[INSTALLDIR]simi-gcs.exe" Protocol="udp" Port="14549"
+                            Scope="localSubnet" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwRtsp" Name="Simi GCS video RTSP"
+                            Program="[INSTALLDIR]mediamtx\mediamtx.exe" Protocol="tcp" Port="8554"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwWebrtc" Name="Simi GCS video WebRTC"
+                            Program="[INSTALLDIR]mediamtx\mediamtx.exe" Protocol="tcp" Port="8889"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+      <fw:FirewallException Id="FwWebrtcUdp" Name="Simi GCS video WebRTC UDP"
+                            Program="[INSTALLDIR]mediamtx\mediamtx.exe" Protocol="udp" Port="8189"
+                            Scope="any" Profile="[SIMI_FW_PROFILES]" Grouping="Simi GCS" />
+    </Component>
+
+    <Component Id="Shell" Directory="INSTALLDIR" Guid="B27940C4-B70D-47C4-B4BB-1295B2959FB9">
+      <File Id="SimiGcsShellExe" Name="simi-gcs-shell.exe" Source="!(bindpath.tree)simi-gcs-shell.exe" KeyPath="yes" />
+    </Component>
+
+    <Component Id="ShellAtLogon" Directory="INSTALLDIR" Guid="637846FD-84B9-4C27-BF55-3F3804EE1C8C">
+      <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="Simi GCS" Type="string" Value="&quot;[INSTALLDIR]simi-gcs-shell.exe&quot;"
+                     KeyPath="yes" />
+    </Component>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="ShellShortcut" Guid="F81B0FA7-68B9-4E1E-AEF0-292FA9BFF854">
+        <Shortcut Id="ShellShortcut" Name="Simi GCS" Description="!(loc.ShortcutDescription)"
+                  Target="[#SimiGcsShellExe]" WorkingDirectory="INSTALLDIR" />
+        <RegistryValue Root="HKLM" Key="Software\Simi\Simi GCS" Name="shortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- Operator data: created before the service first starts, never owned or removed. -->
+    <Component Id="OperatorData" Directory="VARDIR" Guid="C3F11A89-7AA0-432F-B22E-9AAA879F3254">
+      <CreateFolder>
+        <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;S-1-5-80-4150614476-1324284405-4281217620-287472893-98211012)" />
+      </CreateFolder>
+    </Component>
+    <Component Id="OperatorLogs" Directory="LOGSDIR" Guid="0F935E4C-56DC-4A33-9A6C-59300EA45987">
+      <CreateFolder>
+        <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;S-1-5-80-4150614476-1324284405-4281217620-287472893-98211012)" />
+      </CreateFolder>
+    </Component>
+
+    <!-- Exits 3 while a GCS holds var/gcs.lock, which rolls back repair and uninstall. -->
+    <CustomAction Id="SimiLockCheck" Directory="INSTALLDIR"
+                  ExeCommand="&quot;[INSTALLDIR]simi-gcs.exe&quot; lock-check --root &quot;[INSTALLDIR].&quot;"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SimiLaunchShell" FileRef="SimiGcsShellExe" ExeCommand=""
+                  Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SimiLockCheck" After="InstallInitialize" Condition="Installed AND SIMI_GCS_EXE" />
+      <Custom Action="SimiLaunchShell" After="InstallFinalize"
+              Condition="NOT Installed AND NOT REMOVE AND UILevel &gt;= 4" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
