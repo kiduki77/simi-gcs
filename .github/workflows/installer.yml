@@ -70,17 +70,21 @@ jobs:
           pnpm build
       - name: Build the release binaries
         run: cargo build --release -p simi-gcs -p simi-gcs-shell -p simi-predictor -p simi-installer
-      - name: Install WiX and its firewall extension
+      - name: Install WiX and its firewall and util extensions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content deploy/windows/installer/dotnet-tools.json | ConvertFrom-Json).tools.wix.version
           dotnet tool install wix --version $version --tool-path D:\wix
-          D:\wix\wix.exe extension add -g "WixToolset.Firewall.wixext/$version"
-          $extension = Get-ChildItem "$env:USERPROFILE\.wix\extensions\WixToolset.Firewall.wixext\$version" -Recurse -Filter WixToolset.Firewall.wixext.dll | Select-Object -First 1
-          if (-not $extension) { throw "the firewall extension $version is not in the WiX cache" }
           "SIMI_WIX=D:\wix\wix.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "SIMI_WIX_FIREWALL=$($extension.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($pair in @(@('WixToolset.Firewall.wixext', 'SIMI_WIX_FIREWALL'), @('WixToolset.Util.wixext', 'SIMI_WIX_UTIL'))) {
+            $id, $variable = $pair
+            D:\wix\wix.exe extension add -g "$id/$version"
+            if ($LASTEXITCODE -ne 0) { throw "wix extension add $id/$version exited $LASTEXITCODE" }
+            $extension = Get-ChildItem "$env:USERPROFILE\.wix\extensions\$id\$version" -Recurse -Filter "$id.dll" | Select-Object -First 1
+            if (-not $extension) { throw "the extension $id $version is not in the WiX cache" }
+            "$variable=$($extension.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
       - name: Make and trust a test code signing certificate
         shell: pwsh
         run: |

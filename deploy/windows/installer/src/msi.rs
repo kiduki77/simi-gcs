@@ -15,6 +15,8 @@ const WXL: &str = include_str!("../ko-KR.wxl");
 const CAB_HASHES: &str = include_str!("../cab-hashes.ps1");
 /// `-ext` for the firewall extension, overridden by `SIMI_WIX_FIREWALL` (a path or `id/version`).
 const FIREWALL_EXTENSION: &str = "WixToolset.Firewall.wixext";
+/// `-ext` for the util extension (service failure actions), overridden by `SIMI_WIX_UTIL`.
+const UTIL_EXTENSION: &str = "WixToolset.Util.wixext";
 
 /// Stages, signs our binaries, builds the MSI and its cabs, inscribes the cab signatures and
 /// signs the MSI.
@@ -52,14 +54,15 @@ pub fn build(inputs: &Inputs, signing: Option<&Signing>) -> Result<Release, Buil
     let msi = dir.join(format!("{name}.msi"));
     let firewall =
         std::env::var("SIMI_WIX_FIREWALL").unwrap_or_else(|_| FIREWALL_EXTENSION.to_owned());
+    let util = std::env::var("SIMI_WIX_UTIL").unwrap_or_else(|_| UTIL_EXTENSION.to_owned());
     let mut wix = Command::new(wix_program());
     wix.arg("build")
         .arg(&wxs)
         .arg("-loc")
         .arg(&wxl)
-        // The firewall extension's own strings exist in en-US only.
+        // The extensions' own strings exist in en-US only.
         .args(["-culture", "ko-KR", "-culture", "en-US"])
-        .args(["-arch", "x64", "-ext", &firewall])
+        .args(["-arch", "x64", "-ext", &firewall, "-ext", &util])
         .arg("-d")
         .arg(format!("SimiVersion={}", inputs.version))
         .arg("-bindpath")

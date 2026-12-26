@@ -51,6 +51,6 @@ Domain과 Private 프로필에만 들어오는 허용 규칙을 만든다. 묶�
 ## 도구와 라이선스
 
 - WiX는 `dotnet-tools.json`에 5.0.2로 고정한다. 라이선스는 MS-RL이다. WiX 6과 7은 쓰려면 Open Source Maintenance Fee EULA에 동의해야 해서 고르지 않았다. 판을 올릴 때 그 동의를 사용자가 정한다.
-- 방화벽 확장은 같은 판의 `WixToolset.Firewall.wixext`다.
-- `signtool.exe`는 `SIMI_SIGNTOOL`, 없으면 가장 새 Windows SDK의 x64 판을 쓴다. `wix`는 `SIMI_WIX`, 방화벽 확장은 `SIMI_WIX_FIREWALL`(경로나 `id/판`)로 바꿀 수 있다.
+- 방화벽 확장은 같은 판의 `WixToolset.Firewall.wixext`다. 서비스 실패 동작은 같은 판의 `WixToolset.Util.wixext`가 건다. Windows Installer의 `MsiServiceConfigFailureActions`는 서비스를 `SERVICE_START` 없이 열어서 다시 시작 동작을 걸면 오류 1939로 설치가 되돌아간다.
+- `signtool.exe`는 `SIMI_SIGNTOOL`, 없으면 가장 새 Windows SDK의 x64 판을 쓴다. `wix`는 `SIMI_WIX`, 방화벽 확장은 `SIMI_WIX_FIREWALL`, util 확장은 `SIMI_WIX_UTIL`(경로나 `id/판`)로 바꿀 수 있다.
 - 실은 archive의 라이선스는 `release_manifest.json`의 `licenses`와 설치 트리의 `licenses/`에 둔다. COLMAP archive에는 라이선스 파일이 없어서 `licenses/colmap.txt`를 함께 싣는다.
