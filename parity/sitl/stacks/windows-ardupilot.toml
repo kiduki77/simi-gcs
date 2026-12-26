@@ -1,0 +1,22 @@
+description = "ArduCopter 4.5.7 SITL built for Windows under Cygwin, sysid 1, behind mavp2p (release_full)"
+sysids = [1]
+server = "tcp:127.0.0.1:5760"
+observer = "tcp:127.0.0.1:15760"
+
+# SIMI_NATIVE_SITL_DIR holds arducopter.exe with its Cygwin DLLs, copter.parm and mavp2p.exe
+# (release.yml builds it from parity/pins.toml [native.ardupilot] and [native.mavp2p]).
+# Instance 1 serves serial0 on 5770, so mavp2p alone holds the server and observer ports, as in ardupilot.toml.
+[native]
+os = "windows"
+dir_env = "SIMI_NATIVE_SITL_DIR"
+host_ports = ["5760/tcp", "15760/tcp", "5770/tcp"]
+programs = [
+  { name = "ardupilot", exe = "arducopter.exe", args = [
+    "-S", "-I1",
+    "--home", "34.611195370122324,127.2059363287375,10,0",
+    "-w", "--model", "+", "--speedup", "1",
+    "--sysid", "1",
+    "--defaults", "copter.parm",
+  ] },
+  { name = "mavp2p", exe = "mavp2p.exe", args = ["tcpc:127.0.0.1:5770", "tcps:127.0.0.1:5760", "tcps:127.0.0.1:15760"] },
+]

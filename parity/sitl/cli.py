@@ -8,6 +8,8 @@ A stack is one file in parity/sitl/stacks/. Images come from parity/pins.toml.
 Each stack runs as compose project `simi-sitl-<name>`, so `up` on a running stack
 only waits for it to be ready again. A service with `image = "drone"` runs the
 dx-sky_drone companion image, built from SIMI_DRONE_REPO at the pinned commit.
+A stack with `[native]` runs its programs on this host instead of in Docker, only
+on the OS it names. `down` ends exactly the process group its `up` started.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +71,22 @@ class DroneCompose:
 
 
 @dataclass(frozen=True)
+class NativeProgram:
+    name: str
+    exe: str
+    args: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Native:
+    """Programs run on the host from the folder `$<dir_env>`, as `$<dir_env>/<exe> <args>`."""
+
+    os: str
+    dir_env: str
+    programs: tuple[NativeProgram, ...]
+
+
+@dataclass(frozen=True)
 class Stack:
     name: str
     description: str
@@ -78,7 +97,7 @@ class Stack:
     # host:port of the companion agent's TLS-only HTTP port. Its compose service is named `agent`.
     agent: str | None
     host_ports: tuple[HostPort, ...]
-    compose: dict | DroneCompose
+    compose: dict | DroneCompose | Native
     builds_drone_image: bool
     # The harness streams MANUAL_CONTROL to every vehicle while the stack is up (G4-22 K12).
     virtual_rc: bool = False
@@ -106,17 +125,21 @@ def load_stack(name: str, stacks_dir: Path = STACKS_DIR) -> Stack:
         raise HarnessError(f"unknown stack {name!r}; stacks are {', '.join(stack_names())}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     allowed = {"description", "sysids", "server", "observer", "rtsp", "agent", "host_ports", "services",
-               "compose_file", "virtual_rc", "rtk_gps"}
+               "compose_file", "virtual_rc", "rtk_gps", "native"}
     if unknown := set(raw) - allowed:
         raise HarnessError(f"{path.name}: unknown keys {sorted(unknown)}")
-    if ("services" in raw) == ("compose_file" in raw):
-        raise HarnessError(f"{path.name}: give exactly one of [services] or [compose_file]")
+    if sum(key in raw for key in ("services", "compose_file", "native")) != 1:
+        raise HarnessError(f"{path.name}: give exactly one of [services], [compose_file] or [native]")
     if raw.get("sysids") and not raw.get("observer"):
         raise HarnessError(f"{path.name}: sysids need an observer endpoint")
 
-    if "services" in raw:
+    if "native" in raw:
+        compose: dict | DroneCompose | Native = _native(raw["native"], path.name)
+        host_ports = tuple(_parse_host_port(p) for p in raw["native"]["host_ports"])
+        builds_drone_image = False
+    elif "services" in raw:
         images = {**_pins()["images"], DRONE_IMAGE: _drone_image_tag()}
-        compose: dict | DroneCompose = _render(raw["services"], images, path.name)
+        compose = _render(raw["services"], images, path.name)
         host_ports = _published_ports(compose)
         builds_drone_image = any(spec.get("image") == DRONE_IMAGE for spec in raw["services"].values())
     else:
@@ -148,6 +171,8 @@ class UpResult:
 
 def up(stack: Stack) -> UpResult:
     """Start the stack, or find it running, and wait until it is ready."""
+    if isinstance(stack.compose, Native):
+        return _native_up(stack, stack.compose)
     _require_docker()
     running_before = _project_containers(stack.project)
     if not running_before:
@@ -170,6 +195,9 @@ def up(stack: Stack) -> UpResult:
 
 
 def down(stack: Stack) -> None:
+    if isinstance(stack.compose, Native):
+        _native_down(stack)
+        return
     _require_docker()
     _docker(["compose", "-p", stack.project, "down", "--remove-orphans", "--volumes", "--timeout", "5"],
             what=f"down {stack.name}")
@@ -217,6 +245,180 @@ def rtsp_describe(url: str, timeout_s: float = 3.0) -> str:
                 break
             body += chunk
         return body.decode(errors="replace")
+
+
+def _native(raw: dict, source: str) -> Native:
+    allowed = {"os", "dir_env", "host_ports", "programs"}
+    if unknown := set(raw) - allowed:
+        raise HarnessError(f"{source}: unknown [native] keys {sorted(unknown)}")
+    if missing := allowed - set(raw):
+        raise HarnessError(f"{source}: [native] needs {sorted(missing)}")
+    if raw["os"] not in NATIVE_OSES:
+        raise HarnessError(f"{source}: [native] os must be one of {sorted(NATIVE_OSES)}, not {raw['os']!r}")
+    programs = tuple(NativeProgram(p["name"], p["exe"], tuple(p.get("args", ()))) for p in raw["programs"])
+    if not programs:
+        raise HarnessError(f"{source}: [native] needs at least one program")
+    return Native(raw["os"], raw["dir_env"], programs)
+
+
+NATIVE_OSES = {"windows", "linux"}
+HOST_OS = "windows" if sys.platform == "win32" else "linux"
+
+
+@dataclass
+class _Started:
+    """The programs one native `up` started, held unwaited so no PID is reused until `down`."""
+
+    procs: list[subprocess.Popen]
+    logs: list[Path]
+    group: object
+
+
+_NATIVE_STARTED: dict[str, _Started] = {}
+
+
+def _native_up(stack: Stack, native: Native) -> UpResult:
+    if native.os != HOST_OS:
+        raise HarnessError(f"{stack.name} is a native {native.os} stack; this host runs {HOST_OS}")
+    started = time.monotonic()
+    if stack.name in _NATIVE_STARTED:
+        _wait_ready(stack)
+        return UpResult(True, 0.0, time.monotonic() - started)
+    folder_text = os.environ.get(native.dir_env)
+    if not folder_text or not Path(folder_text).is_dir():
+        raise HarnessError(f"{stack.name}: set {native.dir_env} to the folder that holds "
+                           f"{', '.join(p.exe for p in native.programs)}")
+    folder = Path(folder_text)
+    for program in native.programs:
+        if not (folder / program.exe).is_file():
+            raise HarnessError(f"{stack.name}: {folder / program.exe} not found")
+    busy = [f"{hp} ({error})" for hp in stack.host_ports if (error := _bind_error(hp))]
+    if busy:
+        raise HarnessError(f"{stack.name}: host ports in use: {', '.join(busy)}")
+
+    group = _ProcessGroup()
+    run = _Started([], [], group)
+    _NATIVE_STARTED[stack.name] = run
+    try:
+        log_dir = Path(tempfile.mkdtemp(prefix=f"{PROJECT_PREFIX}{stack.name}-"))
+        for program in native.programs:
+            log = log_dir / f"{program.name}.log"
+            with log.open("wb") as out:
+                run.procs.append(group.start([str(folder / program.exe), *program.args], folder, out))
+            run.logs.append(log)
+        containers_s = time.monotonic() - started
+        _wait_ready(stack)
+    except BaseException:
+        _native_down(stack)
+        raise
+    return UpResult(False, containers_s, time.monotonic() - started)
+
+
+def _native_down(stack: Stack) -> None:
+    run = _NATIVE_STARTED.pop(stack.name, None)
+    if run is None:
+        return
+    run.group.end()
+    for proc in run.procs:
+        proc.wait()
+
+
+def _native_logs_tail(stack: Stack) -> str:
+    run = _NATIVE_STARTED.get(stack.name)
+    if run is None:
+        return f"{stack.name} is not running"
+    tails = []
+    for log in run.logs:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+        tails.append(f"last log lines of {log.stem}:\n" + "\n".join(lines))
+    return "\n".join(tails)
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _CREATE_SUSPENDED = 0x00000004
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _ntdll = ctypes.WinDLL("ntdll")
+    _ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+
+    def _check(ok: object, what: str) -> None:
+        if not ok:
+            raise HarnessError(f"{what} failed: {ctypes.FormatError(ctypes.get_last_error())}")
+
+    class _ProcessGroup:
+        """A Job Object that ends every process in it, children included, when it closes."""
+
+        def __init__(self) -> None:
+            self._job = _kernel32.CreateJobObjectW(None, None)
+            _check(self._job, "CreateJobObject")
+            limits = _ExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            _check(_kernel32.SetInformationJobObject(self._job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                                     ctypes.byref(limits), ctypes.sizeof(limits)),
+                   "SetInformationJobObject")
+
+        def start(self, argv: list[str], cwd: Path, out) -> subprocess.Popen:
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    creationflags=_CREATE_SUSPENDED)
+            handle = int(proc._handle)
+            if not _kernel32.AssignProcessToJobObject(self._job, handle):
+                proc.kill()
+                proc.wait()
+                _check(False, "AssignProcessToJobObject")
+            if _ntdll.NtResumeProcess(handle) != 0:
+                raise HarnessError(f"NtResumeProcess of {argv[0]} failed")
+            return proc
+
+        def end(self) -> None:
+            if self._job:
+                _kernel32.TerminateJobObject(self._job, 1)
+                _kernel32.CloseHandle(self._job)
+                self._job = None
+else:
+    import signal
+
+    class _ProcessGroup:
+        """One new session per program; `end` signals each whole process group."""
+
+        def __init__(self) -> None:
+            self._procs: list[subprocess.Popen] = []
+
+        def start(self, argv: list[str], cwd: Path, out) -> subprocess.Popen:
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+            self._procs.append(proc)
+            return proc
+
+        def end(self) -> None:
+            for proc in self._procs:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self._procs.clear()
 
 
 def _wait_ready(stack: Stack) -> None:
@@ -388,12 +590,17 @@ def _port_owner(hp: HostPort) -> str | None:
 
 
 def _logs_tail(stack: Stack) -> str:
+    if isinstance(stack.compose, Native):
+        return _native_logs_tail(stack)
     proc = subprocess.run(["docker", "compose", "-p", stack.project, "logs", "--no-color", "--tail", "15"],
                           capture_output=True, encoding="utf-8", errors="replace", check=False)
     return f"last log lines of {stack.project}:\n{proc.stdout.strip() or proc.stderr.strip()}"
 
 
 def _status_line(stack: Stack) -> str:
+    if isinstance(stack.compose, Native):
+        state = "up" if stack.name in _NATIVE_STARTED else "not started by this process"
+        return f"{stack.name:14} native {stack.compose.os}, {state}"
     containers = _project_containers(stack.project)
     if not containers:
         return f"{stack.name:14} down"
