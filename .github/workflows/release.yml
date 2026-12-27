@@ -28,15 +28,15 @@ env:
   SIMI_NATIVE_SITL_DIR: D:\native-sitl
   # The Cygwin packages ArduPilot's own cygwin_build.yml installs today. The cache key covers them and
   # NATIVE_SITL_RECIPE, which a change to the build steps below bumps.
-  CYGWIN_PACKAGES: cygwin64 gcc-g++=13.4.0-1 python312 python312-pip git procps gettext
-  NATIVE_SITL_RECIPE: "1"
+  CYGWIN_PACKAGES: cygwin64 gcc-g++=13.4.0-1 ccache python312 python312-pip git procps gettext
+  NATIVE_SITL_RECIPE: "2"
 
 jobs:
   # ArduCopter SITL for Windows, built under Cygwin from parity/pins.toml [native.ardupilot], with
   # its Cygwin DLLs, copter.parm and the pinned mavp2p: the folder stack windows-ardupilot runs.
   native_sitl:
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -76,19 +76,35 @@ jobs:
         with:
           packages: ${{ env.CYGWIN_PACKAGES }}
           add-to-path: false
+      # A cold build takes over an hour. ccache keeps what a cancelled or failed build compiled, so the
+      # next run resumes; the folder cache above still holds only a folder that passed the smoke step.
+      - uses: actions/cache/restore@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ccache
+          key: native-sitl-ccache-${{ steps.pins.outputs.tag }}-${{ github.run_id }}
+          restore-keys: native-sitl-ccache-${{ steps.pins.outputs.tag }}-
       - name: Build ArduCopter SITL under Cygwin
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: ardupilot
         env:
           PATH: /usr/bin:$(cygpath ${SYSTEMROOT})/system32
         shell: C:\cygwin\bin\bash.exe --noprofile --norc -o igncr -eo pipefail '{0}'
+        timeout-minutes: 150
         run: |
           export PATH=/usr/local/bin:/usr/bin:$(cygpath "$SYSTEMROOT")/system32
+          export CCACHE_DIR=$(cygpath -u "$GITHUB_WORKSPACE")/ccache CCACHE_BASEDIR=$(cygpath -u "$GITHUB_WORKSPACE")
+          export CCACHE_SLOPPINESS=file_stat_matches,include_file_ctime,include_file_mtime,time_macros
+          export CCACHE_COMPRESS=1 CCACHE_MAXSIZE=1G
+          mkdir -p /usr/local/bin "$CCACHE_DIR"
+          for cc in gcc g++ x86_64-pc-cygwin-gcc x86_64-pc-cygwin-g++; do ln -sf /usr/bin/ccache "/usr/local/bin/$cc"; done
           git config --global --add safe.directory '*'
           python3 --version
           python3 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
-          python3 ./waf configure --board sitl --toolchain x86_64-pc-cygwin
-          python3 ./waf copter
+          # Scripting is off: no scenario runs Lua, and its binding generator hung the first build.
+          python3 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
+          python3 ./waf copter -j4
+          ccache -s
           out=$(cygpath -u "$SIMI_NATIVE_SITL_DIR")
           mkdir -p "$out"
           cp -v build/sitl/bin/arducopter "$out/arducopter.exe"
@@ -98,6 +114,11 @@ jobs:
           done
           git log -1 --format='%H %d' > "$out/ardupilot.txt"
           ls -l "$out"
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ccache
+          key: native-sitl-ccache-${{ steps.pins.outputs.tag }}-${{ github.run_id }}
       - name: Fetch the pinned mavp2p
         if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh
