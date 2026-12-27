@@ -30,7 +30,7 @@ env:
   # Copter-4.5.7's generators were built with on Cygwin. Under python312 its dronecan generator stops.
   # The cache key covers them and NATIVE_SITL_RECIPE, which a change to the build steps below bumps.
   CYGWIN_PACKAGES: cygwin64 gcc-g++=13.4.0-1 ccache python39 python39-pip python39-setuptools python39-wheel git procps gettext
-  NATIVE_SITL_RECIPE: "3"
+  NATIVE_SITL_RECIPE: "4"
 
 jobs:
   # ArduCopter SITL for Windows, built under Cygwin from parity/pins.toml [native.ardupilot], with
@@ -100,11 +100,11 @@ jobs:
           mkdir -p /usr/local/bin "$CCACHE_DIR"
           for cc in gcc g++ x86_64-pc-cygwin-gcc x86_64-pc-cygwin-g++; do ln -sf /usr/bin/ccache "/usr/local/bin/$cc"; done
           git config --global --add safe.directory '*'
-          python3 --version
-          python3 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
-          python3 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
+          python3.9 --version
+          python3.9 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
+          python3.9 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
           # The build is silent for minutes at a time; the running processes show it is alive.
-          python3 ./waf copter -j4 &
+          python3.9 ./waf copter -j4 &
           build=$!
           while kill -0 "$build" 2>/dev/null; do sleep 300; kill -0 "$build" 2>/dev/null && ps -ef | tail -n +2 | cut -c1-200; done
           wait "$build"
