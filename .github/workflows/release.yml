@@ -101,7 +101,18 @@ jobs:
           git config --global --add safe.directory '*'
           python3 --version
           python3 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
-          # Scripting is off: no scenario runs Lua, and its binding generator hung the first build.
+          gcc -std=c99 -o /tmp/gen-bindings libraries/AP_Scripting/generator/src/main.c
+          mkdir -p /tmp/gb
+          status=0
+          timeout 300 /tmp/gen-bindings -o /tmp/gb/lua_generated_bindings \
+            -i libraries/AP_Scripting/generator/description/bindings.desc </dev/null > /tmp/gb/out.txt 2>&1 || status=$?
+          echo "gen-bindings exit $status"; tail -20 /tmp/gb/out.txt; ls -l /tmp/gb
+          if [ "$status" -ne 0 ]; then
+            timeout 60 strace -o /tmp/gb/strace.txt /tmp/gen-bindings -o /tmp/gb/again \
+              -i libraries/AP_Scripting/generator/description/bindings.desc </dev/null || true
+            tail -60 /tmp/gb/strace.txt
+            exit 1
+          fi
           python3 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
           python3 ./waf copter -j4
           ccache -s
