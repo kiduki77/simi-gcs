@@ -27,7 +27,7 @@ env:
   SIMI_VERSION: "0.0.1"
   SIMI_NATIVE_SITL_DIR: D:\native-sitl
   # ArduPilot's own Cygwin packages from 2025-03 to 2026-03 (cygwin_build.yml), the Python that
-  # Copter-4.5.7's generators were built with on Cygwin. Under python312 its dronecan generator stops.
+  # Copter-4.5.7's generators ran on under Cygwin. Under python312 the build stops in its generator step.
   # The cache key covers them and NATIVE_SITL_RECIPE, which a change to the build steps below bumps.
   CYGWIN_PACKAGES: cygwin64 gcc-g++=13.4.0-1 ccache python39 python39-pip python39-setuptools python39-wheel git procps gettext
   NATIVE_SITL_RECIPE: "4"
