@@ -1877,9 +1877,30 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 - **검증.** `b_site_upgrade`, `upgrade_rollback_on_migration_failure`(windows-only, 실패 주입).
 - **끝.** 판 N에서 N+1로 올리고, 실패를 주입하면 N으로 돌아간다.
 
+#### G8-08 배포 쪽 빠진 연산
+- **기능.** 없음(부록 B)
+- **의존.** G5-22, G5-26, G5-27, G5-29
+- **만든다.** G8-07 기능 지도가 찾은, 합친 단위가 빠뜨린 옛 연산 일곱 개(명세가 그대로 두는 동작이다). `GET /api/fleet/v1/models/{sha256}/revoke-preview`(철회하면 영향받는 기체와 배포), `POST /api/fleet/v1/rollouts/{rollout_id}/remaining-draft`(끝난 배포의 남은 기체로 초안), `POST /api/fleet/v1/rollouts/{rollout_id}/vehicles/{sysid}/retry`(실패한 기체 하나 다시), `POST /api/fleet/v1/jobs/{job_id}/activate`(설치를 마친 job을 활성화로), `GET /api/fleet/v1/rollouts/{rollout_id}/rollback-preview`와 `POST /api/fleet/v1/rollouts/{rollout_id}/rollback`(배포 단위 되돌리기), `DELETE /api/fleet/v1/software/{version}`(쓰는 기체나 진행 중 배포가 있으면 거부). `parity/feature_map/dep.tsv`의 그 일곱 칸. 생성 클라이언트.
+- **검증.** 부록 B 불변식(무장·상태 모름 기체에는 활성화도 되돌리기도 보내지 않는다, `ArmedGuard`), 라우트마다 성공과 거부 한 쌍.
+- **끝.** dep.tsv의 일곱 칸이 새 연산으로 채워지고, 시동 기체가 있으면 활성화와 되돌리기가 막은 기체를 이름 대며 거부된다.
+
+#### G8-09 플랫폼·기록 쪽 빠진 연산
+- **기능.** 없음(부록 B)
+- **의존.** G8-02, G6-02
+- **만든다.** G8-07 기능 지도가 찾은 빠진 옛 연산 세 개. `GET /api/platform/v1/removable-drives`(백업 내보내기의 `drive`가 고르는 목록과 같은 출처), `GET /api/platform/v1/model-files?drive=`(복원 전에 드라이브의 모델 파일을 보인다), `POST /api/ops/v1/retrievals/{id}/pause`(부분 파일을 남기고 멈춘다. 다시 받기는 지금의 `POST /api/ops/v1/vehicles/{sysid}/retrievals`). `parity/feature_map/plt.tsv`·`rec.tsv`의 그 세 칸. 생성 클라이언트.
+- **검증.** `removable_drives_match_export`, `model_files_listed_before_restore`, `retrieval_pause_then_resume_keeps_partial`.
+- **끝.** 세 칸이 새 연산으로 채워진다.
+
+#### G8-10 오류 의미 덮기 시험
+- **기능.** 없음(부록 B)
+- **의존.** G0-06
+- **만든다.** `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`(각 영역 오류 enum의 `situations()` 합이 `parity/error_semantics/table.tsv`를 다 덮는다). 빠진 영역의 `situations()`와 덮이지 않은 상황.
+- **검증.** `error_semantics_covered`.
+- **끝.** 범위와 끝 정의 5번이 시험으로 선다.
+
 #### G8-07 끝 확인
 - **기능.** 없음(부록 B)
-- **의존.** G8-03, G8-05, G8-06
+- **의존.** G8-03, G8-05, G8-06, G8-08, G8-09, G8-10(기능 지도 빈 칸 0과 범위와 끝 5번이 이 셋에 걸린다. 명세가 없앤 옛 연산, 곧 DEP-01 다시 검사와 PLT-23 단계 조회·버리기는 기능 지도에 `폐기`로 적고 검사기가 그 명세 줄을 확인한다. 2026-12-27)
 - **만든다.** `parity/e2e/scenarios/release_full.py`(설치 → 첫 실행 → 운용 → 백업 → 복원), `docs/demo/g8.md`, 범위와 끝 정의 9개 항목의 확인 기록.
 - **검증.** 운용. 전체 시나리오 skip 0, `check_feature_map.py --new` 빈 칸 0, `check_plan_coverage.py` 문제 0.
 - **끝.** 범위와 끝 정의 전부.
@@ -2145,6 +2166,9 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 | G6-07 | 화면(REC-01~11의 화면) |
 | G6-14 | 화면(OPS-21의 화면)과 시뮬 영상 경로(Studio 계약) |
 | G8-06 | Simi 판 사이 업그레이드(PLT-43의 업그레이드 쪽) |
+| G8-08 | 배포 쪽 빠진 옛 연산(DEP-04, DEP-11~14, DEP-20의 나머지 연산, G8-07 기능 지도) |
+| G8-09 | 플랫폼·기록 쪽 빠진 옛 연산(PLT-21, PLT-22, REC-18의 나머지 연산, G8-07 기능 지도) |
+| G8-10 | 오류 의미 덮기 시험(범위와 끝 5번) |
 | G8-07 | 끝 확인 |
 
 ## 부록 C. 드론 쪽에 필요한 일
