@@ -103,11 +103,7 @@ jobs:
           python3.9 --version
           python3.9 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
           python3.9 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
-          # The build is silent for minutes at a time; the running processes show it is alive.
-          python3.9 ./waf copter -j4 &
-          build=$!
-          while kill -0 "$build" 2>/dev/null; do sleep 300; kill -0 "$build" 2>/dev/null && ps -ef | tail -n +2 | cut -c1-200; done
-          wait "$build"
+          python3.9 ./waf copter -j4
           ccache -s
           out=$(cygpath -u "$SIMI_NATIVE_SITL_DIR")
           mkdir -p "$out"
