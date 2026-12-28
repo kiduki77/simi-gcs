@@ -19,8 +19,8 @@ use simi_store::{Durability, StoreError};
 use super::book::{Change, Epoch};
 use super::jobs::{directory_generations, load, prune, to_i64};
 use super::{
-    ChunkRequest, Inner, Job, RetrievalJob, RetrievalReason, RetrievalState, SlotGuard, Stop,
-    blocked,
+    ChunkRequest, Inner, Job, PauseRequest, RetrievalJob, RetrievalReason, RetrievalState,
+    SlotGuard, Stop, blocked,
 };
 use crate::RecordsError;
 use crate::index::{self, PutError, SortieFile};
@@ -32,10 +32,39 @@ use crate::unix_ms;
 /// is still held.
 type Slot = Arc<Mutex<Option<SlotGuard>>>;
 
-/// One run of a job by its task: the book epoch it writes under and the cancel it stops on.
+/// One run of a job by its task: the book epoch it writes under and the cancel and pause it stops
+/// on.
 pub(super) struct Attempt {
     pub(super) epoch: Epoch,
     pub(super) cancelled: Arc<AtomicI64>,
+    pub(super) pause: PauseRequest,
+}
+
+impl Attempt {
+    fn cancelled(&self, id: i64) -> bool {
+        self.cancelled.load(Ordering::SeqCst) == id
+    }
+
+    /// A person's cancel, then a person's pause, of job `id`.
+    fn stop_asked(&self, id: i64) -> Option<Stop> {
+        if self.cancelled(id) {
+            Some(Stop::Cancelled)
+        } else if self.pause.is_requested() {
+            Some(Stop::Paused)
+        } else {
+            None
+        }
+    }
+}
+
+/// How a job's task ended.
+pub(super) enum Ended {
+    /// As the store holds the job now, for the task to publish.
+    Stored(RetrievalJob),
+    /// The task could not write its end.
+    Unsaved,
+    /// A person paused it. The task wrote nothing; the pause writes and publishes the job.
+    Paused,
 }
 
 fn free(slot: &Slot) {
@@ -44,15 +73,15 @@ fn free(slot: &Slot) {
 
 /// Fetches and verifies every file, and commits the job's `verified` transition with the index row
 /// and the files. Whatever stops it short is written as the job's state, unless a person cancelled
-/// it. Returns the job as the store now holds it, for the caller to publish; the sortie's slot is
-/// free by then. `superseded` is the generation of the open job this job's start replaced.
+/// or paused it. The sortie's slot is free by the time it returns. `superseded` is the generation
+/// of the open job this job's start replaced.
 pub(super) async fn run(
     inner: &Arc<Inner>,
     mut job: Job,
     attempt: &Attempt,
     guard: SlotGuard,
     superseded: Option<NonZeroU64>,
-) -> Option<RetrievalJob> {
+) -> Ended {
     let slot: Slot = Arc::new(Mutex::new(Some(guard)));
     let fetched = fetch_all(inner, &job, attempt).await;
     let now = unix_ms(SystemTime::now());
@@ -95,7 +124,7 @@ pub(super) async fn run(
                     .unwrap_or_else(PoisonError::into_inner)
                     .is_none()
                 {
-                    return None;
+                    return Ended::Unsaved;
                 }
                 (
                     RetrievalState::Failed,
@@ -105,6 +134,14 @@ pub(super) async fn run(
             }
         },
         Err((Stop::Cancelled, _)) => return stopped_by_cancel(inner, job.id, staging).await,
+        Err((Stop::Paused, _)) => {
+            free(&slot);
+            // A cancel that found the slot still held left the partial files to this task.
+            if attempt.cancelled(job.id) {
+                return stopped_by_cancel(inner, job.id, staging).await;
+            }
+            return Ended::Paused;
+        }
         Err((Stop::At(state, reason), received)) => (state, Some(reason), received),
     };
     if state != RetrievalState::Verified {
@@ -139,7 +176,7 @@ pub(super) async fn run(
             Ok(false) => return stopped_by_cancel(inner, job.id, staging).await,
             Err(error) => {
                 tracing::error!(%error, job = job.id, "retrieval state not saved");
-                return None;
+                return Ended::Unsaved;
             }
         }
     }
@@ -147,27 +184,24 @@ pub(super) async fn run(
     job.reason = reason;
     job.received_bytes = received;
     job.updated_at_ms = now;
-    Some(job.view())
+    Ended::Stored(job.view())
 }
 
 /// What the store says of a job someone else moved, as a cancel did. A cancelled job's partial
 /// files go.
-async fn stopped_by_cancel(
-    inner: &Inner,
-    id: i64,
-    staging: std::path::PathBuf,
-) -> Option<RetrievalJob> {
+async fn stopped_by_cancel(inner: &Inner, id: i64, staging: std::path::PathBuf) -> Ended {
     let job = match inner.parts.store.read(move |conn| load(conn, id)).await {
-        Ok(job) => job?,
+        Ok(Some(job)) => job,
+        Ok(None) => return Ended::Unsaved,
         Err(error) => {
             tracing::error!(%error, job = id, "retrieval job not read back");
-            return None;
+            return Ended::Unsaved;
         }
     };
     if job.state == RetrievalState::Cancelled {
         let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&staging)).await;
     }
-    Some(job.view())
+    Ended::Stored(job.view())
 }
 
 /// How a commit ended.
@@ -324,6 +358,9 @@ pub(super) async fn fetch_file(
     before: u64,
     attempt: &Attempt,
 ) -> Result<(), (Stop, u64)> {
+    if let Some(stop) = attempt.stop_asked(job.id) {
+        return Err((stop, 0));
+    }
     let target = generation_dir.join(&file.path);
     let staged = staging.join(staged_name(file));
     let part = staging.join(part_name(file));
@@ -351,8 +388,8 @@ pub(super) async fn fetch_file(
     .map_err(|error| (Stop::from(error), 0))?;
     progress(inner, attempt, job, before + offset);
     while offset < file.bytes {
-        if attempt.cancelled.load(Ordering::SeqCst) == job.id {
-            return Err((Stop::Cancelled, offset));
+        if let Some(stop) = attempt.stop_asked(job.id) {
+            return Err((stop, offset));
         }
         let paused = |reason| {
             (
@@ -376,12 +413,14 @@ pub(super) async fn fetch_file(
             sha256: file.sha256.clone(),
             size: file.bytes,
         };
-        // A vehicle that arms mid-chunk stops the chunk, not only the next one.
+        // A vehicle that arms mid-chunk, or a person's pause, stops the chunk, not only the next
+        // one. Nothing of an abandoned chunk is appended.
         let chunk = tokio::select! {
             chunk = inner.parts.files.fetch(job.sysid, request) => {
                 chunk.map_err(|error| (Stop::of_chunk(error, job.trigger), offset))?
             }
             reason = until_blocked(inner, job.sysid) => return Err(paused(reason)),
+            () = attempt.pause.requested() => return Err((Stop::Paused, offset)),
         };
         let got = chunk.len() as u64;
         if got == 0 || got > len {

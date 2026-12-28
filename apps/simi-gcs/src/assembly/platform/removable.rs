@@ -5,6 +5,7 @@
 //! upper-cases it; Unix strips trailing `/`. Exports go to `<drive>/Simi GCS Backups/`, and a
 //! restore reads only from there. A link where that folder should be is not a drive's folder.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -77,6 +78,22 @@ pub fn find(drives: &DrivesPort, requested: &str) -> Option<RemovableDrive> {
     drives()
         .into_iter()
         .find(|drive| normalize(&drive.mount) == requested)
+}
+
+/// The drives an export accepts now, as [`find`] sees the port: one per mount under its first
+/// spelling, and only those whose backup folder is a plain folder or not there yet. By mount.
+pub fn listed(drives: &DrivesPort) -> Vec<RemovableDrive> {
+    let mut seen = HashSet::new();
+    let mut listed: Vec<(String, RemovableDrive)> = drives()
+        .into_iter()
+        .filter_map(|drive| {
+            let mount = normalize(&drive.mount);
+            seen.insert(mount.clone()).then_some((mount, drive))
+        })
+        .filter(|(_, drive)| drive.backup_folder().is_some())
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed.into_iter().map(|(_, drive)| drive).collect()
 }
 
 /// A symlink, or on Windows any reparse point such as a junction.

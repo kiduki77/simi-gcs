@@ -5527,6 +5527,7 @@
         "enum": [
           "running",
           "paused_armed",
+          "paused",
           "interrupted",
           "failed",
           "verified",

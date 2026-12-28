@@ -63,7 +63,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0008_sortie_deletions",
         "0009_sortie_context",
         "0010_sortie_context_captures",
-        "0011_field_analyses"
+        "0011_field_analyses",
+        "0012_retrieval_paused"
     ]
 );
 

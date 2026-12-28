@@ -1356,8 +1356,22 @@ pub fn routes(exports: Exports) -> Routes {
         (status = 500, description = "`internal_error`"),
     ),
 )]
-async fn get_removable_drives(State(_exports): State<Exports>) -> Json<RemovableDrives> {
-    todo!("G8-09: list the drives the export accepts")
+async fn get_removable_drives(State(exports): State<Exports>) -> Json<RemovableDrives> {
+    let parts = &exports.inner.parts;
+    let (drives, cap) = (Arc::clone(&parts.drives), parts.fat_max_file_bytes);
+    let listed = blocking(move || removable::listed(&drives)).await;
+    Json(RemovableDrives {
+        folder: removable::BACKUP_FOLDER.to_owned(),
+        drives: listed
+            .into_iter()
+            .map(|drive| RemovableDriveView {
+                max_file_bytes: drive.is_fat().then_some(cap),
+                mount: drive.mount,
+                file_system: drive.file_system,
+                free_bytes: drive.free_bytes,
+            })
+            .collect(),
+    })
 }
 
 /// Seals a kept backup to a download or a removable drive, unless a vehicle may be armed.
