@@ -3,6 +3,13 @@ all-features = true
 
 [advisories]
 version = 2
+ignore = [
+    # zbus 5.x: a D-Bus message with an unknown header field stops the connection reader.
+    # Only the desktop shell's tauri notification and single-instance plugins pull zbus 5,
+    # and only on Linux targets (D-Bus). Simi GCS ships for Windows. zbus 6 is on the fixed
+    # 6.9.0. Drop this entry when those plugins move to zbus >= 6.9. (2026-12-28)
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 is Linux-only D-Bus in the tauri shell plugins; the product ships for Windows; zbus 6 is on the fixed 6.9.0" },
+]
 
 [licenses]
 version = 2
