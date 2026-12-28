@@ -337,6 +337,31 @@ impl SoftwareUpdates {
             .collect())
     }
 
+    /// Refuses a retry of `version` to `sysid` with the answer a start of it would get. The
+    /// vehicle's busy check is the engine's, in the retry's own transaction. A retry carries no
+    /// `allow_downgrade`, so it never goes back past what the vehicle runs.
+    pub(crate) async fn retry_refusal(&self, version: &str, sysid: Sysid) -> Result<(), ApiError> {
+        self.sendable(version).await?;
+        let vehicle = self
+            .parts
+            .facts
+            .ask(vec![sysid])
+            .await
+            .map_err(|_| StartRefusal::FactsUnavailable)?
+            .into_iter()
+            .find(|vehicle| vehicle.sysid == sysid);
+        match self.judge(vehicle.as_ref(), false, version, false) {
+            None => Ok(()),
+            Some(reason) => Err(StartRefusal::TargetsRefused {
+                targets: vec![RefusedTarget {
+                    sysid: sysid.get(),
+                    reason,
+                }],
+            }
+            .into()),
+        }
+    }
+
     /// Inserts the rollout under the library lock, so a prune never deletes the bundle of a job
     /// being inserted.
     async fn insert(

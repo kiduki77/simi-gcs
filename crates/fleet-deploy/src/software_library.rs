@@ -847,12 +847,13 @@ pub(crate) async fn list_releases(
 
 impl SoftwareUpdates {
     /// Takes the library lock for a retry of the `software` job `of`, once its release row and
-    /// bundle file are still there. Hold the guard until the retry is inserted, so no prune or
-    /// delete removes the bundle of a job being inserted.
+    /// bundle file are still there and a start of that release to the vehicle would be accepted.
+    /// Hold the guard until the retry is inserted, so no prune or delete removes the bundle of a
+    /// job being inserted.
     pub(crate) async fn hold_release(
         &self,
         of: &Job,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, ControlFailure> {
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
         let payload: SoftwarePayload = serde_json::from_value(of.payload.clone())
             .map_err(|_| ControlFailure::ReleaseMissing)?;
         let held = self.library.lock.lock().await;
@@ -861,12 +862,14 @@ impl SoftwareUpdates {
             .parts
             .store
             .read(move |conn| release(conn, &version))
-            .await?
+            .await
+            .map_err(ControlFailure::from)?
             .filter(|row| row.bundle_sha256 == payload.bundle_sha256)
             .ok_or(ControlFailure::ReleaseMissing)?;
         if !bundle_path(&self.parts.dir, &row.bundle_sha256).is_file() {
-            return Err(ControlFailure::ReleaseMissing);
+            return Err(ControlFailure::ReleaseMissing.into());
         }
+        self.retry_refusal(&row.version, of.sysid).await?;
         point(
             &self.parts.seams,
             Point::RetryChecked {
