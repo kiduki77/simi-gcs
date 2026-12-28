@@ -168,7 +168,28 @@ impl DomainError for RestoreError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "model_registry_service_restore_artifacts_model_archive_incomplete",
+            "model_registry_service_restore_artifacts_model_archive_of_another_db",
+            "backup_model_archive_open_into_bundle_invalid",
+            "backup_model_archive_open_into_bundle_invalid_2",
+            "backup_model_archive_open_into_bundle_invalid_3",
+            "backup_model_archive_open_into_bundle_invalid_4",
+            "backup_model_archive_open_into_bundle_tampered",
+            "backup_model_archive_open_into_bundle_tampered_2",
+            "backup_model_archive_open_into_bundle_unsupported",
+            "backup_model_archive_open_model_archive_bundle_invalid",
+            "database_backups_models_gcs_storage_insufficient",
+            "database_backups_models_model_archive_incomplete",
+            "database_backups_models_model_archive_of_another_db",
+            "database_backups_models_model_store_of_another_db",
+            "database_backups_models_models_restore_failed",
+            "database_backups_models_models_restore_in_progress",
+            "database_backups_models_storage_unavailable",
+            "database_backups_models_wrong_password",
+            "database_backups_restore_models_models_file_not_found",
+            "database_backups_restore_models_models_restore_in_progress",
+        ]
     }
 }
 

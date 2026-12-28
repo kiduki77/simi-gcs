@@ -405,6 +405,10 @@ impl DomainError for OnboardError {
             "vehicle_fences_upload_vehicle_fences_fence_verification_failed",
             "vehicle_fences_upload_vehicle_fences_no_fences_registered",
             "vehicle_mission_profile_resolve_profile_profile_unsupported_vehicle",
+            "errors_mission_fence_disable_failed",
+            "errors_mission_fence_enable_failed",
+            "errors_mission_fence_unsupported_firmware",
+            "errors_mission_no_fences_registered",
         ]
     }
 }

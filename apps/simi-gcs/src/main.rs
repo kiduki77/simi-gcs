@@ -46,6 +46,7 @@ use crate::config::GcsConfig;
 const USAGE: &str = "usage: simi-gcs serve [--root <dir>]
        simi-gcs reset-password <username> [--root <dir>]
        simi-gcs openapi
+       simi-gcs error-situations
        simi-gcs service --root <dir>
        simi-gcs lock-check --root <dir>
 
@@ -58,6 +59,9 @@ reset-password  Gives <username> a temporary password, printed once, to be
                 changed at next login. Ends their sessions, within 30 s when
                 the server is running. Run it at the server's console.
 openapi         Prints the OpenAPI document of every route and exits.
+error-situations
+                Prints each `<error type>\t<situation_id>` claim on
+                parity/error_semantics/table.tsv, sorted, and exits.
 service         Serves the GCS as the Windows service SimiGCS. Only the
                 service manager starts it.
 lock-check      Exits 0 when no GCS holds <dir>/var/gcs.lock, 3 when one
@@ -157,7 +161,10 @@ fn main() -> ExitCode {
             run(async { reset_password(&root, &username) }).map(|()| Stopped::Done)
         }
         Some(Command::OpenApi) => run(print_openapi()).map(|()| Stopped::Done),
-        Some(Command::ErrorSituations) => todo!("G8-10 error-situations"),
+        Some(Command::ErrorSituations) => {
+            print_error_situations();
+            Ok(Stopped::Done)
+        }
         Some(Command::Service { root }) => return service::run(root),
         Some(Command::LockCheck { root }) => return service::lock_check(&root),
         None => {
@@ -836,6 +843,22 @@ fn namer(registry: &Registry) -> ops_link::VehicleNamer {
 
 /// Builds the same router `serve` does, on a throwaway store, and prints
 /// its document. `cargo xtask gen` reads it.
+fn print_error_situations() {
+    let mut lines: Vec<String> = assembly::error_situations()
+        .into_iter()
+        .flat_map(|claims| {
+            claims
+                .situations
+                .iter()
+                .map(move |situation| format!("{}\t{situation}", claims.type_name))
+        })
+        .collect();
+    lines.sort_unstable();
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 async fn print_openapi() -> Result<(), Error> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(&dir.path().join("gcs.db"))?;

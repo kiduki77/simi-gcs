@@ -233,7 +233,14 @@ impl DomainError for BasemapError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "basemap_rejection_busy",
+            "basemap_rejection_cache_full",
+            "basemap_rejection_no_source",
+            "basemap_rejection_store_unavailable",
+            "basemap_rejection_too_many_tiles",
+            "basemap_rejection_zoom_too_low",
+        ]
     }
 }
 

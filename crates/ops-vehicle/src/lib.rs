@@ -45,3 +45,15 @@ pub use readiness::{
 pub use sequencer::pad_order::Layer;
 pub use sequencer::resume::{ResumeFault, ResumeStage, ResumeStopped};
 pub use status::derive_status;
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::alerts::UnknownAlert>(),
+        simi_http::situations_of::<crate::command::http::CommandError>(),
+        simi_http::situations_of::<crate::fence::http::FenceError>(),
+        simi_http::situations_of::<crate::fence::onboard::OnboardError>(),
+        simi_http::situations_of::<crate::http::UnknownVehicle>(),
+        simi_http::situations_of::<crate::sequencer::http::PadOrderError>(),
+    ]
+}

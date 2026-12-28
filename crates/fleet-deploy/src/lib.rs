@@ -75,3 +75,16 @@ impl Transfer {
         routes::routes(self.clone())
     }
 }
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::ai_vehicles::AiVehicleError>(),
+        simi_http::situations_of::<crate::kinds::ai_model::preview::RolloutError>(),
+        simi_http::situations_of::<crate::kinds::software::start::StartRefusal>(),
+        simi_http::situations_of::<crate::routes::ControlFailure>(),
+        simi_http::situations_of::<crate::software_library::UploadError>(),
+        simi_http::situations_of::<crate::transfer::Refusal>(),
+        simi_http::situations_of::<crate::trust::TrustError>(),
+    ]
+}

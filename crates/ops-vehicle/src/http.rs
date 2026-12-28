@@ -912,7 +912,10 @@ impl DomainError for UnknownVehicle {
     }
 
     fn situations() -> &'static [&'static str] {
-        &["vehicle_management_get_vehicle_unknown_vehicle"]
+        &[
+            "vehicle_management_get_vehicle_unknown_vehicle",
+            "vehicle_missions_vehicle_mission_capability_unknown_vehicle",
+        ]
     }
 }
 

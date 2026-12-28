@@ -131,7 +131,7 @@ async fn get_network_adapters(State(_): State<Shared>) -> Result<Json<NetworkAda
     Ok(Json(NetworkAdapters { adapters }))
 }
 
-struct AdaptersUnavailable;
+pub(crate) struct AdaptersUnavailable;
 
 impl DomainError for AdaptersUnavailable {
     fn code(&self) -> &'static str {

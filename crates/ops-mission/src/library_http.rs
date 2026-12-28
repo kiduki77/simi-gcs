@@ -425,6 +425,12 @@ impl DomainError for LibraryError {
             "mission_library_update_mission_nothing_to_update",
             "mission_library_update_mission_unknown_mission",
             "mission_library_update_mission_unknown_mission_2",
+            "errors_mission_invalid_input",
+            // Answered as `invalid_mission` with the plan's issues.
+            "errors_mission_unknown_required_step",
+            "errors_mission_unsupported_command",
+            "errors_mission_unsupported_frame",
+            "errors_mission_validation_failed",
         ]
     }
 }

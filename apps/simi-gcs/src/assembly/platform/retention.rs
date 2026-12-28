@@ -1044,7 +1044,19 @@ impl DomainError for RetentionError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "data_retention_policies_storage_unavailable",
+            "data_retention_refusal_backup_due",
+            "data_retention_refusal_backup_in_progress",
+            "data_retention_refusal_backup_state_unknown",
+            "data_retention_refusal_migration_in_progress",
+            "data_retention_refusal_retention_in_progress",
+            "data_retention_refusal_schema_not_current",
+            "data_retention_refusal_schema_state_unknown",
+            "data_retention_refusal_storage_unavailable",
+            "data_retention_update_policies_retention_policy_invalid",
+            "data_retention_update_policies_storage_unavailable",
+        ]
     }
 }
 

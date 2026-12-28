@@ -88,13 +88,13 @@ impl From<BlockReason> for Refusal {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct RefusedTarget {
+pub(crate) struct RefusedTarget {
     sysid: u8,
     reason: Refusal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum StartRefusal {
+pub(crate) enum StartRefusal {
     InvalidRequest,
     UnknownKind,
     NoTargets,
@@ -161,7 +161,16 @@ impl DomainError for StartRefusal {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "vehicle_software_bundle_changed",
+            "vehicle_software_targets_refused",
+            "software_update_service_start_update_bundle_incompatible",
+            "software_update_service_start_update_bundle_missing",
+            "software_update_service_start_update_bundle_missing_2",
+            "software_update_service_start_update_no_targets",
+            "software_update_service_start_update_targets_refused",
+            "app_judge_unknown_release",
+        ]
     }
 }
 

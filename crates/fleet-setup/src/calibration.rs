@@ -1954,7 +1954,15 @@ impl DomainError for CalibrationError {
 
     /// The old GCS's calibration errors were prose, with no situation of their own.
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "vehicle_calibration_calibration_busy",
+            "vehicle_calibration_no_calibration",
+            "vehicle_calibration_profile_unresolved",
+            "vehicle_calibration_rc_no_channels",
+            "vehicle_calibration_rc_not_measured",
+            "vehicle_calibration_unsupported_calibration",
+            "vehicle_calibration_vehicle_armed",
+        ]
     }
 }
 

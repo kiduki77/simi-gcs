@@ -631,7 +631,7 @@ fn now_ms() -> i64 {
 
 /// Refusals of the sim routes. A failed step answers with that step's own refusal, named.
 #[derive(Debug)]
-enum SimHostError {
+pub(crate) enum SimHostError {
     /// The field is out of bounds: ids of 1 to 64 safe characters, slots 0 to 15, a unicast sim
     /// PC address, a registrable vehicle name.
     InvalidField(&'static str),
@@ -728,7 +728,7 @@ impl DomainError for SimHostError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &["errors_sim_sysid_conflict"]
     }
 }
 

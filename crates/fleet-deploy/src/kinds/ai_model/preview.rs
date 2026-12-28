@@ -319,7 +319,7 @@ pub struct DraftQuery {
 
 /// The wizard's refusals.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RolloutError {
+pub(crate) enum RolloutError {
     UnknownModel,
     ModelNotDeployable {
         format: String,
@@ -411,7 +411,32 @@ impl DomainError for RolloutError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "ai_deploy_approval_required",
+            "ai_deploy_artifact_missing",
+            "ai_deploy_contract_mismatch",
+            "ai_deploy_deploy_in_progress",
+            "ai_deploy_invalid_ai_deploy_job",
+            "ai_deploy_invalid_rollout_draft",
+            "ai_deploy_no_draft",
+            "ai_deploy_no_targets",
+            "ai_deploy_owner_invalid_account",
+            "ai_deploy_plan_expired",
+            "ai_deploy_plan_stale",
+            "ai_deploy_preview_unknown_vehicle",
+            "ai_deploy_storage_unavailable",
+            "ai_deploy_unknown_release",
+            "ai_deployment_service_get_draft_no_draft",
+            "ai_deployment_service_preview_unknown_workload",
+            "ai_deployment_service_release_unknown_release",
+            "ai_deployment_service_run_approval_required",
+            "ai_deployment_service_run_no_targets",
+            "ai_rollout_drafts_checked_body_invalid_rollout_draft",
+            "ai_rollout_drafts_checked_body_invalid_rollout_draft_2",
+            "model_registry_service_deploy_release_bundle_too_large",
+            "postgres_ai_deployment_store_write_failure_deploy_in_progress",
+            "postgres_ai_deployment_store_write_failure_invalid_ai_deploy_job",
+        ]
     }
 }
 

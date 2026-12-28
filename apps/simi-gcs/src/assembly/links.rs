@@ -750,6 +750,7 @@ impl DomainError for LinksError {
             "links_not_started",
             // The old config file could not be read back; here the database failed.
             "links_put_stream_rates_invalid_config",
+            "link_management_service_remove_unmanaged_link",
         ]
     }
 }
@@ -790,7 +791,9 @@ mod tests {
             .skip(1)
             .filter_map(|line| {
                 let columns: Vec<&str> = line.split('\t').collect();
-                (columns[3] == "ops").then_some(columns[0])
+                // The old fleet link service refused removing a link it did not manage.
+                let fleet_link = columns[0] == "link_management_service_remove_unmanaged_link";
+                (columns[3] == "ops" || fleet_link).then_some(columns[0])
             })
             .collect();
         for situation in LinksError::situations() {

@@ -184,7 +184,19 @@ impl DomainError for SpatialError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            // Map search reads V-World data (plan G4-07), not a satellite snapshot.
+            "fleet_survey_assistant_map_snapshot_invalid_bounds",
+            "fleet_survey_assistant_map_snapshot_no_key",
+            "fleet_survey_assistant_map_snapshot_too_large",
+            "fleet_survey_assistant_map_snapshot_unavailable",
+            "map_snapshot_render_snapshot_map_snapshot_invalid_bounds",
+            "map_snapshot_render_snapshot_map_snapshot_no_key",
+            "map_snapshot_render_snapshot_map_snapshot_too_large",
+            "map_snapshot_render_snapshot_map_snapshot_unavailable",
+            "vworld_features_fetch_features_vworld_data_unavailable",
+            "vworld_features_fetch_features_vworld_no_key",
+        ]
     }
 }
 

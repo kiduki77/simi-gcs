@@ -142,7 +142,26 @@ impl DomainError for ControlFailure {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "ai_deploy_already_switched",
+            "ai_deploy_job_finished",
+            "ai_deploy_not_paired",
+            "ai_deploy_rollout_canceled",
+            "ai_deploy_rollout_not_paused",
+            "ai_deploy_unknown_job",
+            "ai_deploy_unknown_rollout",
+            "ai_deploy_unknown_workload",
+            "vehicle_software_run_finished",
+            "vehicle_software_unknown_run",
+            "ai_deployment_service_abandon_job_job_finished",
+            "ai_deployment_service_cancel_job_already_switched",
+            "ai_deployment_service_cancel_job_job_finished",
+            "ai_deployment_service_get_job_unknown_job",
+            "ai_deployment_service_get_rollout_unknown_rollout",
+            "ai_deployment_service_resume_rollout_rollout_canceled",
+            "ai_deployment_service_resume_rollout_rollout_not_paused",
+            "postgres_ai_deployment_store_save_job_job_conflict",
+        ]
     }
 }
 

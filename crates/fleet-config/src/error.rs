@@ -83,7 +83,24 @@ impl DomainError for ProfileError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "device_auth_secret_refusal_secret_forbidden_character",
+            "device_auth_secret_refusal_secret_ref_invalid",
+            "device_auth_secret_refusal_secret_too_long",
+            "rtk_profile_registry_invalid_rtk_profile",
+            "rtk_profile_registry_rtk_profile_name_taken",
+            "rtk_profile_registry_rtk_profile_not_found",
+            "rtk_profile_registry_storage_unavailable",
+            "site_profile_registry_checked_invalid_site_profile",
+            "site_profile_registry_invalid_site_profile",
+            "site_profile_registry_site_profile_default_conflict",
+            "site_profile_registry_site_profile_name_taken",
+            "site_profile_registry_site_profile_not_found",
+            "site_profile_registry_storage_unavailable",
+            "vehicle_enrollment_chosen_site_site_profile_unknown",
+            "vehicle_enrollment_site_profile_unknown",
+            "vehicle_registry_known_site_profile_site_profile_unknown",
+        ]
     }
 }
 
@@ -224,7 +241,43 @@ impl DomainError for ConfigPushError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "http_vehicle_config_agent_failed_agent_response_timeout",
+            "postgres_vehicle_config_state_store_save_approval_unknown_device",
+            "postgres_vehicle_config_state_store_save_invalid_config_state",
+            "postgres_vehicle_config_state_store_save_unknown_device",
+            "vehicle_config_agent_invalid_response",
+            "vehicle_config_agent_response_forged",
+            "vehicle_config_agent_too_old",
+            "vehicle_config_agent_unreachable",
+            "vehicle_config_approval_stale",
+            "vehicle_config_body_too_large",
+            "vehicle_config_config_approval_required",
+            "vehicle_config_contract_mismatch",
+            "vehicle_config_desired_invalid",
+            "vehicle_config_device_not_paired",
+            "vehicle_config_document_invalid",
+            "vehicle_config_envelope_invalid",
+            "vehicle_config_invalid_config_job",
+            "vehicle_config_job_not_found",
+            "vehicle_config_local_setup_required",
+            "vehicle_config_operation_storage_unavailable",
+            "vehicle_config_push_disabled",
+            "vehicle_config_push_malformed",
+            "vehicle_config_push_push_prepared_unreachable",
+            "vehicle_config_push_too_large",
+            "vehicle_config_request_id_reused_with_different_payload",
+            "vehicle_config_request_in_flight",
+            "vehicle_config_secret_missing",
+            "vehicle_config_storage_unavailable",
+            "vehicle_config_sysid_conflict",
+            "vehicle_config_unknown_profile",
+            "vehicle_config_unknown_vehicle",
+            "vehicle_config_vehicle_armed",
+            "secret_envelope_envelope_plaintext_envelope_too_large",
+            "secret_envelope_envelope_plaintext_envelope_too_many_secrets",
+            "secret_envelope_envelope_plaintext_secret_version_invalid",
+        ]
     }
 }
 
@@ -363,6 +416,16 @@ impl DomainError for RunError {
             "vehicle_config_plan_stale",
             "vehicle_config_run_finished",
             "vehicle_config_unknown_run",
+            "mavlink_signing_operations_control_signing_control_refused",
+            "vehicle_link_signing_device_not_paired",
+            "vehicle_link_signing_plan_stale",
+            "vehicle_link_signing_request_in_flight",
+            "vehicle_link_signing_signing_key_unavailable",
+            "vehicle_link_signing_signing_not_target",
+            "vehicle_link_signing_signing_rotation_in_progress",
+            "vehicle_link_signing_signing_stage_not_ready",
+            "vehicle_link_signing_storage_unavailable",
+            "vehicle_link_signing_vehicle_armed",
         ]
     }
 }
@@ -486,7 +549,34 @@ impl DomainError for WorkProfileError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "ai_deploy_profile_required",
+            "ai_deploy_profile_revision_stale",
+            "ai_deploy_profiles_unavailable",
+            "ai_deploy_unknown_profile",
+            "ai_deployment_service_resolve_profile_profile_required",
+            "ai_deployment_service_resolve_profile_profile_required_2",
+            "ai_deployment_service_resolve_profile_profile_revision_stale",
+            "ai_deployment_service_resolve_profile_profiles_unavailable",
+            "ai_task_profile_applier_apply_profile_revision_stale",
+            "ai_task_profile_applier_mapped_config_busy",
+            "ai_task_profile_applier_mapped_config_rejected",
+            "ai_task_profile_applier_push_ai_only_config_pending",
+            "ai_task_profile_applier_push_ai_only_config_rejected",
+            "ai_task_profile_applier_push_ai_only_config_rejected_2",
+            "ai_task_profile_applier_push_ai_only_config_rejected_3",
+            "ai_task_profiles_ai_task_profile_conflict",
+            "ai_task_profiles_ai_task_profile_in_use",
+            "ai_task_profiles_ai_task_profile_name_taken",
+            "ai_task_profiles_ai_task_profile_not_found",
+            "ai_task_profiles_invalid_ai_task_profile",
+            "ai_task_profiles_revision_conflict",
+            "ai_task_profiles_storage_unavailable",
+            "ai_task_profiles_unknown_classes",
+            "ai_task_profiles_unknown_model",
+            "ai_task_profiles_unknown_vehicle",
+            "ai_task_profiles_unsupported_workload",
+        ]
     }
 }
 

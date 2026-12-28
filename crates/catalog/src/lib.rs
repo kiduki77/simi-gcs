@@ -143,6 +143,11 @@ impl CatalogRead for Catalog {
     }
 }
 
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![simi_http::situations_of::<crate::error::CatalogError>()]
+}
+
 #[cfg(test)]
 mod tests {
     use catalog_api::{CatalogSnapshot, PartEntry, PartId};
