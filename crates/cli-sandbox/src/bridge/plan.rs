@@ -16,8 +16,9 @@ pub const GCS_PORT: u16 = 8000;
 
 /// The most bytes a free-text slot holds.
 const MAX_TEXT_BYTES: usize = 256 * 1024;
-/// The old shell's cap was 64; this GCS offers more tools than that (G7-04 amendment A2).
-const MAX_TOOLS: usize = 128;
+/// The old shell's cap was 64; this GCS offers more tools than that (G7-04 amendments A2, A3).
+/// The binding limit is the Windows command line, which `real_turn_fits_the_shell_rules` checks.
+const MAX_TOOLS: usize = 256;
 
 pub const MCP_CONFIG_FILE: &str = "mcp.json";
 /// The instructions go by file: on the command line they would pass Windows' 32,767 limit.

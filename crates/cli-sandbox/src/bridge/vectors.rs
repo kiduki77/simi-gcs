@@ -7,10 +7,10 @@ use serde_json::Value;
 const OLD_MCP_PATH: &str = "/api/v1/assistant/mcp";
 
 /// The old shell refused more than 64 tool names a turn. This GCS offers more tools than that, so
-/// its shell refuses more than 128 (a PLT-37 deviation, G7-04 amendment A2). It is the vectors'
-/// second difference.
+/// its shell refuses more than 256 (a PLT-37 deviation, G7-04 amendments A2 and A3). It is the
+/// vectors' second difference.
 const OLD_TOOL_CAP: usize = 64;
-const TOOL_CAP: usize = 128;
+const TOOL_CAP: usize = 256;
 
 /// `vectors/assistant_bridge_vectors.json`, with the old MCP path replaced by [`super::MCP_PATH`]
 /// and the refusal one name over the old tool cap moved to one name over this shell's cap.
