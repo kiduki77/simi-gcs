@@ -5,13 +5,16 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use ops_api::Blocker;
 use serde::Deserialize;
+use serde_json::json;
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, Auth, DomainError, Params, Role, RouteSpec, Routes,
 };
+use simi_store::StoreError;
 use utoipa::ToSchema;
 
-use crate::engine::{AuditBy, ControlError, Engine};
+use crate::engine::{AuditBy, ControlError, Engine, StartError};
 use crate::model::{JobId, RolloutId};
 use crate::transfer::{Transfer, TransferStatus};
 use crate::views::{JobDetail, JobView, ListQuery, RolloutDetail, RolloutPage};
@@ -89,13 +92,68 @@ pub(crate) enum ControlFailure {
     InvalidAbandonReason,
     UnknownVehicle,
     NotPaired,
-    VehicleBusy { sysids: Vec<u8> },
+    VehicleBusy {
+        sysids: Vec<u8>,
+    },
     InvalidWorkload,
+    /// The guard refuses the switch for these vehicles now.
+    MaintenanceBlocked {
+        blockers: Vec<Blocker>,
+    },
+    JobWithdrawn,
+    /// The job's kind has no prepared step to switch.
+    ActivationUnsupported,
+    JobNotStaged,
+    /// The vehicle's current attempt succeeded, or a retry of it already runs.
+    NothingToRetry,
+    JobNotFinished,
+    NotInRollout,
+    /// The vehicle's cached active release is not the one the job expects.
+    ActiveChanged,
+    /// No cached report says which release is active.
+    ActiveUnknown,
+    /// A later AI deploy or rollback was sent to the vehicle.
+    Superseded,
+    /// The release row or its bundle file is gone.
+    ReleaseMissing,
+    ArtifactUnavailable {
+        name: String,
+    },
+    RollbackUnsupported {
+        kind: String,
+    },
+    NothingToRollBack,
+    /// The vehicles a rollback would send back now differ from the preview's.
+    PlanStale {
+        added: Vec<u8>,
+        removed: Vec<u8>,
+    },
+    InvalidRollbackRequest,
 }
 
 impl From<ControlError> for ControlFailure {
     fn from(error: ControlError) -> Self {
         ControlFailure::Control(error)
+    }
+}
+
+impl From<StoreError> for ControlFailure {
+    fn from(error: StoreError) -> Self {
+        ControlError::from(error).into()
+    }
+}
+
+impl From<StartError> for ControlFailure {
+    fn from(error: StartError) -> Self {
+        match error {
+            StartError::VehicleBusy(busy) => ControlFailure::VehicleBusy {
+                sysids: busy.iter().map(|sysid| sysid.get()).collect(),
+            },
+            error => {
+                tracing::error!(?error, "rollout not started");
+                ControlFailure::Control(ControlError::Storage)
+            }
+        }
     }
 }
 
@@ -114,34 +172,78 @@ impl DomainError for ControlFailure {
             Self::NotPaired => "not_paired",
             Self::VehicleBusy { .. } => "vehicle_busy",
             Self::InvalidWorkload => "invalid_workload",
+            Self::MaintenanceBlocked { .. } => "maintenance_blocked",
+            Self::JobWithdrawn => "job_withdrawn",
+            Self::ActivationUnsupported => "activation_unsupported",
+            Self::JobNotStaged => "job_not_staged",
+            Self::NothingToRetry => "nothing_to_retry",
+            Self::JobNotFinished => "job_not_finished",
+            Self::NotInRollout => "not_in_rollout",
+            Self::ActiveChanged => "active_changed",
+            Self::ActiveUnknown => "active_unknown",
+            Self::Superseded => "superseded",
+            Self::ReleaseMissing => "release_missing",
+            Self::ArtifactUnavailable { .. } => "artifact_unavailable",
+            Self::RollbackUnsupported { .. } => "rollback_unsupported",
+            Self::NothingToRollBack => "nothing_to_roll_back",
+            Self::PlanStale { .. } => "plan_stale",
+            Self::InvalidRollbackRequest => "invalid_rollback_request",
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
             Self::Control(ControlError::UnknownRollout | ControlError::UnknownJob)
-            | Self::UnknownVehicle => StatusCode::NOT_FOUND,
+            | Self::UnknownVehicle
+            | Self::NotInRollout => StatusCode::NOT_FOUND,
             Self::Control(
                 ControlError::RolloutFinished
                 | ControlError::RolloutCanceled
                 | ControlError::JobFinished,
             )
             | Self::NotPaired
-            | Self::VehicleBusy { .. } => StatusCode::CONFLICT,
+            | Self::VehicleBusy { .. }
+            | Self::MaintenanceBlocked { .. }
+            | Self::JobWithdrawn
+            | Self::ActivationUnsupported
+            | Self::JobNotStaged
+            | Self::NothingToRetry
+            | Self::JobNotFinished
+            | Self::ActiveChanged
+            | Self::ActiveUnknown
+            | Self::Superseded
+            | Self::ReleaseMissing
+            | Self::ArtifactUnavailable { .. }
+            | Self::RollbackUnsupported { .. }
+            | Self::NothingToRollBack
+            | Self::PlanStale { .. } => StatusCode::CONFLICT,
             Self::Control(ControlError::InvalidCursor)
             | Self::InvalidAbandonReason
-            | Self::InvalidWorkload => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::InvalidWorkload
+            | Self::InvalidRollbackRequest => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Control(ControlError::Storage) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
     fn params(&self) -> Params {
-        match self {
-            Self::VehicleBusy { sysids } => {
-                let mut params = Params::new();
-                params.insert("sysids".to_owned(), serde_json::json!(sysids));
-                params
-            }
+        let value = match self {
+            Self::VehicleBusy { sysids } => json!({ "sysids": sysids }),
+            Self::MaintenanceBlocked { blockers } => json!({
+                "blockers": blockers
+                    .iter()
+                    .map(|blocker| json!({
+                        "sysid": blocker.sysid.get(),
+                        "reason": blocker.reason.as_str(),
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+            Self::ArtifactUnavailable { name } => json!({ "name": name }),
+            Self::RollbackUnsupported { kind } => json!({ "kind": kind }),
+            Self::PlanStale { added, removed } => json!({ "added": added, "removed": removed }),
+            _ => return Params::new(),
+        };
+        match value {
+            serde_json::Value::Object(params) => params,
             _ => Params::new(),
         }
     }
@@ -272,11 +374,15 @@ async fn abandon_job(
 
 /// Asks the engine to switch one prepared job of a paused rollout at its next observe. Nothing
 /// is sent here; the engine sends the switch once `ArmedGuard(AiActivate)` passes right then.
-#[utoipa::path(post, path = "/jobs/{job_id}/activate", responses((status = 202, body = JobView)))]
+#[utoipa::path(post, path = "/jobs/{job_id}/activate", responses((status = 202, body = JobView),
+    (status = 409, description = "`maintenance_blocked`; `params.blockers` lists the vehicle and why")))]
 async fn activate_job(
-    _actor: Actor,
-    State(_engine): State<Engine>,
-    Path(_job_id): Path<String>,
+    actor: Actor,
+    State(engine): State<Engine>,
+    Path(job_id): Path<String>,
 ) -> Result<(StatusCode, Json<JobView>), ApiError> {
-    todo!("G8-08: store the activate request")
+    let by = audit_by(actor, &format!("/jobs/{job_id}/activate"));
+    let id = JobId::from_db(job_id);
+    let view = engine.activate_job_by(&id, by).await?;
+    Ok((StatusCode::ACCEPTED, Json(view)))
 }

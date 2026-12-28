@@ -496,10 +496,10 @@ async fn approve(
 #[utoipa::path(get, path = "/models/{sha256}/revoke-preview", params(("sha256" = String, Path)),
     responses((status = 200, body = ModelRevokePreview), (status = 404, description = "`unknown_model`")))]
 async fn revoke_preview(
-    State(_models): State<FleetModels>,
-    Path(_sha256): Path<String>,
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
 ) -> Result<Json<ModelRevokePreview>, ModelsError> {
-    todo!("G8-08: preview the revoke")
+    Ok(Json(models.revoke_preview(&sha256).await?))
 }
 
 #[utoipa::path(post, path = "/models/{sha256}/revoke", params(("sha256" = String, Path)),
