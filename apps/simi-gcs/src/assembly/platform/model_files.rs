@@ -187,6 +187,7 @@ impl DomainError for RestoreError {
             "database_backups_models_models_restore_in_progress",
             "database_backups_models_storage_unavailable",
             "database_backups_models_wrong_password",
+            "database_backups_removable_models_directory_drive_not_removable",
             "database_backups_restore_models_models_file_not_found",
             "database_backups_restore_models_models_restore_in_progress",
         ]
