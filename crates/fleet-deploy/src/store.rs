@@ -74,7 +74,8 @@ fn rollout_row(row: &Row<'_>) -> rusqlite::Result<Rollout> {
 const JOB_COLUMNS: &str = "jobs.id, jobs.rollout_id, jobs.kind, jobs.sysid, jobs.wave, \
      jobs.target, jobs.payload, jobs.artifacts, jobs.base_url, jobs.state, jobs.hold_reason, \
      jobs.holds_slot, jobs.word, jobs.reason, jobs.detail, jobs.created_at, jobs.updated_at, \
-     jobs.finished_at, jobs.activation_hold, jobs.cancel_request, jobs.abandon_note";
+     jobs.finished_at, jobs.activation_hold, jobs.cancel_request, jobs.abandon_note, \
+     jobs.retry_of, jobs.staged, jobs.activate_requested_at";
 
 fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let sysid: u8 = row.get(3)?;
@@ -97,6 +98,9 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         detail: row.get(14)?,
         cancel: optional_word(row, 19, CancelResult::parse)?,
         abandon_note: row.get(20)?,
+        retry_of: row.get::<_, Option<String>>(21)?.map(JobId::from_db),
+        staged: row.get(22)?,
+        activate_requested_at: row.get(23)?,
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
         finished_at: row.get(17)?,
@@ -232,7 +236,7 @@ pub fn rollout(
 
 fn jobs_of(conn: &Connection, id: &RolloutId) -> Result<Vec<Job>, StoreError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {JOB_COLUMNS} FROM jobs WHERE rollout_id = ?1 ORDER BY position"
+        "SELECT {JOB_COLUMNS} FROM jobs WHERE rollout_id = ?1 ORDER BY position, rowid"
     ))?;
     let jobs = statement
         .query_map([id.as_str()], job_row)?
@@ -302,7 +306,8 @@ pub fn sent_jobs(conn: &Connection) -> Result<Vec<Job>, StoreError> {
 
 /// Writes `job` (already carrying its new fields) if its state is still
 /// `from`. A terminal state also ends its tickets. `false` when another
-/// writer moved the job first.
+/// writer moved the job first. An admin's activate request is never written from `job`: the
+/// route and a pause write it, and a move out of `running` clears it with `staged`.
 pub fn transition(
     tx: &Transaction<'_>,
     from: JobState,
@@ -311,7 +316,9 @@ pub fn transition(
 ) -> Result<bool, StoreError> {
     let changed = tx.execute(
         "UPDATE jobs SET state = ?1, hold_reason = ?2, holds_slot = ?3, word = ?4, reason = ?5, \
-         detail = ?6, base_url = ?7, updated_at = ?8, finished_at = ?9, activation_hold = ?12 \
+         detail = ?6, base_url = ?7, updated_at = ?8, finished_at = ?9, activation_hold = ?12, \
+         staged = ?13, activate_requested_at = CASE WHEN ?1 = 'running' \
+         THEN activate_requested_at END \
          WHERE id = ?10 AND state = ?11",
         params![
             job.state.as_str(),
@@ -326,6 +333,7 @@ pub fn transition(
             job.id.as_str(),
             from.as_str(),
             job.activation_hold.map(ActivationHold::as_str),
+            job.staged && job.state == JobState::Running,
         ],
     )?;
     if changed == 0 {
@@ -500,6 +508,10 @@ pub fn transition_unless_canceled(
         moved.holds_slot = false;
         moved.finished_at = Some(now);
     }
+    if moved.state != JobState::Running {
+        moved.staged = false;
+        moved.activate_requested_at = None;
+    }
     Ok(transition(tx, from, &moved, now)?.then_some(moved))
 }
 
@@ -548,6 +560,8 @@ pub fn close(
     closed.state = to;
     closed.hold = None;
     closed.activation_hold = None;
+    closed.staged = false;
+    closed.activate_requested_at = None;
     closed.holds_slot = false;
     closed.finished_at = Some(now);
     closed.updated_at = now;
@@ -576,6 +590,55 @@ pub fn set_paused(
         params![paused_at, id.as_str()],
     )?;
     Ok(())
+}
+
+/// Clears every activate request of the rollout's jobs: a pause wins over a request made before
+/// it.
+pub fn clear_activate_requests(tx: &Transaction<'_>, id: &RolloutId) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE jobs SET activate_requested_at = NULL \
+         WHERE rollout_id = ?1 AND activate_requested_at IS NOT NULL",
+        [id.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Records an admin's request to switch a prepared job, if it is still running and staged.
+pub fn request_activate(tx: &Transaction<'_>, id: &JobId, now: i64) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE jobs SET activate_requested_at = ?1, updated_at = ?1 \
+         WHERE id = ?2 AND state = 'running' AND staged = 1",
+        params![now, id.as_str()],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Inserts `retry`, a queued job that retries `of`: the same rollout, vehicle, wave, position,
+/// target, payload and artifacts, under a new id.
+pub fn insert_retry(tx: &Transaction<'_>, retry: &Job, of: &JobId) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO jobs (id, rollout_id, kind, sysid, wave, position, target, payload, artifacts, \
+         state, created_at, updated_at, retry_of) \
+         SELECT ?1, rollout_id, kind, sysid, wave, position, target, payload, artifacts, 'queued', \
+         ?2, ?2, id FROM jobs WHERE id = ?3",
+        params![retry.id.as_str(), retry.created_at, of.as_str()],
+    )?;
+    event(tx, retry, None, JobState::Queued, retry.created_at)
+}
+
+/// Whether `sysid` has a job of one of `kinds` inserted after `job`.
+pub fn newer_job(
+    conn: &Connection,
+    job: &JobId,
+    sysid: Sysid,
+    kinds: &[&str],
+) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM jobs WHERE sysid = ?1 AND kind IN (SELECT value FROM json_each(?2)) \
+             AND rowid > (SELECT rowid FROM jobs WHERE id = ?3) LIMIT 1",
+        )?
+        .exists(params![sysid.get(), to_json(&kinds), job.as_str()])?)
 }
 
 pub fn set_canceled(tx: &Transaction<'_>, id: &RolloutId, now: i64) -> Result<(), StoreError> {

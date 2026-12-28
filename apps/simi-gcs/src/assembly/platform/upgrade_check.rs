@@ -107,7 +107,7 @@ pub struct UpgradeBlocker {
 }
 
 /// The peer is another PC.
-struct LocalOnly;
+pub(crate) struct LocalOnly;
 
 impl DomainError for LocalOnly {
     fn code(&self) -> &'static str {

@@ -1627,7 +1627,19 @@ impl DomainError for BackupError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "database_backup_dump_backup_failed",
+            "database_backup_dump_backup_failed_2",
+            "database_backup_produce_backup_failed",
+            "database_backup_produce_backup_failed_2",
+            "database_backup_produce_insufficient_space",
+            "database_backup_verify_backup_verify_failed",
+            "database_backup_verify_backup_verify_failed_2",
+            "database_backups_refusal_backup_in_progress",
+            // Answered as `maintenance_blocked` with the blocking vehicles.
+            "fleet_arming_guard_vehicles_blocking_maintenance_telemetry_stale",
+            "fleet_arming_guard_vehicles_blocking_maintenance_vehicle_armed",
+        ]
     }
 }
 

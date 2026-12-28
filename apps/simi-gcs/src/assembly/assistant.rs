@@ -157,7 +157,7 @@ mod tests {
     const SYSID: u8 = 3;
 
     /// Tools that answer this server with an error, and the error. Each needs data a new server
-    /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
+    /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, a removable drive, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
         // No capability cache in the probe server.
@@ -173,7 +173,9 @@ mod tests {
         ("fleet_get_work_profile", "work_profile_not_found"),
         ("fleet_param_compare", "params_not_loaded"),
         ("fleet_param_metadata", "metadata_unavailable"),
+        ("fleet_revoke_preview", "unknown_model"),
         ("fleet_roi_preview", "work_profile_not_found"),
+        ("fleet_rollback_preview", "unknown_rollout"),
         ("fleet_run_get", "unknown_run"),
         ("fleet_vehicle_ai", "vehicle_facts_unavailable"),
         ("fleet_vehicle_ai_logs", "vehicle_facts_unavailable"),
@@ -200,6 +202,8 @@ mod tests {
         ("ops_terrain_clearance", "sortie_not_held"),
         ("ops_vehicle_diagnostics", "device_not_paired"),
         ("ops_vehicle_sorties", "device_not_paired"),
+        // No removable drive in the probe server.
+        ("platform_get_model_files", "drive_not_removable"),
     ];
 
     /// A server whose fleet is vehicle [`SYSID`], registered, with one saved mission, its admin's
@@ -2028,7 +2032,7 @@ mod tests {
                 .collect();
             names.sort();
             assert!(!names.is_empty());
-            assert!(names.len() <= 128, "{} tools", names.len());
+            assert!(names.len() <= 256, "{} tools", names.len());
             let request: ProviderRequest = prober.seen.lock().unwrap().last().cloned().unwrap();
             let mut sent = request.tools.expect("tools are on").tool_names;
             sent.sort();

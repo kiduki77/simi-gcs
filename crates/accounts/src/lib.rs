@@ -338,3 +338,8 @@ async fn resync(inner: &Inner) -> Result<(), AuthError> {
         })
         .await
 }
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![simi_http::situations_of::<crate::error::AuthError>()]
+}

@@ -1123,6 +1123,52 @@
         ],
         "type": "object"
       },
+      "ModelFileEntry": {
+        "properties": {
+          "file_name": {
+            "description": "What a restore's `file_name` names.",
+            "type": "string"
+          },
+          "modified_at_ms": {
+            "description": "When the file was last written, `null` when the drive does not say.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file_name",
+          "size_bytes"
+        ],
+        "type": "object"
+      },
+      "ModelFileList": {
+        "description": "The `.dxsmodels` archives a restore on the drive opens, by name descending.",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ModelFileEntry"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "More archives are on the drive than the list holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "ModelFilesRestored": {
         "description": "What a restore did with each file of the archive.",
         "properties": {
@@ -1550,6 +1596,59 @@
           "sim"
         ],
         "type": "string"
+      },
+      "RemovableDriveView": {
+        "properties": {
+          "file_system": {
+            "description": "As the OS reports it, such as `NTFS`, `exFAT` or `FAT32`.",
+            "type": "string"
+          },
+          "free_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_file_bytes": {
+            "description": "The largest file the drive takes: set for a FAT drive, `null` otherwise.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mount": {
+            "description": "What an export's `drive` and a model file list's `drive` name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mount",
+          "file_system",
+          "free_bytes"
+        ],
+        "type": "object"
+      },
+      "RemovableDrives": {
+        "description": "The removable drives an export to `removable` accepts, as `GET /removable-drives` lists them.",
+        "properties": {
+          "drives": {
+            "description": "One per drive, sorted by mount.",
+            "items": {
+              "$ref": "#/components/schemas/RemovableDriveView"
+            },
+            "type": "array"
+          },
+          "folder": {
+            "description": "The folder on each drive that exports go to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder",
+          "drives"
+        ],
+        "type": "object"
       },
       "ReshootBudgetSettings": {
         "additionalProperties": false,
@@ -3893,6 +3992,65 @@
         "summary": "Prometheus text, every name prefixed `simi_`. Labels carry sysids, link ids, HTTP methods and\nroute templates; never a user, vehicle or link name. Send an admin session, or the token in\n`var/metrics-token` as `Authorization: Bearer`. The server writes a new token at every start."
       }
     },
+    "/api/platform/v1/model-files": {
+      "get": {
+        "operationId": "get_model_files",
+        "parameters": [
+          {
+            "description": "A listed removable drive's mount.",
+            "in": "query",
+            "name": "drive",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelFileList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`drive_not_removable`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "`model_files_unreadable`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The model file archives under a removable drive's `Simi GCS Backups/`, before a restore. No\narchive is opened and no password is asked."
+      }
+    },
     "/api/platform/v1/model-files/restore": {
       "post": {
         "operationId": "post_restore",
@@ -4046,6 +4204,51 @@
           }
         },
         "summary": "Whether the desktop shell may quit without asking the operator. Loopback peers only."
+      }
+    },
+    "/api/platform/v1/removable-drives": {
+      "get": {
+        "operationId": "get_removable_drives",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovableDrives"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "500": {
+            "description": "`internal_error`"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "The removable drives an export to `removable` accepts now: the same drives, file systems and\nper-file cap the export checks."
       }
     },
     "/api/platform/v1/restore": {

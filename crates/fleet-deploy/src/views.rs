@@ -29,9 +29,10 @@ pub struct JobCounts {
 }
 
 impl JobCounts {
+    /// By each vehicle's current attempt.
     fn of(jobs: &[Job]) -> JobCounts {
         let mut counts = JobCounts::default();
-        for job in jobs {
+        for job in waves::current(jobs) {
             let count = match job.state {
                 JobState::Queued => &mut counts.queued,
                 JobState::Dispatching => &mut counts.dispatching,
@@ -107,7 +108,7 @@ pub struct RolloutDetail {
     pub halted: Option<Halt>,
     pub paused_at: Option<i64>,
     pub canceled_at: Option<i64>,
-    /// In target order.
+    /// Every attempt, in target order, a vehicle's retries after the attempt they retry.
     pub jobs: Vec<JobView>,
 }
 
@@ -145,6 +146,13 @@ pub struct JobView {
     pub detail: String,
     pub cancel: Option<CancelResult>,
     pub abandon_note: Option<String>,
+    /// The vehicle prepared the change and waits for the switch.
+    pub staged: bool,
+    /// An admin asked to switch it while its rollout is paused.
+    pub activate_requested: bool,
+    /// The attempt of the same vehicle this job retries.
+    #[schema(value_type = Option<String>)]
+    pub retry_of: Option<JobId>,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
@@ -166,6 +174,9 @@ impl From<&Job> for JobView {
             detail: job.detail.clone(),
             cancel: job.cancel,
             abandon_note: job.abandon_note.clone(),
+            staged: job.staged,
+            activate_requested: job.activate_requested_at.is_some(),
+            retry_of: job.retry_of.clone(),
             created_at: job.created_at,
             updated_at: job.updated_at,
             finished_at: job.finished_at,

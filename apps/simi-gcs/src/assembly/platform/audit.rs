@@ -172,7 +172,7 @@ pub struct AuditPage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuditError {
+pub(crate) enum AuditError {
     /// `field` names the query parameter.
     InvalidQuery {
         field: &'static str,

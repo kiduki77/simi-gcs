@@ -80,3 +80,28 @@ pub use expand::{Expanded, OrderedMission, expand};
 pub use library::{Library, MIGRATIONS};
 pub use plan::MissionPlan;
 pub use validate::{Checks, PlanFence, PlanFences, PlanIssue, PlanIssueCode, validate};
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::airspace::AirspaceRefusal>(),
+        simi_http::situations_of::<crate::altitude::AltitudeRefusal>(),
+        simi_http::situations_of::<crate::basemap::BasemapError>(),
+        simi_http::situations_of::<crate::buildings::BuildingsError>(),
+        simi_http::situations_of::<crate::library::LibraryError>(),
+        simi_http::situations_of::<crate::rehearsal::RequestError>(),
+        simi_http::situations_of::<crate::reshoot::ReshootError>(),
+        simi_http::situations_of::<crate::road_zones::RoadZonesError>(),
+        simi_http::situations_of::<crate::safety::SafetyError>(),
+        simi_http::situations_of::<crate::safety::push::SafetyFailure>(),
+        simi_http::situations_of::<crate::shapes::ImportRefusal>(),
+        simi_http::situations_of::<crate::survey::fleet_run::SurveyRunError>(),
+        simi_http::situations_of::<crate::templates::TemplateError>(),
+        simi_http::situations_of::<crate::terrain::http::TerrainError>(),
+        simi_http::situations_of::<crate::upload::UploadError>(),
+        simi_http::situations_of::<crate::upload::resume::ResumeError>(),
+        simi_http::situations_of::<crate::upload::verify::VerifyError>(),
+        simi_http::situations_of::<crate::vworld::SpatialError>(),
+        simi_http::situations_of::<crate::world_import::WorldImportError>(),
+    ]
+}

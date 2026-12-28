@@ -213,6 +213,7 @@ impl DomainError for FenceError {
             "fences_delete_fence_unknown_fence",
             "fences_upsert_fence_invalid_fence",
             "fences_storage_unavailable",
+            "errors_mission_fence_invalid_polygon",
         ]
     }
 }

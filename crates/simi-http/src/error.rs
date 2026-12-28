@@ -24,6 +24,21 @@ pub trait DomainError {
         Self: Sized;
 }
 
+/// One error type's claims on `parity/error_semantics/table.tsv`, as the binary lists them with
+/// `simi-gcs error-situations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorSituations {
+    pub type_name: &'static str,
+    pub situations: &'static [&'static str],
+}
+
+pub fn situations_of<E: DomainError>() -> ErrorSituations {
+    ErrorSituations {
+        type_name: std::any::type_name::<E>(),
+        situations: E::situations(),
+    }
+}
+
 /// The body of every error response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorEnvelope {
@@ -143,6 +158,12 @@ impl DomainError for HttpError {
             "errors_internal_error_response_internal_error",
             "errors_validation_error_response_validation_error",
             "operation_audit_audit_audit_storage_unavailable",
+            "auth_dependencies_require_admin_forbidden",
+            "assistant_post_turn_unauthorized",
+            "assistant_user_token_unauthorized",
+            "frontend_dist_route_serve_frontend_not_found",
+            // A handler that panics answers 500 `internal_error`.
+            "errors_command_internal_error",
         ]
     }
 }

@@ -29,6 +29,7 @@ use crate::model::{
     ActivationHold, CancelResult, HoldReason, Job, JobId, JobState, NewRollout, Rollout, RolloutId,
     RolloutView,
 };
+use crate::routes::ControlFailure;
 use crate::state::{self, Event, Finish};
 use crate::transfer::{ArtifactError, Transfer, unix_ms};
 use crate::views::{JobDetail, JobView, ListQuery, RolloutDetail, RolloutPage, RolloutSummary};
@@ -56,6 +57,8 @@ const RESUME: EventKind = EventKind::setting("fleet.rollout.resume");
 const CANCEL: EventKind = EventKind::setting("fleet.rollout.cancel");
 const JOB_CANCEL: EventKind = EventKind::setting("fleet.job.cancel");
 const JOB_ABANDON: EventKind = EventKind::setting("fleet.job.abandon");
+const JOB_ACTIVATE: EventKind = EventKind::setting("fleet.job.activate");
+const JOB_RETRY: EventKind = EventKind::setting("fleet.job.retry");
 
 pub struct EngineParts {
     /// With [`crate::MIGRATIONS`] applied.
@@ -215,9 +218,14 @@ enum Start {
     Watch,
 }
 
-/// More rows a new rollout writes in its own transaction, such as its audit row.
-pub(crate) type AfterStart =
-    Box<dyn FnOnce(&Transaction<'_>, &RolloutId, &[Job]) -> Result<(), StoreError> + Send>;
+/// What a retry also checks in the transaction that inserts it, given the attempt it retries.
+pub(crate) type RetryCheck =
+    Box<dyn FnOnce(&Transaction<'_>, &Job) -> Result<(), ControlFailure> + Send>;
+
+/// What a new rollout also reads and writes in its own transaction, before its jobs are inserted:
+/// a check that refuses it with `E`, and more rows such as its audit row.
+pub(crate) type WithStart<E> =
+    Box<dyn FnOnce(&Transaction<'_>, &RolloutId, &[Job]) -> Result<(), E> + Send>;
 
 impl Engine {
     /// Opens the engine, picks up every job a vehicle had taken when the GCS
@@ -276,26 +284,29 @@ impl Engine {
     /// Records a rollout with one queued job per target. Every artifact is
     /// hashed first, and a file that does not match starts nothing.
     pub async fn start(&self, new: NewRollout) -> Result<RolloutId, StartError> {
-        self.start_with(new, None).await
+        self.start_with::<StartError>(new, None).await
     }
 
-    /// [`Self::start`], with `after` written in the same transaction, such as its audit row.
-    pub(crate) async fn start_with(
+    /// [`Self::start`], with `with` run in the same transaction first.
+    pub(crate) async fn start_with<E>(
         &self,
         new: NewRollout,
-        after: Option<AfterStart>,
-    ) -> Result<RolloutId, StartError> {
+        with: Option<WithStart<E>>,
+    ) -> Result<RolloutId, E>
+    where
+        E: From<StartError> + From<StoreError> + Send + 'static,
+    {
         let inner = &self.inner;
         if !inner.kinds.contains_key(new.kind.as_str()) {
-            return Err(StartError::UnknownKind);
+            return Err(StartError::UnknownKind.into());
         }
         if new.targets.is_empty() {
-            return Err(StartError::NoTargets);
+            return Err(StartError::NoTargets.into());
         }
         let mut seen = HashSet::new();
         for target in &new.targets {
             if !seen.insert(target.sysid) {
-                return Err(StartError::DuplicateVehicle(target.sysid));
+                return Err(StartError::DuplicateVehicle(target.sysid).into());
             }
             for artifact in &target.artifacts {
                 inner
@@ -345,6 +356,9 @@ impl Engine {
                 detail: String::new(),
                 cancel: None,
                 abandon_note: None,
+                retry_of: None,
+                staged: false,
+                activate_requested_at: None,
                 created_at: now,
                 updated_at: now,
                 finished_at: None,
@@ -354,16 +368,16 @@ impl Engine {
         inner
             .store
             .write(Durability::Normal, move |tx| {
+                if let Some(with) = with {
+                    with(tx, &rollout.id, &jobs)?;
+                }
                 let sysids: Vec<Sysid> = jobs.iter().map(|job| job.sysid).collect();
                 let busy = store::busy(tx, &sysids)?;
                 if !busy.is_empty() {
-                    return Err(StartError::VehicleBusy(busy));
+                    return Err(E::from(StartError::VehicleBusy(busy)));
                 }
                 store::insert_rollout(tx, &rollout, &jobs)?;
-                if let Some(after) = after {
-                    after(tx, &rollout.id, &jobs)?;
-                }
-                Ok(())
+                Ok::<_, E>(())
             })
             .await?;
         inner.wake.notify_one();
@@ -439,6 +453,7 @@ impl Engine {
                         if rollout.paused_at.is_none() {
                             store::set_paused(tx, &id, Some(now))?;
                         }
+                        store::clear_activate_requests(tx, &id)?;
                         PAUSE
                     }
                     RolloutAction::Resume if rollout.paused_at.is_some() => {
@@ -451,10 +466,7 @@ impl Engine {
                         RESUME
                     }
                     RolloutAction::Cancel => {
-                        store::set_canceled(tx, &id, now)?;
-                        for job in &jobs {
-                            withdraw(tx, job, now)?;
-                        }
+                        cancel_in(tx, &id, &jobs, now)?;
                         CANCEL
                     }
                 };
@@ -546,6 +558,126 @@ impl Engine {
             .await?;
         self.inner.wake.notify_one();
         Ok(view)
+    }
+
+    /// Records an admin's request to switch one prepared job, which its own task honours at its
+    /// next observe even while the rollout is paused. Refused up front while the guard refuses the
+    /// job's vehicle; the task still asks the guard right before the switch.
+    pub(crate) async fn activate_job_by(
+        &self,
+        id: &JobId,
+        by: AuditBy,
+    ) -> Result<JobView, ControlFailure> {
+        let read = id.clone();
+        let job = self
+            .inner
+            .store
+            .read(move |conn| store::job(conn, &read))
+            .await?
+            .ok_or(ControlError::UnknownJob)?;
+        let kind = self.inner.kinds.get(job.kind.as_str()).cloned();
+        let site = activation_site(kind.as_deref(), &job)?;
+        let scope = GuardScope::Vehicles(SysidSet::one(job.sysid));
+        if let GuardDecision::Blocked(blockers) = self.inner.guard.check(site, &scope) {
+            return Err(ControlFailure::MaintenanceBlocked { blockers });
+        }
+        let now = self.inner.now_ms();
+        let id = id.clone();
+        self.inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let job = store::job(tx, &id)?.ok_or(ControlError::UnknownJob)?;
+                activation_site(kind.as_deref(), &job)?;
+                if !store::request_activate(tx, &id, now)? {
+                    return Err(ControlFailure::JobNotStaged);
+                }
+                let params = json!({ "job_id": id.as_str(), "sysid": job.sysid.get() });
+                AuditBy::record(Some(&by), tx, JOB_ACTIVATE, &params)?;
+                let job = store::job(tx, &id)?.ok_or(ControlError::Storage)?;
+                Ok(JobView::from(&job))
+            })
+            .await
+    }
+
+    /// Queues a new job that sends `of`, an ended attempt, to its vehicle again in the same
+    /// rollout, with a new request id. `of` stays as it was.
+    pub(crate) async fn retry_by(
+        &self,
+        of: &Job,
+        check: RetryCheck,
+        by: AuditBy,
+    ) -> Result<JobView, ControlFailure> {
+        for artifact in &of.artifacts {
+            if let Err(error) = self.inner.transfer.verify(artifact).await {
+                tracing::warn!(
+                    name = artifact.name,
+                    ?error,
+                    "a retried job's file does not match"
+                );
+                return Err(ControlFailure::ArtifactUnavailable {
+                    name: artifact.name.clone(),
+                });
+            }
+        }
+        let now = self.inner.now_ms();
+        let retry = Job {
+            id: JobId::random(),
+            state: JobState::Queued,
+            base_url: None,
+            hold: None,
+            activation_hold: None,
+            holds_slot: false,
+            word: None,
+            reason: None,
+            detail: String::new(),
+            cancel: None,
+            abandon_note: None,
+            retry_of: Some(of.id.clone()),
+            staged: false,
+            activate_requested_at: None,
+            created_at: now,
+            updated_at: now,
+            finished_at: None,
+            ..of.clone()
+        };
+        let of = of.clone();
+        let view = self
+            .inner
+            .store
+            .write(Durability::Normal, move |tx| {
+                let (rollout, jobs) =
+                    store::rollout(tx, &of.rollout)?.ok_or(ControlError::UnknownRollout)?;
+                if retry_target(&rollout, &jobs, of.sysid)?.id != of.id {
+                    return Err(ControlFailure::NothingToRetry);
+                }
+                if !store::busy(tx, &[of.sysid])?.is_empty() {
+                    return Err(ControlFailure::VehicleBusy {
+                        sysids: vec![of.sysid.get()],
+                    });
+                }
+                check(tx, &of)?;
+                store::insert_retry(tx, &retry, &of.id)?;
+                let params = json!({
+                    "rollout_id": of.rollout.as_str(),
+                    "job_id": retry.id.as_str(),
+                    "retry_of": of.id.as_str(),
+                    "sysid": of.sysid.get(),
+                });
+                AuditBy::record(Some(&by), tx, JOB_RETRY, &params)?;
+                let job = store::job(tx, &retry.id)?.ok_or(ControlError::Storage)?;
+                Ok(JobView::from(&job))
+            })
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(view)
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.inner.now_ms()
     }
 
     pub async fn job(&self, id: &JobId) -> Result<Option<JobDetail>, ControlError> {
@@ -654,6 +786,48 @@ impl Engine {
     }
 }
 
+/// The guard site a prepared `job` of `kind` switches under, if an admin may ask for the switch.
+fn activation_site(kind: Option<&dyn JobKindSpec>, job: &Job) -> Result<GuardSite, ControlFailure> {
+    if job.state.is_terminal() {
+        return Err(ControlError::JobFinished.into());
+    }
+    if job.withdrawn() {
+        return Err(ControlFailure::JobWithdrawn);
+    }
+    let Some(Gate::Staged(site)) = kind.map(|kind| kind.gate(job)) else {
+        return Err(ControlFailure::ActivationUnsupported);
+    };
+    if job.state != JobState::Running || !job.staged {
+        return Err(ControlFailure::JobNotStaged);
+    }
+    Ok(site)
+}
+
+/// The attempt of `sysid` a retry in `rollout` would send again: its current one, once it ended
+/// without succeeding.
+pub(crate) fn retry_target<'a>(
+    rollout: &Rollout,
+    jobs: &'a [Job],
+    sysid: Sysid,
+) -> Result<&'a Job, ControlFailure> {
+    if rollout.canceled_at.is_some() {
+        return Err(ControlError::RolloutCanceled.into());
+    }
+    let job = waves::current(jobs)
+        .into_iter()
+        .find(|job| job.sysid == sysid)
+        .ok_or(ControlFailure::NotInRollout)?;
+    match job.state {
+        JobState::Succeeded => Err(ControlFailure::NothingToRetry),
+        // Another admin's retry is already on its way.
+        _ if !job.state.is_terminal() && job.retry_of.is_some() => {
+            Err(ControlFailure::NothingToRetry)
+        }
+        _ if !job.state.is_terminal() => Err(ControlFailure::JobNotFinished),
+        _ => Ok(job),
+    }
+}
+
 /// `<created_at>_<rollout id>`, as a page's `next` names its last rollout.
 fn cursor(text: &str) -> Option<store::Cursor> {
     let (at, id) = text.split_once('_')?;
@@ -665,6 +839,25 @@ fn cursor(text: &str) -> Option<store::Cursor> {
         created_at: at.parse().ok()?,
         id: RolloutId::from_db(id.to_owned()),
     })
+}
+
+/// Cancels the rollout `id` of `jobs` inside `tx`, withdrawing every job. The vehicles whose
+/// unfinished jobs were withdrawn, in target order.
+pub(crate) fn cancel_in(
+    tx: &Transaction<'_>,
+    id: &RolloutId,
+    jobs: &[Job],
+    now: i64,
+) -> Result<Vec<u8>, StoreError> {
+    store::set_canceled(tx, id, now)?;
+    let mut withdrawn = Vec::new();
+    for job in jobs {
+        if !job.state.is_terminal() {
+            withdrawn.push(job.sysid.get());
+        }
+        withdraw(tx, job, now)?;
+    }
+    Ok(withdrawn)
 }
 
 /// A person's cancel of `job`: one not yet sent ends `canceled` at once, a sent one gets the
@@ -979,6 +1172,8 @@ impl Inner {
         }
         if to != JobState::Running {
             moved.activation_hold = None;
+            moved.staged = false;
+            moved.activate_requested_at = None;
         }
         let (from, written) = (job.state, moved.clone());
         let ended = self
@@ -1031,6 +1226,7 @@ impl Inner {
             job.word = Some(word);
             job.holds_slot = false;
             job.activation_hold = hold;
+            job.staged = true;
         })
         .await
     }
@@ -1075,6 +1271,7 @@ impl Inner {
                     job.word = Some(word);
                     job.holds_slot = holds_slot;
                     job.activation_hold = None;
+                    job.staged = false;
                 })
                 .await
             }
@@ -1312,8 +1509,8 @@ impl Inner {
                     self.waiting(&job, word, hold).await?;
                 }
                 Ok(progress) => {
-                    let may_activate = !job.withdrawn() && !rollout.stopped();
-                    self.progressed(kind, &job, progress, may_activate).await?;
+                    self.progressed(kind, &job, progress, may_activate(&job, &rollout))
+                        .await?;
                 }
                 Err(ObserveError::Unreachable) => {}
                 Err(ObserveError::NotFound) => {
@@ -1323,6 +1520,13 @@ impl Inner {
             }
         }
     }
+}
+
+/// Whether a prepared `job` may switch at this observe: nobody withdrew it, and its rollout is
+/// not stopped, or is paused (never canceled) with an admin's activate request no pause cleared.
+fn may_activate(job: &Job, rollout: &Rollout) -> bool {
+    let requested = job.activate_requested_at.is_some() && rollout.canceled_at.is_none();
+    !job.withdrawn() && (!rollout.stopped() || requested)
 }
 
 /// How a job the vehicle ended answers a cancel it had not answered: it canceled or failed,

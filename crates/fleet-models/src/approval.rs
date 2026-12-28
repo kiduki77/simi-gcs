@@ -165,6 +165,29 @@ pub struct ModelUsage {
     pub open_jobs: Option<Vec<ModelOpenJob>>,
 }
 
+/// Vehicles a revoke would touch, from their cached reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevokeVehicles {
+    pub running: Vec<u8>,
+    pub installed: Vec<u8>,
+    pub unknown: Vec<u8>,
+    pub stale: Vec<u8>,
+    pub unpaired: Vec<u8>,
+}
+
+/// What a revoke of the model would touch, read without changing it. `None` where a port could
+/// not be read, never an empty list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ModelRevokePreview {
+    pub sha256: String,
+    pub stage: ModelApprovalStage,
+    /// Why a revoke would be refused now, such as `model_not_approved`.
+    pub refusal: Option<String>,
+    pub vehicles: Option<RevokeVehicles>,
+    pub open_jobs: Option<Vec<ModelOpenJob>>,
+    pub rollout_ids: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ModelOpenJob {
     pub job_id: String,
@@ -712,6 +735,55 @@ impl FleetModels {
             })
             .await?;
         Ok(self.build_view(committed, &trust).await)
+    }
+
+    /// What [`Self::revoke`] would touch now, read without changing anything. A port that cannot
+    /// be read leaves its part `None`.
+    pub(crate) async fn revoke_preview(
+        &self,
+        sha256: &str,
+    ) -> Result<ModelRevokePreview, ModelsError> {
+        let committed = self.committed(sha256).await?;
+        let trust = self.gather_trust(&committed.rows).await?;
+        let lifecycle = &committed.lifecycle;
+        let refusal = match transition(lifecycle, Action::Revoke) {
+            Step::Refuse(error) => Some(simi_http::DomainError::code(&error).to_owned()),
+            Step::Proceed | Step::Unchanged => None,
+        };
+        let vehicles = self.inner.ports.facts.known().await.ok();
+        let jobs = self
+            .inner
+            .ports
+            .deployments
+            .open_jobs(sha256.to_owned())
+            .await
+            .ok();
+        let revoked = matches!(lifecycle.approval, Approval::Revoked { .. });
+        let known = vehicles.is_some();
+        let usage = usage(sha256, revoked, vehicles.as_deref(), jobs);
+        let rollout_ids = usage.open_jobs.as_ref().map(|jobs| {
+            let mut ids: Vec<String> = Vec::new();
+            for job in jobs {
+                if !ids.contains(&job.rollout_id) {
+                    ids.push(job.rollout_id.clone());
+                }
+            }
+            ids
+        });
+        Ok(ModelRevokePreview {
+            sha256: sha256.to_owned(),
+            stage: stage(lifecycle, evidence_verdict(&committed.rows, &trust)),
+            refusal,
+            vehicles: known.then_some(RevokeVehicles {
+                running: usage.active_sysids,
+                installed: usage.installed_sysids,
+                unknown: usage.unknown_sysids,
+                stale: usage.stale_sysids,
+                unpaired: usage.unpaired_sysids,
+            }),
+            open_jobs: usage.open_jobs,
+            rollout_ids,
+        })
     }
 
     /// Revokes an approved model. State only: nothing is sent to any vehicle.

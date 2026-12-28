@@ -40,8 +40,8 @@ use approval::{Approval, Lifecycle};
 pub use approval::{
     ModelApproval, ModelApprovalBasis, ModelApprovalOptions, ModelApprovalRecord,
     ModelApprovalStage, ModelApprovalView, ModelApproveRequest, ModelArchival,
-    ModelCountedEvidence, ModelLifecycle, ModelOpenJob, ModelRevocation, ModelRevokeRequest,
-    ModelRevokeResult, ModelUsage,
+    ModelCountedEvidence, ModelLifecycle, ModelOpenJob, ModelRevocation, ModelRevokePreview,
+    ModelRevokeRequest, ModelRevokeResult, ModelUsage, RevokeVehicles,
 };
 pub use archive::{ModelArchiveResult, ModelDeleted};
 pub use backup::{
@@ -766,6 +766,11 @@ enum Inserted {
     Created,
     Revoked { revoked_at_ms: i64 },
     Existing,
+}
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![simi_http::situations_of::<crate::error::ModelsError>()]
 }
 
 #[cfg(test)]

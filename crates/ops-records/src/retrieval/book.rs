@@ -73,7 +73,7 @@ impl Write {
 enum Shown {
     Absent,
     Running,
-    /// Open but not running: `paused_armed`, `interrupted` or `failed`.
+    /// Open but not running: `paused_armed`, `paused`, `interrupted` or `failed`.
     Stopped,
     /// `verified`, `cancelled` or `superseded`.
     Finished,

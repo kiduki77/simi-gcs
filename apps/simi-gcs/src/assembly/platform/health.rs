@@ -265,7 +265,7 @@ pub struct ReadyState {
 }
 
 /// Readiness failed. The envelope's `params` carry the [`ReadyState`].
-struct NotReady(ReadyState);
+pub(crate) struct NotReady(ReadyState);
 
 impl DomainError for NotReady {
     fn code(&self) -> &'static str {

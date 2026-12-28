@@ -396,11 +396,15 @@ impl DomainError for RegistryError {
         params
     }
 
-    /// Linking a vehicle to a design the GCS does not have, the payload registry's refusals,
-    /// and the team refusals. The old server's other spec situations belong to Studio, which edits designs.
+    /// The old spec router's `spec-version` routes (FLT-16 design link), the payload registry's
+    /// refusals, and the team refusals. The old server's other spec situations belong to Studio,
+    /// which edits designs.
     fn situations() -> &'static [&'static str] {
         &[
             "postgres_vehicle_spec_store_assign_version_vehicle_spec_version_not_found",
+            "vehicle_spec_registry_vehicle_spec_unknown_vehicle",
+            "vehicle_spec_registry_vehicle_spec_vehicle_spec_version_not_found",
+            "vehicle_spec_registry_vehicle_spec_storage_unavailable",
             "payload_registry_delete_unit_unknown_payload_unit",
             "payload_registry_update_unit_unknown_payload_unit",
             "payload_registry_unmount_payload_station_empty",
@@ -412,6 +416,35 @@ impl DomainError for RegistryError {
             "vehicle_teams_team_json_unknown_team",
             "vehicle_teams_unknown_vehicle",
             "vehicle_teams_set_members_unknown_vehicle",
+            "payload_registry_storage_unavailable",
+            "postgres_vehicle_device_store_encryption_key_refusal_encryption_key_rollback",
+            "postgres_vehicle_device_store_encryption_key_refusal_encryption_key_rollback_2",
+            "postgres_vehicle_device_store_write_failure_invalid_device",
+            "vehicle_enrollment_agent_too_old",
+            "vehicle_enrollment_agent_unreachable",
+            "vehicle_enrollment_device_changed_on_host",
+            "vehicle_enrollment_device_identity_mismatch",
+            "vehicle_enrollment_device_not_paired",
+            "vehicle_enrollment_enroll_invalid_sysid",
+            "vehicle_enrollment_enroll_storage_unavailable",
+            "vehicle_enrollment_enroll_vehicle_identity_conflict",
+            "vehicle_enrollment_gcs_identity_missing",
+            "vehicle_enrollment_invalid_sysid",
+            "vehicle_enrollment_pairing_code_invalid",
+            "vehicle_enrollment_pairing_failed",
+            "vehicle_enrollment_pairing_not_open",
+            "vehicle_enrollment_storage_unavailable",
+            "vehicle_enrollment_sysid_exhausted",
+            "vehicle_enrollment_sysid_required",
+            "vehicle_enrollment_sysid_taken",
+            "vehicle_enrollment_sysid_unconfirmed",
+            "vehicle_enrollment_vehicle_identity_conflict",
+            "vehicle_registry_delete_vehicle_unknown_vehicle",
+            "vehicle_registry_invalid_vehicle",
+            "vehicle_registry_require_store_storage_unavailable",
+            "vehicle_registry_storage_unavailable",
+            "vehicle_registry_upsert_vehicle_invalid_sysid",
+            "vehicle_teams_storage_unavailable",
         ]
     }
 }

@@ -285,7 +285,10 @@ impl DomainError for VerifyError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "vehicle_missions_get_uploaded_vehicle_mission_no_uploaded_mission",
+            "vehicle_missions_verify_vehicle_mission_no_uploaded_mission",
+        ]
     }
 }
 

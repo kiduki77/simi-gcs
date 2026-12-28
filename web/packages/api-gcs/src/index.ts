@@ -835,6 +835,8 @@ export interface components {
         };
         JobView: {
             abandon_note?: string | null;
+            /** @description An admin asked to switch it while its rollout is paused. */
+            activate_requested: boolean;
             activation_hold?: components["schemas"]["ActivationHold"] | null;
             cancel?: components["schemas"]["CancelResult"] | null;
             /** Format: int64 */
@@ -846,7 +848,11 @@ export interface components {
             job_id: string;
             kind: string;
             reason?: string | null;
+            /** @description The attempt of the same vehicle this job retries. */
+            retry_of?: string | null;
             rollout_id: string;
+            /** @description The vehicle prepared the change and waits for the switch. */
+            staged: boolean;
             state: components["schemas"]["DeployJobState"];
             /** Format: int32 */
             sysid: number;
@@ -1674,7 +1680,7 @@ export interface components {
          */
         RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle" | "sortie_deleted";
         /** @enum {string} */
-        RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
+        RetrievalState: "running" | "paused_armed" | "paused" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         /**
          * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
          * @enum {string}

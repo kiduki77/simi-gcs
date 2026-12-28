@@ -4,7 +4,7 @@
 //!
 //! An upload streams to `tmp/` without the library lock, reserving its length against the free
 //! space. The lock covers what must agree with the rows: the version lookup, the rename, the
-//! insert and the prune, and a software start's file check and engine insert.
+//! insert and the prune, a delete, and a software start's or retry's file check and job insert.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -30,8 +30,9 @@ use simi_wire::strict_text;
 use tokio::io::AsyncWriteExt as _;
 use utoipa::ToSchema;
 
-use crate::kinds::software::{SoftwareParts, SoftwareUpdates};
-use crate::routes::audit_by;
+use crate::kinds::software::{SoftwareObserved, SoftwareParts, SoftwarePayload, SoftwareUpdates};
+use crate::model::Job;
+use crate::routes::{ControlFailure, audit_by};
 use crate::store;
 use crate::transfer::unix_ms;
 use crate::trust::{self, Trusted};
@@ -49,6 +50,7 @@ const TMP_DIR: &str = "tmp";
 const BUNDLE_SUFFIX: &str = ".tar.xz";
 const XZ_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
 const UPLOAD: EventKind = EventKind::setting("fleet.software.upload");
+const DELETE: EventKind = EventKind::setting("fleet.software.delete");
 
 /// A named moment on an async task. The future the seam returns is awaited there, so a test can
 /// hold the moment.
@@ -63,6 +65,9 @@ pub enum Point {
     /// Under the library lock, a software start found the bundle file of `version`; the engine
     /// insert is next.
     StartChecked { version: String },
+    /// Under the library lock, a retry of a `software` job found the row and the bundle file of
+    /// `version`; its job insert is next.
+    RetryChecked { version: String },
 }
 
 /// A filesystem step on the thread that runs it. The seam may answer `Err` to fail the step with
@@ -348,7 +353,7 @@ fn remove_bundle(seams: &Seams, path: &Path) {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UploadError {
+pub(crate) enum UploadError {
     LengthRequired,
     TooLarge,
     StorageInsufficient { needed_mib: u64, free_mib: u64 },
@@ -402,7 +407,20 @@ impl DomainError for UploadError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "drone_release_library_invalid_release_bundle",
+            "drone_release_library_release_signature_rejected",
+            "drone_release_library_release_store_write_failed",
+            "drone_release_library_release_version_exists",
+            "drone_release_library_upload_release_drone_release_length_required",
+            "drone_release_library_upload_release_drone_release_too_large",
+            "drone_release_library_upload_release_gcs_storage_insufficient",
+            "drone_release_library_upload_release_invalid_release_bundle",
+            "drone_release_library_add_invalid_release_bundle",
+            "drone_release_library_add_release_signature_rejected",
+            "drone_release_library_add_release_store_write_failed",
+            "drone_release_library_add_release_version_exists",
+        ]
     }
 }
 
@@ -838,6 +856,177 @@ pub(crate) async fn list_releases(
         max_upload_mib: MAX_UPLOAD_BYTES / MIB,
         keep_uploaded: KEEP_UPLOADED as u32,
     }))
+}
+
+impl SoftwareUpdates {
+    /// Takes the library lock for a retry of the `software` job `of`, once its release row and
+    /// bundle file are still there and a start of that release to the vehicle would be accepted.
+    /// Hold the guard until the retry is inserted, so no prune or delete removes the bundle of a
+    /// job being inserted.
+    pub(crate) async fn hold_release(
+        &self,
+        of: &Job,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, ApiError> {
+        let payload: SoftwarePayload = serde_json::from_value(of.payload.clone())
+            .map_err(|_| ControlFailure::ReleaseMissing)?;
+        let held = self.library.lock.lock().await;
+        let version = payload.version.clone();
+        let row = self
+            .parts
+            .store
+            .read(move |conn| release(conn, &version))
+            .await
+            .map_err(ControlFailure::from)?
+            .filter(|row| row.bundle_sha256 == payload.bundle_sha256)
+            .ok_or(ControlFailure::ReleaseMissing)?;
+        if !bundle_path(&self.parts.dir, &row.bundle_sha256).is_file() {
+            return Err(ControlFailure::ReleaseMissing.into());
+        }
+        self.retry_refusal(&row.version, of.sysid).await?;
+        point(
+            &self.parts.seams,
+            Point::RetryChecked {
+                version: row.version,
+            },
+        )
+        .await;
+        Ok(held)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeleteRefusal {
+    UnknownRelease,
+    /// Open jobs send it, or vehicles report running it.
+    InUse {
+        sysids: Vec<u8>,
+        rollout_ids: Vec<String>,
+    },
+    FactsUnavailable,
+    Storage,
+}
+
+impl DomainError for DeleteRefusal {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownRelease => "unknown_release",
+            Self::InUse { .. } => "drone_release_in_use",
+            Self::FactsUnavailable => "facts_unavailable",
+            Self::Storage => "release_store_failed",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::UnknownRelease => StatusCode::NOT_FOUND,
+            Self::InUse { .. } => StatusCode::CONFLICT,
+            Self::FactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn params(&self) -> Params {
+        let mut params = Params::new();
+        if let Self::InUse {
+            sysids,
+            rollout_ids,
+        } = self
+        {
+            params.insert("sysids".to_owned(), json!(sysids));
+            params.insert("rollout_ids".to_owned(), json!(rollout_ids));
+        }
+        params
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[
+            "drone_release_library_drone_release_in_use",
+            "drone_release_library_unknown_release",
+            "drone_release_library_delete_drone_release_in_use",
+            "drone_release_library_delete_release_store_write_failed",
+            "drone_release_library_delete_unknown_release",
+            // The installer ships no drone release, so every library entry can be deleted.
+            "drone_release_library_bundled_release_readonly",
+            "drone_release_library_delete_bundled_release_readonly",
+        ]
+    }
+}
+
+impl From<StoreError> for DeleteRefusal {
+    fn from(error: StoreError) -> Self {
+        tracing::error!(%error, "release library store failed");
+        DeleteRefusal::Storage
+    }
+}
+
+/// Deletes a release no open job sends and no vehicle's cached report names. A vehicle with no
+/// report does not hold a release up; a cache that cannot be read refuses the delete.
+#[utoipa::path(delete, path = "/software/{version}", params(("version" = String, Path)),
+    responses((status = 204, description = "The release row and its bundle file are gone"),
+        (status = 409, description = "`drone_release_in_use` with `params.sysids` and `params.rollout_ids`")))]
+pub(crate) async fn delete_release(
+    actor: Actor,
+    State(software): State<SoftwareUpdates>,
+    axum::extract::Path(version): axum::extract::Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let parts = &software.parts;
+    let _library = software.library.lock.lock().await;
+    let lookup = version.clone();
+    let row = parts
+        .store
+        .read(move |conn| release(conn, &lookup))
+        .await
+        .map_err(DeleteRefusal::from)?
+        .ok_or(DeleteRefusal::UnknownRelease)?;
+    let sha256 = row.bundle_sha256.clone();
+    let open = parts
+        .store
+        .read(move |conn| store::open_jobs_with_artifact(conn, &sha256))
+        .await
+        .map_err(DeleteRefusal::from)?;
+    let vehicles = parts
+        .facts
+        .cached()
+        .await
+        .map_err(|_| DeleteRefusal::FactsUnavailable)?;
+    let reporting = vehicles.iter().filter(|vehicle| {
+        matches!(&vehicle.observed, SoftwareObserved::Seen { report, .. }
+            if report.software_version.as_deref() == Some(version.as_str()))
+    });
+    let mut sysids: Vec<u8> = open
+        .iter()
+        .map(|(_, _, sysid)| sysid.get())
+        .chain(reporting.map(|vehicle| vehicle.sysid.get()))
+        .collect();
+    sysids.sort_unstable();
+    sysids.dedup();
+    if !sysids.is_empty() {
+        let mut rollout_ids: Vec<String> = Vec::new();
+        for (_, rollout, _) in &open {
+            if !rollout_ids.iter().any(|id| id == rollout.as_str()) {
+                rollout_ids.push(rollout.as_str().to_owned());
+            }
+        }
+        return Err(DeleteRefusal::InUse {
+            sysids,
+            rollout_ids,
+        }
+        .into());
+    }
+    let by = audit_by(actor, &format!("/software/{version}"));
+    let audit = json!({ "version": row.version, "bundle_sha256": row.bundle_sha256 });
+    let deleted = row.version.clone();
+    parts
+        .store
+        .write(Durability::Critical, move |tx| {
+            tx.execute("DELETE FROM drone_releases WHERE version = ?1", [&deleted])?;
+            record_audit(tx, &by.actor, DELETE, &by.target, &audit)?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .map_err(DeleteRefusal::from)?;
+    remove_bundle(&parts.seams, &bundle_path(&parts.dir, &row.bundle_sha256));
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

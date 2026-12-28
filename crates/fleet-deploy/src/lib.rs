@@ -54,7 +54,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0002_ai_deploy",
         "0003_control",
         "0004_software",
-        "0005_ai_control"
+        "0005_ai_control",
+        "0006_retry_activate"
     ]
 );
 
@@ -74,4 +75,18 @@ impl Transfer {
     pub fn routes(&self) -> simi_http::Routes {
         routes::routes(self.clone())
     }
+}
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::ai_vehicles::AiVehicleError>(),
+        simi_http::situations_of::<crate::kinds::ai_model::preview::RolloutError>(),
+        simi_http::situations_of::<crate::kinds::software::start::StartRefusal>(),
+        simi_http::situations_of::<crate::routes::ControlFailure>(),
+        simi_http::situations_of::<crate::software_library::DeleteRefusal>(),
+        simi_http::situations_of::<crate::software_library::UploadError>(),
+        simi_http::situations_of::<crate::transfer::Refusal>(),
+        simi_http::situations_of::<crate::trust::TrustError>(),
+    ]
 }

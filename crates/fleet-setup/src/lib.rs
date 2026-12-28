@@ -17,3 +17,14 @@ pub mod wizard;
 
 pub use compare::{DesignUnavailable, LinkedDesigns};
 pub use wizard::Setup;
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::calibration::CalibrationError>(),
+        simi_http::situations_of::<crate::params::http::ParamsError>(),
+        simi_http::situations_of::<crate::esc::EscError>(),
+        simi_http::situations_of::<crate::params::write::WriteError>(),
+        simi_http::situations_of::<crate::wizard::SetupError>(),
+    ]
+}

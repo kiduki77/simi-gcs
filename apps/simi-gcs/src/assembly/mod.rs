@@ -405,7 +405,14 @@ pub fn assemble(
         .nest(FLEET_API, ai_rollouts.routes())
         .nest(FLEET_API, software.routes())
         .nest(FLEET_API, deploy.routes())
-        .nest(FLEET_API, ai_control.rollbacks.routes())
+        .nest(
+            FLEET_API,
+            ai_control
+                .rollbacks
+                .clone()
+                .with_software(software.clone())
+                .routes(),
+        )
         .nest(FLEET_API, ai_control.vehicles.routes())
         .nest(
             FLEET_API,
@@ -758,6 +765,50 @@ async fn check_host(
     } else {
         ApiError::from(HostNotAllowed).into_response()
     }
+}
+
+/// Every error type the binary answers with, each with its `parity/error_semantics/table.tsv`
+/// claims. `simi-gcs error-situations` prints them.
+pub(crate) fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    let crates = [
+        accounts::error_situations(),
+        ::assistant::error_situations(),
+        catalog::error_situations(),
+        fleet_agent::error_situations(),
+        fleet_config::error_situations(),
+        fleet_deploy::error_situations(),
+        fleet_models::error_situations(),
+        fleet_registry::error_situations(),
+        fleet_setup::error_situations(),
+        ops_mission::error_situations(),
+        ops_records::error_situations(),
+        ops_vehicle::error_situations(),
+        ops_video::error_situations(),
+        simi_http::error_situations(),
+    ];
+    let own = vec![
+        simi_http::situations_of::<HostNotAllowed>(),
+        simi_http::situations_of::<detections::InvalidSysid>(),
+        simi_http::situations_of::<links::LinksError>(),
+        simi_http::situations_of::<platform::AdaptersUnavailable>(),
+        simi_http::situations_of::<platform::audit::AuditError>(),
+        simi_http::situations_of::<platform::backup::BackupError>(),
+        simi_http::situations_of::<platform::backup::export::ExportError>(),
+        simi_http::situations_of::<platform::first_run::FirstRunError>(),
+        simi_http::situations_of::<platform::health::NotReady>(),
+        simi_http::situations_of::<platform::inbox::InboxError>(),
+        simi_http::situations_of::<platform::model_files::RestoreError>(),
+        simi_http::situations_of::<platform::quit_check::LocalOnly>(),
+        simi_http::situations_of::<platform::restore::RestoreError>(),
+        simi_http::situations_of::<platform::retention::RetentionError>(),
+        simi_http::situations_of::<platform::settings::SettingsError>(),
+        simi_http::situations_of::<platform::upgrade_check::LocalOnly>(),
+        simi_http::situations_of::<platform::vworld::VworldError>(),
+        simi_http::situations_of::<reinspect::ReinspectError>(),
+        simi_http::situations_of::<sim_host::SimHostError>(),
+        simi_http::situations_of::<studio_link::StudioLinkError>(),
+    ];
+    crates.into_iter().flatten().chain(own).collect()
 }
 
 #[cfg(test)]

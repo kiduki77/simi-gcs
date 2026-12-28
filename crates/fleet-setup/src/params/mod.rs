@@ -1,7 +1,7 @@
 //! Vehicle parameters: the fetched list, its descriptions, and writes (spec FLT-28 to FLT-30).
 
 mod fetch;
-mod http;
+pub(crate) mod http;
 pub mod metadata;
 pub mod sections;
 pub(crate) mod write;

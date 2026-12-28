@@ -342,7 +342,7 @@ impl DomainError for AltitudeRefusal {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &["errors_mission_terrain_altitude_limit_exceeded"]
     }
 }
 

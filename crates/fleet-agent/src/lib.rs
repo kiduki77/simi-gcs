@@ -180,3 +180,12 @@ impl FleetAgent {
         routes::ops_routes(self.clone())
     }
 }
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::captures::CaptureError>(),
+        simi_http::situations_of::<crate::provisioning::ProvisioningError>(),
+        simi_http::situations_of::<crate::routes::FleetAgentError>(),
+    ]
+}

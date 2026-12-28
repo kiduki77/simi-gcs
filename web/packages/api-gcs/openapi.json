@@ -2625,6 +2625,10 @@
               "null"
             ]
           },
+          "activate_requested": {
+            "description": "An admin asked to switch it while its rollout is paused.",
+            "type": "boolean"
+          },
           "activation_hold": {
             "oneOf": [
               {
@@ -2681,8 +2685,19 @@
               "null"
             ]
           },
+          "retry_of": {
+            "description": "The attempt of the same vehicle this job retries.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "rollout_id": {
             "type": "string"
+          },
+          "staged": {
+            "description": "The vehicle prepared the change and waits for the switch.",
+            "type": "boolean"
           },
           "state": {
             "$ref": "#/components/schemas/DeployJobState"
@@ -2716,6 +2731,8 @@
           "wave",
           "state",
           "detail",
+          "staged",
+          "activate_requested",
           "created_at",
           "updated_at"
         ],
@@ -5527,6 +5544,7 @@
         "enum": [
           "running",
           "paused_armed",
+          "paused",
           "interrupted",
           "failed",
           "verified",

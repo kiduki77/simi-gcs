@@ -22,7 +22,8 @@ use crate::settings::Located;
 use crate::{
     CompatibilityReport, FleetModels, Model, ModelApprovalView, ModelApproveRequest,
     ModelArchiveResult, ModelDeleted, ModelEvidence, ModelEvidenceDetail, ModelInfo, ModelList,
-    ModelPersonRecordRequest, ModelRevokeRequest, ModelRevokeResult, Stored, audit_outcome,
+    ModelPersonRecordRequest, ModelRevokePreview, ModelRevokeRequest, ModelRevokeResult, Stored,
+    audit_outcome,
 };
 
 const UPLOAD: EventKind = EventKind::setting("fleet.models.upload");
@@ -76,6 +77,7 @@ pub fn routes(models: FleetModels) -> Routes {
         )
         .route(simi_http::handler!(add_bench_record), admin(BENCH_RECORD))
         .route(simi_http::handler!(approve), admin(APPROVE))
+        .route(simi_http::handler!(revoke_preview), read)
         .route(simi_http::handler!(revoke), admin(REVOKE))
         .route(simi_http::handler!(archive), admin(ARCHIVE))
         .route(simi_http::handler!(delete), admin(DELETE))
@@ -487,6 +489,17 @@ async fn approve(
     Json(request): Json<ModelApproveRequest>,
 ) -> Result<Json<ModelApprovalView>, ModelsError> {
     Ok(Json(models.approve(&sha256, request, &actor).await?))
+}
+
+/// What a revoke of the model would touch now: the vehicles running or holding it, its open
+/// deploy jobs and their rollouts. Changes nothing.
+#[utoipa::path(get, path = "/models/{sha256}/revoke-preview", params(("sha256" = String, Path)),
+    responses((status = 200, body = ModelRevokePreview), (status = 404, description = "`unknown_model`")))]
+async fn revoke_preview(
+    State(models): State<FleetModels>,
+    Path(sha256): Path<String>,
+) -> Result<Json<ModelRevokePreview>, ModelsError> {
+    Ok(Json(models.revoke_preview(&sha256).await?))
 }
 
 #[utoipa::path(post, path = "/models/{sha256}/revoke", params(("sha256" = String, Path)),

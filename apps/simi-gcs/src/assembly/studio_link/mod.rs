@@ -200,7 +200,7 @@ pub async fn serve(
 
 /// Refusals the studio-link routes make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StudioLinkError {
+pub(crate) enum StudioLinkError {
     /// No code is open, it expired, it was burned, or the proof is wrong.
     PairingCodeInvalid,
     /// The bearer token was pinned to another Studio certificate.

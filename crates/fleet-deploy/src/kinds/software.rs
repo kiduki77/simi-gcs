@@ -3,7 +3,7 @@
 //! `ArmedGuard(Ota)` right before it, and a vehicle the guard blocks fails its job
 //! ([`Gate::Refuse`]). `GET /software/compat` reads cached reports only (DEP-21).
 
-mod start;
+pub(crate) mod start;
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -642,6 +642,14 @@ impl SoftwareUpdates {
             .route(
                 simi_http::handler!(software_library::list_releases),
                 spec(Role::Operator, read(), AssistantClass::Read),
+            )
+            .route(
+                simi_http::handler!(software_library::delete_release),
+                spec(
+                    Role::Admin,
+                    Audit::NotAudited("the delete writes its own row with the bundle it removed"),
+                    AssistantClass::Forbidden,
+                ),
             )
             .route(
                 simi_http::handler!(start::software_compat),

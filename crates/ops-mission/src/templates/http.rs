@@ -197,7 +197,7 @@ impl DomainError for TemplateError {
 
     /// The old server had no template routes (MIS-45).
     fn situations() -> &'static [&'static str] {
-        &[]
+        &["errors_mission_invalid_template"]
     }
 }
 

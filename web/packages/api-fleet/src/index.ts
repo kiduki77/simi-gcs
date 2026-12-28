@@ -221,6 +221,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/jobs/{job_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks the engine to switch one prepared job of a paused rollout at its next observe. Nothing
+         *     is sent here; the engine sends the switch once `ArmedGuard(AiActivate)` passes right then.
+         */
+        post: operations["activate_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/jobs/{job_id}/cancel": {
         parameters: {
             query?: never;
@@ -463,6 +483,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/models/{sha256}/revoke-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a revoke of the model would touch now: the vehicles running or holding it, its open
+         *     deploy jobs and their rollouts. Changes nothing.
+         */
+        get: operations["revoke_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/models/{sha256}/validation-records": {
         parameters: {
             query?: never;
@@ -672,6 +712,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fleet/v1/rollouts/{rollout_id}/remaining-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Saves, as the admin's draft, a new rollout of an ended rollout's model to the vehicles it did
+         *     not finish: failed, lost, canceled or abandoned.
+         */
+        post: operations["remaining_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fleet/v1/rollouts/{rollout_id}/resume": {
         parameters: {
             query?: never;
@@ -682,6 +742,63 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["resume_rollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts one `ai_rollback` rollout for the preview's `rollbackable` vehicles and cancels the
+         *     origin. Nothing is sent here.
+         */
+        post: operations["rollout_rollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/rollback-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which vehicles a rollback of the whole `ai_model` rollout would send back to their previous
+         *     model, and why the others would not.
+         */
+        get: operations["rollback_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/rollouts/{rollout_id}/vehicles/{sysid}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends one vehicle's ended job again inside its rollout, as a new job with a new request id. */
+        post: operations["retry_vehicle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -927,6 +1044,26 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["remove_trusted_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fleet/v1/software/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a release no open job sends and no vehicle's cached report names. A vehicle with no
+         *     report does not hold a release up; a cache that cannot be read refuses the delete.
+         */
+        delete: operations["delete_release"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2856,6 +2993,8 @@ export interface components {
         };
         JobView: {
             abandon_note?: string | null;
+            /** @description An admin asked to switch it while its rollout is paused. */
+            activate_requested: boolean;
             activation_hold?: components["schemas"]["ActivationHold"] | null;
             cancel?: components["schemas"]["CancelResult"] | null;
             /** Format: int64 */
@@ -2867,7 +3006,11 @@ export interface components {
             job_id: string;
             kind: string;
             reason?: string | null;
+            /** @description The attempt of the same vehicle this job retries. */
+            retry_of?: string | null;
             rollout_id: string;
+            /** @description The vehicle prepared the change and waits for the switch. */
+            staged: boolean;
             state: components["schemas"]["DeployJobState"];
             /** Format: int32 */
             sysid: number;
@@ -3193,6 +3336,19 @@ export interface components {
             at_ms: number;
             by: string;
             reason: string;
+        };
+        /**
+         * @description What a revoke of the model would touch, read without changing it. `None` where a port could
+         *     not be read, never an empty list.
+         */
+        ModelRevokePreview: {
+            open_jobs?: components["schemas"]["ModelOpenJob"][] | null;
+            /** @description Why a revoke would be refused now, such as `model_not_approved`. */
+            refusal?: string | null;
+            rollout_ids?: string[] | null;
+            sha256: string;
+            stage: components["schemas"]["ModelApprovalStage"];
+            vehicles?: components["schemas"]["RevokeVehicles"] | null;
         };
         ModelRevokeRequest: {
             reason: string;
@@ -4145,6 +4301,14 @@ export interface components {
         Removed: {
             removed: boolean;
         };
+        /** @description Vehicles a revoke would touch, from their cached reports. */
+        RevokeVehicles: {
+            installed: number[];
+            running: number[];
+            stale: number[];
+            unknown: number[];
+            unpaired: number[];
+        };
         RoiBox: {
             /** Format: double */
             h: number;
@@ -4171,13 +4335,32 @@ export interface components {
             /** @description 3 to 32 `[x, y]` points. */
             points: number[][];
         };
+        /** @description One vehicle of the rollout and whether a rollback would send it back. */
+        RollbackCandidate: {
+            from_release?: string | null;
+            group: components["schemas"]["RollbackGroup"];
+            /**
+             * @description Why an `excluded` vehicle is left out: `not_paired`, `active_unknown`, `active_changed`,
+             *     `no_previous`, `superseded` or `deploy_in_progress`.
+             */
+            reason?: string | null;
+            /** Format: int32 */
+            sysid: number;
+            to_release?: string | null;
+            wait?: components["schemas"]["AiRolloutWaitReason"] | null;
+        };
+        /**
+         * @description Where a vehicle of an `ai_model` rollout stands for a rollback of the whole rollout.
+         * @enum {string}
+         */
+        RollbackGroup: "rollbackable" | "excluded" | "in_progress" | "not_succeeded";
         RolloutDetail: components["schemas"]["RolloutSummary"] & {
             /** Format: int64 */
             canceled_at?: number | null;
             /** Format: int32 */
             failures_acknowledged: number;
             halted?: components["schemas"]["Halt"] | null;
-            /** @description In target order. */
+            /** @description Every attempt, in target order, a vehicle's retries after the attempt they retry. */
             jobs: components["schemas"]["JobView"][];
             /** Format: int64 */
             paused_at?: number | null;
@@ -4189,6 +4372,23 @@ export interface components {
             /** @description The `before` of the next page, or `None` on the last one. */
             next?: string | null;
             rollouts: components["schemas"]["RolloutSummary"][];
+        };
+        RolloutRollbackPreview: {
+            release_digest: string;
+            rollout_id: string;
+            /** @description In target order, one per vehicle's current attempt. */
+            vehicles: components["schemas"]["RollbackCandidate"][];
+            workload: string;
+        };
+        RolloutRollbackRequest: {
+            /** @description The preview's `rollbackable` sysids, 1 to 255 of them. */
+            expected: number[];
+        };
+        RolloutRollbackStarted: {
+            jobs: components["schemas"]["AiRolloutJob"][];
+            rollout_id: string;
+            /** @description The origin's vehicles whose open jobs were withdrawn. */
+            withdrawn: number[];
         };
         /**
          * @description `POST /rollouts`: an AI model start, with no `kind` or `kind: ai_model`, or a drone software
@@ -5858,6 +6058,50 @@ export interface operations {
             };
         };
     };
+    activate_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description `maintenance_blocked`; `params.blockers` lists the vehicle and why */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     cancel_job: {
         parameters: {
             query?: never;
@@ -6779,6 +7023,52 @@ export interface operations {
             };
         };
     };
+    revoke_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRevokePreview"];
+                };
+            };
+            /** @description `unknown_model` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     import_validation_record: {
         parameters: {
             query?: never;
@@ -7432,6 +7722,45 @@ export interface operations {
             };
         };
     };
+    remaining_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rollout_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRolloutDraft"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     resume_rollout: {
         parameters: {
             query?: never;
@@ -7447,6 +7776,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RolloutDetail"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rollout_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolloutRollbackRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutRollbackStarted"];
+                };
+            };
+            /** @description `plan_stale` with `params.added` and `params.removed`, or `maintenance_blocked` with `params.blockers` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rollback_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolloutRollbackPreview"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retry_vehicle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rollout_id: string;
+                sysid: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
                 };
             };
             /** @description ErrorEnvelope */
@@ -8329,6 +8783,51 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_release: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The release row and its bundle file are gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `drone_release_in_use` with `params.sysids` and `params.rollout_ids` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

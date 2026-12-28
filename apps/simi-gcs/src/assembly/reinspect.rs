@@ -110,7 +110,7 @@ impl From<&Mission> for ReinspectionMission {
 
 /// Why no reinspection mission was made. Nothing is written for any of them.
 #[derive(Debug, Clone, PartialEq)]
-enum ReinspectError {
+pub(crate) enum ReinspectError {
     InvalidVehicleCount {
         vehicles: u32,
     },
