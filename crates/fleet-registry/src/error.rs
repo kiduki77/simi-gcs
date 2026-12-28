@@ -396,11 +396,15 @@ impl DomainError for RegistryError {
         params
     }
 
-    /// Linking a vehicle to a design the GCS does not have, the payload registry's refusals,
-    /// and the team refusals. The old server's other spec situations belong to Studio, which edits designs.
+    /// The old spec router's `spec-version` routes (FLT-16 design link), the payload registry's
+    /// refusals, and the team refusals. The old server's other spec situations belong to Studio,
+    /// which edits designs.
     fn situations() -> &'static [&'static str] {
         &[
             "postgres_vehicle_spec_store_assign_version_vehicle_spec_version_not_found",
+            "vehicle_spec_registry_vehicle_spec_unknown_vehicle",
+            "vehicle_spec_registry_vehicle_spec_vehicle_spec_version_not_found",
+            "vehicle_spec_registry_vehicle_spec_storage_unavailable",
             "payload_registry_delete_unit_unknown_payload_unit",
             "payload_registry_update_unit_unknown_payload_unit",
             "payload_registry_unmount_payload_station_empty",

@@ -263,8 +263,24 @@ pub const DISPOSITIONS: &[Disposition] = &[
         "part_photos_require_user_part_part_catalog_read_only",
         Why::Studio("STU-06"),
     ),
-    file(
-        "backend/api/routers/vehicle_spec_registry.py",
+    situation(
+        "vehicle_spec_registry_draft_invalid_vehicle_spec",
+        Why::Studio("STU-12"),
+    ),
+    situation(
+        "vehicle_spec_registry_vehicle_spec_invalid_vehicle_spec",
+        Why::Studio("STU-12"),
+    ),
+    situation(
+        "vehicle_spec_registry_vehicle_spec_vehicle_spec_name_taken",
+        Why::Studio("STU-12"),
+    ),
+    situation(
+        "vehicle_spec_registry_vehicle_spec_vehicle_spec_not_found",
+        Why::Studio("STU-12"),
+    ),
+    situation(
+        "vehicle_spec_registry_vehicle_spec_vehicle_spec_outdated",
         Why::Studio("STU-12"),
     ),
     situation(
@@ -367,3 +383,40 @@ pub const DISPOSITIONS: &[Disposition] = &[
         Why::Studio("STU-39"),
     ),
 ];
+
+/// The old Studio spec router also served FLT-16's `GET/PUT /vehicle-registry/{sysid}/spec-version`,
+/// which the GCS answers with `RegistryError`. No disposition may take those rows from it.
+#[test]
+fn dispositions_leave_flt16_spec_version_rows_to_claims() {
+    use crate::check::{Inputs, Problem, check};
+
+    let table = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../parity/error_semantics/table.tsv"
+    ))
+    .unwrap();
+    let problems = check(&Inputs {
+        table: &table,
+        spec_index: "",
+        spec_parts: &[],
+        claims: "",
+        dispositions: DISPOSITIONS,
+    });
+    let unclaimed: Vec<&str> = problems
+        .iter()
+        .filter_map(|problem| match problem {
+            Problem::Uncovered { situation_id, .. } => Some(situation_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    for id in [
+        "vehicle_spec_registry_vehicle_spec_unknown_vehicle",
+        "vehicle_spec_registry_vehicle_spec_vehicle_spec_version_not_found",
+        "vehicle_spec_registry_vehicle_spec_storage_unavailable",
+    ] {
+        assert!(
+            unclaimed.contains(&id),
+            "a disposition covers {id}, which FLT-16's spec-version routes answer"
+        );
+    }
+}
