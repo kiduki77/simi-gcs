@@ -1,7 +1,12 @@
 //! When a rollout releases its next wave or halts, and how it stands. Pure
-//! functions over a rollout and its jobs.
+//! functions over a rollout and its jobs. Each vehicle counts by its current attempt: a job a
+//! retry replaced says nothing about the rollout any more.
 
-use crate::model::{CancelResult, HaltReason, Job, JobState, Rollout, RolloutStatus, Strategy};
+use std::collections::HashSet;
+
+use crate::model::{
+    CancelResult, HaltReason, Job, JobId, JobState, Rollout, RolloutStatus, Strategy,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaveDecision {
@@ -10,18 +15,33 @@ pub enum WaveDecision {
     Halt(HaltReason),
 }
 
+/// The jobs no retry replaced, in the order given: each vehicle's current attempt.
+pub fn current(jobs: &[Job]) -> Vec<&Job> {
+    let replaced: HashSet<&JobId> = jobs
+        .iter()
+        .filter_map(|job| job.retry_of.as_ref())
+        .collect();
+    jobs.iter()
+        .filter(|job| !replaced.contains(&job.id))
+        .collect()
+}
+
 pub fn failures(jobs: &[Job]) -> u32 {
+    failed(&current(jobs))
+}
+
+fn failed(jobs: &[&Job]) -> u32 {
     let failed = jobs.iter().filter(|job| job.state.is_failure()).count();
     u32::try_from(failed).unwrap_or(u32::MAX)
 }
 
-fn over_cap(rollout: &Rollout, jobs: &[Job]) -> bool {
-    failures(jobs).saturating_sub(rollout.failures_acknowledged) > rollout.policy.max_failures
+fn over_cap(rollout: &Rollout, jobs: &[&Job]) -> bool {
+    failed(jobs).saturating_sub(rollout.failures_acknowledged) > rollout.policy.max_failures
 }
 
 /// The next wave once every released job has ended, if any job waits in a
 /// later one.
-fn next_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
+fn next_wave(rollout: &Rollout, jobs: &[&Job]) -> Option<u32> {
     let released_done = jobs
         .iter()
         .filter(|job| job.wave <= rollout.released_wave)
@@ -40,7 +60,7 @@ fn in_canary_wave(rollout: &Rollout) -> bool {
 }
 
 /// Every canary ended and one of them did not succeed.
-fn canary_failed(rollout: &Rollout, jobs: &[Job]) -> bool {
+fn canary_failed(rollout: &Rollout, jobs: &[&Job]) -> bool {
     let mut canaries = jobs.iter().filter(|job| job.wave == 0);
     in_canary_wave(rollout)
         && canaries.clone().all(|job| job.state.is_terminal())
@@ -49,14 +69,14 @@ fn canary_failed(rollout: &Rollout, jobs: &[Job]) -> bool {
 
 /// A canary wave holds the rest until all of it succeeded and `hold_s`
 /// passed since the last canary finished.
-fn canary_open(rollout: &Rollout, jobs: &[Job], now: i64) -> bool {
+fn canary_open(rollout: &Rollout, jobs: &[&Job], now: i64) -> bool {
     let Strategy::Canary { hold_s, .. } = rollout.policy.strategy else {
         return true;
     };
     if !in_canary_wave(rollout) {
         return true;
     }
-    let canaries: Vec<&Job> = jobs.iter().filter(|job| job.wave == 0).collect();
+    let canaries: Vec<&&Job> = jobs.iter().filter(|job| job.wave == 0).collect();
     if canaries.iter().any(|job| job.state != JobState::Succeeded) {
         return false;
     }
@@ -65,6 +85,7 @@ fn canary_open(rollout: &Rollout, jobs: &[Job], now: i64) -> bool {
 }
 
 pub fn decide(rollout: &Rollout, jobs: &[Job], now: i64) -> WaveDecision {
+    let jobs = &current(jobs);
     if rollout.halted.is_some()
         || rollout.stopped()
         || !jobs.iter().any(|job| job.state == JobState::Queued)
@@ -89,12 +110,13 @@ pub fn decide(rollout: &Rollout, jobs: &[Job], now: i64) -> WaveDecision {
 
 /// The wave an admin's resume releases, if the released ones have ended.
 pub fn resume_wave(rollout: &Rollout, jobs: &[Job]) -> Option<u32> {
-    next_wave(rollout, jobs)
+    next_wave(rollout, &current(jobs))
 }
 
 /// The first that holds of: finished or canceled, canceling, paused, halted, scheduled,
 /// awaiting resume, running.
 pub fn status(rollout: &Rollout, jobs: &[Job], now: i64) -> RolloutStatus {
+    let jobs = &current(jobs);
     let ended = jobs.iter().all(|job| job.state.is_terminal());
     if rollout.canceled_at.is_some() {
         let answered = jobs
@@ -179,6 +201,9 @@ mod tests {
                 detail: String::new(),
                 cancel: None,
                 abandon_note: None,
+                retry_of: None,
+                staged: false,
+                activate_requested_at: None,
                 created_at: 0,
                 updated_at: 0,
                 finished_at: state.is_terminal().then_some(1_000),

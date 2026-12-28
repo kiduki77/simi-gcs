@@ -3940,6 +3940,10 @@
               "null"
             ]
           },
+          "activate_requested": {
+            "description": "An admin asked to switch it while its rollout is paused.",
+            "type": "boolean"
+          },
           "activation_hold": {
             "oneOf": [
               {
@@ -3996,8 +4000,19 @@
               "null"
             ]
           },
+          "retry_of": {
+            "description": "The attempt of the same vehicle this job retries.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "rollout_id": {
             "type": "string"
+          },
+          "staged": {
+            "description": "The vehicle prepared the change and waits for the switch.",
+            "type": "boolean"
           },
           "state": {
             "$ref": "#/components/schemas/DeployJobState"
@@ -4031,6 +4046,8 @@
           "wave",
           "state",
           "detail",
+          "staged",
+          "activate_requested",
           "created_at",
           "updated_at"
         ],
@@ -5089,6 +5106,57 @@
           "by",
           "at_ms",
           "reason"
+        ],
+        "type": "object"
+      },
+      "ModelRevokePreview": {
+        "description": "What a revoke of the model would touch, read without changing it. `None` where a port could\nnot be read, never an empty list.",
+        "properties": {
+          "open_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOpenJob"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "refusal": {
+            "description": "Why a revoke would be refused now, such as `model_not_approved`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollout_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/ModelApprovalStage"
+          },
+          "vehicles": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RevokeVehicles"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sha256",
+          "stage"
         ],
         "type": "object"
       },
@@ -8492,6 +8560,59 @@
         ],
         "type": "object"
       },
+      "RevokeVehicles": {
+        "description": "Vehicles a revoke would touch, from their cached reports.",
+        "properties": {
+          "installed": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "running": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "stale": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unknown": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "unpaired": {
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "running",
+          "installed",
+          "unknown",
+          "stale",
+          "unpaired"
+        ],
+        "type": "object"
+      },
       "RoiBox": {
         "additionalProperties": false,
         "properties": {
@@ -8583,6 +8704,64 @@
         ],
         "type": "object"
       },
+      "RollbackCandidate": {
+        "description": "One vehicle of the rollout and whether a rollback would send it back.",
+        "properties": {
+          "from_release": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "$ref": "#/components/schemas/RollbackGroup"
+          },
+          "reason": {
+            "description": "Why an `excluded` vehicle is left out: `not_paired`, `active_unknown`, `active_changed`,\n`no_previous`, `superseded` or `deploy_in_progress`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sysid": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_release": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiRolloutWaitReason",
+                "description": "Why a `rollbackable` vehicle would wait at its send now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sysid",
+          "group"
+        ],
+        "type": "object"
+      },
+      "RollbackGroup": {
+        "description": "Where a vehicle of an `ai_model` rollout stands for a rollback of the whole rollout.",
+        "enum": [
+          "rollbackable",
+          "excluded",
+          "in_progress",
+          "not_succeeded"
+        ],
+        "type": "string"
+      },
       "RolloutDetail": {
         "allOf": [
           {
@@ -8613,7 +8792,7 @@
                 ]
               },
               "jobs": {
-                "description": "In target order.",
+                "description": "Every attempt, in target order, a vehicle's retries after the attempt they retry.",
                 "items": {
                   "$ref": "#/components/schemas/JobView"
                 },
@@ -8663,6 +8842,78 @@
         },
         "required": [
           "rollouts"
+        ],
+        "type": "object"
+      },
+      "RolloutRollbackPreview": {
+        "properties": {
+          "release_digest": {
+            "type": "string"
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "vehicles": {
+            "description": "In target order, one per vehicle's current attempt.",
+            "items": {
+              "$ref": "#/components/schemas/RollbackCandidate"
+            },
+            "type": "array"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rollout_id",
+          "workload",
+          "release_digest",
+          "vehicles"
+        ],
+        "type": "object"
+      },
+      "RolloutRollbackRequest": {
+        "properties": {
+          "expected": {
+            "description": "The preview's `rollbackable` sysids, 1 to 255 of them.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected"
+        ],
+        "type": "object"
+      },
+      "RolloutRollbackStarted": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AiRolloutJob"
+            },
+            "type": "array"
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "description": "The origin's vehicles whose open jobs were withdrawn.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rollout_id",
+          "jobs",
+          "withdrawn"
         ],
         "type": "object"
       },
@@ -12882,6 +13133,51 @@
         ]
       }
     },
+    "/api/fleet/v1/jobs/{job_id}/activate": {
+      "post": {
+        "operationId": "activate_job",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`maintenance_blocked`; `params.blockers` lists the vehicle and why"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Asks the engine to switch one prepared job of a paused rollout at its next observe. Nothing\nis sent here; the engine sends the switch once `ArmedGuard(AiActivate)` passes right then."
+      }
+    },
     "/api/fleet/v1/jobs/{job_id}/cancel": {
       "post": {
         "operationId": "cancel_job",
@@ -13887,6 +14183,61 @@
         ]
       }
     },
+    "/api/fleet/v1/models/{sha256}/revoke-preview": {
+      "get": {
+        "operationId": "revoke_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelRevokePreview"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_model`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "What a revoke of the model would touch now: the vehicles running or holding it, its open\ndeploy jobs and their rollouts. Changes nothing."
+      }
+    },
     "/api/fleet/v1/models/{sha256}/validation-records": {
       "post": {
         "operationId": "import_validation_record",
@@ -14710,6 +15061,58 @@
         ]
       }
     },
+    "/api/fleet/v1/rollouts/{rollout_id}/remaining-draft": {
+      "post": {
+        "operationId": "remaining_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rollout_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRolloutDraft"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Saves, as the admin's draft, a new rollout of an ended rollout's model to the vehicles it did\nnot finish: failed, lost, canceled or abandoned."
+      }
+    },
     "/api/fleet/v1/rollouts/{rollout_id}/resume": {
       "post": {
         "operationId": "resume_rollout",
@@ -14749,6 +15152,166 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/rollback": {
+      "post": {
+        "operationId": "rollout_rollback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutRollbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutRollbackStarted"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_stale` with `params.added` and `params.removed`, or `maintenance_blocked` with `params.blockers`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Starts one `ai_rollback` rollout for the preview's `rollbackable` vehicles and cancels the\norigin. Nothing is sent here."
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/rollback-preview": {
+      "get": {
+        "operationId": "rollback_preview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolloutRollbackPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Which vehicles a rollback of the whole `ai_model` rollout would send back to their previous\nmodel, and why the others would not."
+      }
+    },
+    "/api/fleet/v1/rollouts/{rollout_id}/vehicles/{sysid}/retry": {
+      "post": {
+        "operationId": "retry_vehicle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rollout_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sysid",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 255,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Sends one vehicle's ended job again inside its rollout, as a new job with a new request id."
       }
     },
     "/api/fleet/v1/rtk-profiles": {
@@ -15871,6 +16434,55 @@
             "session": []
           }
         ]
+      }
+    },
+    "/api/fleet/v1/software/{version}": {
+      "delete": {
+        "operationId": "delete_release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The release row and its bundle file are gone"
+          },
+          "409": {
+            "description": "`drone_release_in_use` with `params.sysids` and `params.rollout_ids`"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ErrorEnvelope"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Deletes a release no open job sends and no vehicle's cached report names. A vehicle with no\nreport does not hold a release up; a cache that cannot be read refuses the delete."
       }
     },
     "/api/fleet/v1/teams": {

@@ -335,6 +335,13 @@ pub struct Job {
     pub cancel: Option<CancelResult>,
     /// Why an admin abandoned the job.
     pub abandon_note: Option<String>,
+    /// The attempt of the same vehicle in the same rollout this job retries.
+    pub retry_of: Option<JobId>,
+    /// The vehicle prepared the change and waits for the switch. Only a running job is staged.
+    pub staged: bool,
+    /// An admin asked to switch this job although its rollout is paused, Unix milliseconds. Every
+    /// pause of the rollout clears it.
+    pub activate_requested_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,

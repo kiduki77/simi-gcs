@@ -405,7 +405,14 @@ pub fn assemble(
         .nest(FLEET_API, ai_rollouts.routes())
         .nest(FLEET_API, software.routes())
         .nest(FLEET_API, deploy.routes())
-        .nest(FLEET_API, ai_control.rollbacks.routes())
+        .nest(
+            FLEET_API,
+            ai_control
+                .rollbacks
+                .clone()
+                .with_software(software.clone())
+                .routes(),
+        )
         .nest(FLEET_API, ai_control.vehicles.routes())
         .nest(
             FLEET_API,

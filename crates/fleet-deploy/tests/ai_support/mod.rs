@@ -28,13 +28,13 @@ use fleet_deploy::kinds::ai_rollback::{
     RollbackVehicles,
 };
 use fleet_deploy::{
-    Artifact, BoxFuture, Engine, EngineParts, Job, JobId, JobKindSpec, JobState, NewRollout,
-    RolloutId, RolloutPolicy, RolloutView, Strategy, Target, Transfer, TransferConfig,
-    TransferRoute, TransferTarget,
+    Artifact, BoxFuture, Dispatch, DispatchError, Engine, EngineParts, Gate, Job, JobId,
+    JobKindSpec, JobState, NewRollout, ObserveError, Progress, RolloutId, RolloutPolicy,
+    RolloutView, Strategy, Target, Transfer, TransferConfig, TransferRoute, TransferTarget,
 };
 use ops_api::{
     Armed, ArmedBasis, ArmedGuard, Availabilities, Availability, Clock, FleetSnapshot, Fresh,
-    IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
+    GuardSite, IdentityState, LinkId, LinkState, Priority, RouteSummary, Stamp, Sysid, SystemClock,
     VehicleOrigin, VehicleSnapshot, VehicleStates,
 };
 use serde_json::{Value, json};
@@ -134,10 +134,14 @@ impl Clock for FrozenClock {
     }
 }
 
+/// What a guard check sets before it reads the fleet.
+type CheckHook = Arc<dyn Fn() -> Vec<(u8, Seen)> + Send + Sync>;
+
 pub struct Fleet {
     now: Stamp,
     seen: Mutex<BTreeMap<u8, Seen>>,
     snapshot: watch::Sender<FleetSnapshot>,
+    before_check: Mutex<Option<CheckHook>>,
 }
 
 fn route() -> RouteSummary {
@@ -160,7 +164,14 @@ impl Fleet {
             },
             seen: Mutex::new(BTreeMap::new()),
             snapshot: watch::channel(FleetSnapshot::default()).0,
+            before_check: Mutex::new(None),
         })
+    }
+
+    /// Runs `hook` at the start of every guard check, before the check reads the fleet. Each
+    /// `(id, seen)` it answers is set first, so that very check sees it.
+    pub fn before_check(&self, hook: impl Fn() -> Vec<(u8, Seen)> + Send + Sync + 'static) {
+        *self.before_check.lock().unwrap() = Some(Arc::new(hook));
     }
 
     pub fn guard(self: &Arc<Self>) -> ArmedGuard {
@@ -234,6 +245,12 @@ impl VehicleStates for Fleet {
     }
 
     fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        let hook = self.before_check.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            for (id, seen) in hook() {
+                self.set(id, seen);
+            }
+        }
         self.snapshot.subscribe()
     }
 }
@@ -1151,6 +1168,44 @@ impl RollbackVehicles for FakeVehicles {
     }
 }
 
+/// A kind that is neither `ai_model` nor `ai_rollback`: its vehicle takes the job and works on it
+/// until the test ends.
+pub struct ParkedKind;
+
+pub const PARKED: &str = "parked";
+
+impl JobKindSpec for ParkedKind {
+    fn name(&self) -> &'static str {
+        PARKED
+    }
+
+    fn gate(&self, _: &Job) -> Gate {
+        Gate::Staged(GuardSite::AiActivate)
+    }
+
+    fn dispatch<'a>(&'a self, _: Dispatch<'a>) -> BoxFuture<'a, Result<Progress, DispatchError>> {
+        Box::pin(async {
+            Ok(Progress::Working {
+                word: PARKED.into(),
+                holds_slot: false,
+            })
+        })
+    }
+
+    fn observe<'a>(&'a self, _: &'a Job) -> BoxFuture<'a, Result<Progress, ObserveError>> {
+        Box::pin(async {
+            Ok(Progress::Working {
+                word: PARKED.into(),
+                holds_slot: false,
+            })
+        })
+    }
+
+    fn poll_interval(&self) -> Duration {
+        POLL
+    }
+}
+
 pub struct World {
     pub dir: PathBuf,
     pub store: Store,
@@ -1272,7 +1327,11 @@ impl World {
     fn control_router(&self) -> Router {
         self.control
             .get_or_init(|| {
-                let rollbacks = AiRollbacks::new(self.engine.clone(), self.vehicles.clone());
+                let rollbacks = AiRollbacks::new(
+                    self.engine.clone(),
+                    self.vehicles.clone(),
+                    self.fleet.guard(),
+                );
                 Api::new(ApiContext::new(self.store.clone(), Arc::new(FakeAuth)))
                     .nest(PREFIX, self.engine.routes())
                     .nest(PREFIX, rollbacks.routes())
@@ -1354,6 +1413,23 @@ impl World {
 
     pub async fn new(dir: &Path) -> World {
         World::open(dir, Fleet::new(), FakeAgent::new(), FakeGate::new()).await
+    }
+
+    /// [`Self::new`] with [`ParkedKind`] beside the AI kinds.
+    pub async fn with_parked(dir: &Path) -> World {
+        World::open_with(
+            dir,
+            Fleet::new(),
+            FakeAgent::new(),
+            FakeGate::new(),
+            vec![Arc::new(ParkedKind)],
+        )
+        .await
+    }
+
+    /// A one-job [`ParkedKind`] rollout for `id`, open until the test ends.
+    pub async fn start_parked(&self, id: u8) -> RolloutId {
+        self.start_kind(PARKED, policy(0), &[(id, json!({}))]).await
     }
 
     /// A model whose gate answers `approved` to any target.

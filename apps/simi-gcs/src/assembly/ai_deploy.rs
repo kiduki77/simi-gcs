@@ -433,7 +433,11 @@ impl AiDeploy {
             }),
             None => Arc::new(NoAiFacts),
         };
-        let vehicles = AiVehicles::new(AiVehicleParts { store, guard, port });
+        let vehicles = AiVehicles::new(AiVehicleParts {
+            store,
+            guard: guard.clone(),
+            port,
+        });
         if self.facts.is_some() {
             ai_status::start_poller(vehicles.clone());
         }
@@ -452,6 +456,7 @@ impl AiDeploy {
                     registry: self.registry.clone(),
                     facts: self.facts.clone(),
                 }),
+                guard,
             ),
             vehicle_ai,
             vehicles,
