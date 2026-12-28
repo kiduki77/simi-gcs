@@ -1625,6 +1625,25 @@ pub(crate) async fn cancel_retrieval(
     Ok(Json(retrievals.cancel(&actor, id).await?))
 }
 
+/// Pauses a job. A running one stops at its next file or chunk boundary without waiting for the
+/// vehicle. Its partial files stay, and a start of the sortie resumes it. No automatic start
+/// resumes a paused job.
+#[utoipa::path(post, path = "/retrievals/{id}/pause",
+    params(("id" = i64, Path)),
+    responses(
+        (status = 200, body = RetrievalJob),
+        (status = 404, description = "unknown_retrieval"),
+        (status = 409, description = "retrieval_finished, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress"),
+        (status = 500, description = "internal_error"),
+    ))]
+pub(crate) async fn pause_retrieval(
+    State(_retrievals): State<Retrievals>,
+    _actor: Actor,
+    UrlPath(_id): UrlPath<i64>,
+) -> Result<Json<RetrievalJob>, RecordsError> {
+    todo!("G8-09: pause the job under its own slot reservation")
+}
+
 /// What the archive holds and the room left on its volume.
 #[utoipa::path(get, path = "/archive/usage", responses((status = 200, body = ArchiveUsage)))]
 pub(crate) async fn archive_usage(

@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fleet_models::{FleetModels, ModelFilesRestored, ModelsError, StageError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use simi_http::{
     ApiError, AssistantClass, Audit, AuditCloser, AuditOutcome, Auth, DomainError, EventKind,
@@ -34,6 +34,9 @@ use super::removable::{self, ByteSeam, DrivesPort, SeamedReader, is_link};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod listing_tests;
 
 /// The longest archive name before its suffix.
 const MAX_STEM_CHARS: usize = 200;
@@ -323,7 +326,7 @@ fn outcome(value: Value) -> Option<AuditOutcome> {
     }
 }
 
-/// `POST /model-files/restore`, to nest under `/api/platform/v1`.
+/// `POST /model-files/restore` and `GET /model-files`, to nest under `/api/platform/v1`.
 pub fn routes(model_files: ModelFiles) -> Routes {
     Routes::new()
         .route(
@@ -334,7 +337,59 @@ pub fn routes(model_files: ModelFiles) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(get_model_files),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
         .with_state(model_files)
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ModelFilesQuery {
+    /// A listed removable drive's mount.
+    pub drive: String,
+}
+
+/// The `.dxsmodels` archives a restore on the drive opens, by name descending.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ModelFileList {
+    pub files: Vec<ModelFileEntry>,
+    /// More archives are on the drive than the list holds.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ModelFileEntry {
+    /// What a restore's `file_name` names.
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// When the file was last written, `null` when the drive does not say.
+    pub modified_at_ms: Option<i64>,
+}
+
+/// The model file archives under a removable drive's `Simi GCS Backups/`, before a restore. No
+/// archive is opened and no password is asked.
+#[utoipa::path(
+    get,
+    path = "/model-files",
+    params(ModelFilesQuery),
+    responses(
+        (status = 200, body = ModelFileList),
+        (status = 422, description = "`drive_not_removable`"),
+        (status = 500, description = "`model_files_unreadable`"),
+    ),
+)]
+async fn get_model_files(
+    State(_model_files): State<ModelFiles>,
+    Query(query): Query<ModelFilesQuery>,
+) -> Response {
+    let _drive = query.drive;
+    todo!("G8-09: list the archives a restore opens")
 }
 
 /// Puts the model files of an archive on a removable drive back into the model store.
