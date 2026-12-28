@@ -239,7 +239,7 @@ mod pipe_vectors {
                 .as_array()
                 .unwrap()
                 .len(),
-            129,
+            257,
             "the shell refuses a turn one name over its cap"
         );
         assert_eq!(over_cap["reason"], "invalid_argument:mcp.tool_names");
@@ -247,11 +247,11 @@ mod pipe_vectors {
         at_cap["mcp"]["tool_names"]
             .as_array_mut()
             .unwrap()
-            .truncate(128);
-        let at_cap = parse_request(at_cap).expect("128 tool names parse");
+            .truncate(256);
+        let at_cap = parse_request(at_cap).expect("256 tool names parse");
         assert!(
             plan(&at_cap, &allowed, Path::new(RUN)).is_ok(),
-            "the shell plans a turn with 128 tool names"
+            "the shell plans a turn with 256 tool names"
         );
 
         let fixed = &vectors["fixed_commands"];
