@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -19,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer as _, SigningKey};
 use fleet_deploy::kinds::ai_model::{AiRolloutParts, AiRollouts};
+use fleet_deploy::kinds::ai_rollback::AiRollbacks;
 use fleet_deploy::kinds::software::{
     AgentReply, FsEvent, FsSeam, NoAnswer, Point, PointSeam, SoftwareAgent, SoftwareFacts,
     SoftwareKind, SoftwareObserved, SoftwareParts, SoftwarePayload, SoftwareReport,
@@ -555,6 +557,8 @@ pub fn seen(id: u8, version: &str) -> SoftwareVehicle {
 #[derive(Default)]
 pub struct FakeSoftwareFacts {
     vehicles: Mutex<Vec<SoftwareVehicle>>,
+    /// `cached` answers `FactsUnavailable`.
+    cached_fails: AtomicBool,
     /// Vehicles that do not answer a fresh ask.
     silent: Mutex<HashSet<u8>>,
     asks: Mutex<Vec<Vec<u8>>>,
@@ -579,6 +583,11 @@ impl FakeSoftwareFacts {
         for vehicle in vehicles {
             self.put(vehicle);
         }
+    }
+
+    /// Whether `cached` answers `FactsUnavailable` from now on.
+    pub fn fail_cached(&self, fails: bool) {
+        self.cached_fails.store(fails, Ordering::SeqCst);
     }
 
     /// `id` does not answer fresh asks; its cached report stays.
@@ -616,6 +625,9 @@ impl SoftwareFacts for FakeSoftwareFacts {
     ) -> BoxFuture<'_, Result<Vec<SoftwareVehicle>, fleet_deploy::kinds::ai_model::FactsUnavailable>>
     {
         let vehicles = self.vehicles.lock().unwrap().clone();
+        if self.cached_fails.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(fleet_deploy::kinds::ai_model::FactsUnavailable) });
+        }
         Box::pin(async move { Ok(vehicles) })
     }
 
@@ -1022,9 +1034,16 @@ impl Sw {
             releases: dir.join("deploy-releases"),
         })
         .with_software(updates.clone());
+        let rollbacks = AiRollbacks::new(
+            world.engine.clone(),
+            world.vehicles.clone(),
+            world.fleet.guard(),
+        )
+        .with_software(updates.clone());
         let (router, _) = Api::new(ApiContext::new(world.store.clone(), Arc::new(FakeAuth)))
             .nest(PREFIX, rollouts.routes())
             .nest(PREFIX, updates.routes())
+            .nest(PREFIX, rollbacks.routes())
             .into_parts();
         Sw {
             world,

@@ -172,6 +172,13 @@ impl AiRollouts {
                     AssistantClass::Forbidden,
                 ),
             )
+            .route(
+                simi_http::handler!(remaining_draft),
+                admin(
+                    Audit::NotAudited(crate::routes::AUDITED_IN_TRANSACTION),
+                    AssistantClass::Forbidden,
+                ),
+            )
             .with_state(self.clone())
     }
 }
@@ -1059,4 +1066,17 @@ async fn delete_draft(
         .await
         .map_err(RolloutError::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves, as the admin's draft, a new rollout of an ended rollout's model to the vehicles it did
+/// not finish: failed, lost, canceled or abandoned.
+#[utoipa::path(post, path = "/rollouts/{rollout_id}/remaining-draft",
+    params(("rollout_id" = String, Path)),
+    responses((status = 200, body = AiRolloutDraft)))]
+async fn remaining_draft(
+    _actor: Actor,
+    State(_rollouts): State<AiRollouts>,
+    axum::extract::Path(_rollout_id): axum::extract::Path<String>,
+) -> Result<Json<AiRolloutDraft>, ApiError> {
+    todo!("G8-08: draft the remaining vehicles")
 }

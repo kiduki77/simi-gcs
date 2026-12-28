@@ -165,6 +165,29 @@ pub struct ModelUsage {
     pub open_jobs: Option<Vec<ModelOpenJob>>,
 }
 
+/// Vehicles a revoke would touch, from their cached reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevokeVehicles {
+    pub running: Vec<u8>,
+    pub installed: Vec<u8>,
+    pub unknown: Vec<u8>,
+    pub stale: Vec<u8>,
+    pub unpaired: Vec<u8>,
+}
+
+/// What a revoke of the model would touch, read without changing it. `None` where a port could
+/// not be read, never an empty list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ModelRevokePreview {
+    pub sha256: String,
+    pub stage: ModelApprovalStage,
+    /// Why a revoke would be refused now, such as `model_not_approved`.
+    pub refusal: Option<String>,
+    pub vehicles: Option<RevokeVehicles>,
+    pub open_jobs: Option<Vec<ModelOpenJob>>,
+    pub rollout_ids: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ModelOpenJob {
     pub job_id: String,

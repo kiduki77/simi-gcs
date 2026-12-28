@@ -63,6 +63,9 @@ pub enum Point {
     /// Under the library lock, a software start found the bundle file of `version`; the engine
     /// insert is next.
     StartChecked { version: String },
+    /// Under the library lock, a retry of a `software` job found the row and the bundle file of
+    /// `version`; its job insert is next.
+    RetryChecked { version: String },
 }
 
 /// A filesystem step on the thread that runs it. The seam may answer `Err` to fail the step with
@@ -838,6 +841,17 @@ pub(crate) async fn list_releases(
         max_upload_mib: MAX_UPLOAD_BYTES / MIB,
         keep_uploaded: KEEP_UPLOADED as u32,
     }))
+}
+
+/// Deletes a release no open job sends and no vehicle's cached report names.
+#[utoipa::path(delete, path = "/software/{version}", params(("version" = String, Path)),
+    responses((status = 204, description = "The release row and its bundle file are gone")))]
+pub(crate) async fn delete_release(
+    _actor: Actor,
+    State(_software): State<SoftwareUpdates>,
+    axum::extract::Path(_version): axum::extract::Path<String>,
+) -> Result<StatusCode, ApiError> {
+    todo!("G8-08: delete an unused release")
 }
 
 #[cfg(test)]

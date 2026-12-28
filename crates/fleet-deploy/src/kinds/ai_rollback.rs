@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use ops_api::{GuardSite, Sysid};
+use ops_api::{ArmedGuard, GuardSite, Sysid};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use simi_http::{Actor, ApiError, AssistantClass, Audit, Auth, EventKind, Role, RouteSpec};
@@ -20,8 +20,10 @@ use simi_wire::ai::{AgentState, DeploySchema, RequestId, RollbackKind, Word};
 use utoipa::ToSchema;
 
 use super::ai_model::{
-    AgentAccepted, AgentError, AgentStatus, AiDeployAgent, cancel_agent_job, done, refused, working,
+    AgentAccepted, AgentError, AgentStatus, AiDeployAgent, AiRolloutJob, AiRolloutWaitReason,
+    cancel_agent_job, done, refused, working,
 };
+use super::software::SoftwareUpdates;
 use crate::engine::{AfterStart, Engine, StartError};
 use crate::kind::{
     BoxFuture, CancelAnswer, Dispatch, DispatchError, Gate, JobKindSpec, ObserveError, Progress,
@@ -29,6 +31,7 @@ use crate::kind::{
 use crate::model::{Job, NewRollout, RolloutPolicy, Strategy, Target, TransferTarget};
 use crate::routes::{AUDITED_IN_TRANSACTION, ControlFailure, audit_by};
 use crate::state::Finish;
+use crate::views::JobView;
 
 /// The `kind` rollouts and jobs of this kind are stored with.
 pub const KIND: &str = "ai_rollback";
@@ -204,27 +207,67 @@ pub trait RollbackVehicles: Send + Sync + 'static {
     fn vehicle(&self, sysid: Sysid, workload: String) -> BoxFuture<'_, Option<RollbackVehicle>>;
 }
 
-/// `POST /vehicles/{sysid}/ai/rollback`.
+/// `POST /vehicles/{sysid}/ai/rollback`, a whole AI rollout's rollback with its preview, and the
+/// retry of one vehicle inside its rollout.
 #[derive(Clone)]
 pub struct AiRollbacks {
     engine: Engine,
     vehicles: Arc<dyn RollbackVehicles>,
+    #[expect(
+        dead_code,
+        reason = "G8-08 scaffold: the rollout rollback checks it up front"
+    )]
+    guard: ArmedGuard,
+    /// Retries a `software` job under the library lock.
+    software: Option<SoftwareUpdates>,
 }
 
 impl AiRollbacks {
-    pub fn new(engine: Engine, vehicles: Arc<dyn RollbackVehicles>) -> AiRollbacks {
-        AiRollbacks { engine, vehicles }
+    pub fn new(
+        engine: Engine,
+        vehicles: Arc<dyn RollbackVehicles>,
+        guard: ArmedGuard,
+    ) -> AiRollbacks {
+        AiRollbacks {
+            engine,
+            vehicles,
+            guard,
+            software: None,
+        }
+    }
+
+    /// A retry of a `software` job checks and inserts under `software`'s library lock.
+    pub fn with_software(mut self, software: SoftwareUpdates) -> AiRollbacks {
+        self.software = Some(software);
+        self
     }
 
     pub fn routes(&self) -> simi_http::Routes {
+        let admin = |assistant| RouteSpec {
+            auth: Auth::Session(Role::Admin),
+            audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
+            assistant,
+        };
         simi_http::Routes::new()
             .route(
                 simi_http::handler!(start_rollback),
+                admin(AssistantClass::Proposal),
+            )
+            .route(
+                simi_http::handler!(rollback_preview),
                 RouteSpec {
                     auth: Auth::Session(Role::Admin),
-                    audit: Audit::NotAudited(AUDITED_IN_TRANSACTION),
-                    assistant: AssistantClass::Proposal,
+                    audit: Audit::NotAudited("read only"),
+                    assistant: AssistantClass::Read,
                 },
+            )
+            .route(
+                simi_http::handler!(rollout_rollback),
+                admin(AssistantClass::Proposal),
+            )
+            .route(
+                simi_http::handler!(retry_vehicle),
+                admin(AssistantClass::Proposal),
             )
             .with_state(self.clone())
     }
@@ -346,6 +389,89 @@ async fn start_rollback(
             job_id: job.id.as_str().to_owned(),
         }),
     ))
+}
+
+/// Where a vehicle of an `ai_model` rollout stands for a rollback of the whole rollout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RollbackGroup {
+    Rollbackable,
+    Excluded,
+    InProgress,
+    NotSucceeded,
+}
+
+/// One vehicle of the rollout and whether a rollback would send it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RollbackCandidate {
+    pub sysid: u8,
+    pub group: RollbackGroup,
+    /// Why an `excluded` vehicle is left out: `not_paired`, `active_unknown`, `active_changed`,
+    /// `no_previous`, `superseded` or `deploy_in_progress`.
+    pub reason: Option<String>,
+    /// Why a `rollbackable` vehicle would wait at its send now.
+    pub wait: Option<AiRolloutWaitReason>,
+    pub from_release: Option<String>,
+    pub to_release: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RolloutRollbackPreview {
+    pub rollout_id: String,
+    pub workload: String,
+    pub release_digest: String,
+    /// In target order, one per vehicle's current attempt.
+    pub vehicles: Vec<RollbackCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
+pub struct RolloutRollbackRequest {
+    /// The preview's `rollbackable` sysids, 1 to 255 of them.
+    pub expected: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct RolloutRollbackStarted {
+    pub rollout_id: String,
+    pub jobs: Vec<AiRolloutJob>,
+    /// The origin's vehicles whose open jobs were withdrawn.
+    pub withdrawn: Vec<u8>,
+}
+
+/// Which vehicles a rollback of the whole `ai_model` rollout would send back to their previous
+/// model, and why the others would not.
+#[utoipa::path(get, path = "/rollouts/{rollout_id}/rollback-preview",
+    responses((status = 200, body = RolloutRollbackPreview)))]
+async fn rollback_preview(
+    State(_rollbacks): State<AiRollbacks>,
+    Path(_rollout_id): Path<String>,
+) -> Result<Json<RolloutRollbackPreview>, ApiError> {
+    todo!("G8-08: group the rollout's vehicles")
+}
+
+/// Starts one `ai_rollback` rollout for the preview's `rollbackable` vehicles and cancels the
+/// origin. Nothing is sent here.
+#[utoipa::path(post, path = "/rollouts/{rollout_id}/rollback", request_body = RolloutRollbackRequest,
+    responses((status = 201, body = RolloutRollbackStarted)))]
+async fn rollout_rollback(
+    _actor: Actor,
+    State(_rollbacks): State<AiRollbacks>,
+    Path(_rollout_id): Path<String>,
+    Json(_request): Json<RolloutRollbackRequest>,
+) -> Result<(StatusCode, Json<RolloutRollbackStarted>), ApiError> {
+    todo!("G8-08: start the rollout rollback")
+}
+
+/// Sends one vehicle's ended job again inside its rollout, as a new job with a new request id.
+#[utoipa::path(post, path = "/rollouts/{rollout_id}/vehicles/{sysid}/retry",
+    params(("rollout_id" = String, Path), ("sysid" = u8, Path, minimum = 1, maximum = 255)),
+    responses((status = 201, body = JobView)))]
+async fn retry_vehicle(
+    _actor: Actor,
+    State(_rollbacks): State<AiRollbacks>,
+    Path((_rollout_id, _sysid)): Path<(String, u8)>,
+) -> Result<(StatusCode, Json<JobView>), ApiError> {
+    todo!("G8-08: insert the retry job")
 }
 
 #[cfg(test)]

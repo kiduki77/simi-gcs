@@ -1,5 +1,6 @@
 //! `/api/fleet/v1/transfer/status`, and the rollout and job control routes: `/rollouts`,
-//! `/rollouts/{id}` with its pause, resume and cancel, `/jobs/{id}` with its cancel and abandon.
+//! `/rollouts/{id}` with its pause, resume and cancel, `/jobs/{id}` with its cancel, abandon and
+//! activate.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -73,6 +74,10 @@ pub fn control(engine: Engine) -> Routes {
         .route(
             simi_http::handler!(abandon_job),
             admin(AssistantClass::Forbidden),
+        )
+        .route(
+            simi_http::handler!(activate_job),
+            admin(AssistantClass::Proposal),
         )
         .with_state(engine)
 }
@@ -263,4 +268,15 @@ async fn abandon_job(
         .await
         .map(Json)
         .map_err(refused)
+}
+
+/// Asks the engine to switch one prepared job of a paused rollout at its next observe. Nothing
+/// is sent here; the engine sends the switch once `ArmedGuard(AiActivate)` passes right then.
+#[utoipa::path(post, path = "/jobs/{job_id}/activate", responses((status = 202, body = JobView)))]
+async fn activate_job(
+    _actor: Actor,
+    State(_engine): State<Engine>,
+    Path(_job_id): Path<String>,
+) -> Result<(StatusCode, Json<JobView>), ApiError> {
+    todo!("G8-08: store the activate request")
 }
