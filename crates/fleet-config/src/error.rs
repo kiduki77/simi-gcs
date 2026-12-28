@@ -550,14 +550,6 @@ impl DomainError for WorkProfileError {
 
     fn situations() -> &'static [&'static str] {
         &[
-            "ai_deploy_profile_required",
-            "ai_deploy_profile_revision_stale",
-            "ai_deploy_profiles_unavailable",
-            "ai_deploy_unknown_profile",
-            "ai_deployment_service_resolve_profile_profile_required",
-            "ai_deployment_service_resolve_profile_profile_required_2",
-            "ai_deployment_service_resolve_profile_profile_revision_stale",
-            "ai_deployment_service_resolve_profile_profiles_unavailable",
             "ai_task_profile_applier_apply_profile_revision_stale",
             "ai_task_profile_applier_mapped_config_busy",
             "ai_task_profile_applier_mapped_config_rejected",
@@ -576,6 +568,15 @@ impl DomainError for WorkProfileError {
             "ai_task_profiles_unknown_model",
             "ai_task_profiles_unknown_vehicle",
             "ai_task_profiles_unsupported_workload",
+            // A work profile is assigned per vehicle, not chosen at rollout.
+            "ai_deploy_profile_required",
+            "ai_deploy_profile_revision_stale",
+            "ai_deploy_profiles_unavailable",
+            "ai_deploy_unknown_profile",
+            "ai_deployment_service_resolve_profile_profile_required",
+            "ai_deployment_service_resolve_profile_profile_required_2",
+            "ai_deployment_service_resolve_profile_profile_revision_stale",
+            "ai_deployment_service_resolve_profile_profiles_unavailable",
         ]
     }
 }
