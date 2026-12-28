@@ -110,6 +110,7 @@ enum Command {
     Serve { root: PathBuf },
     ResetPassword { username: String, root: PathBuf },
     OpenApi,
+    ErrorSituations,
     Service { root: PathBuf },
     LockCheck { root: PathBuf },
 }
@@ -133,6 +134,7 @@ fn parse(args: &[String]) -> Option<Command> {
             })
         }
         [command] if command == "openapi" => Some(Command::OpenApi),
+        [command] if command == "error-situations" => Some(Command::ErrorSituations),
         [command, flag, root] if command == "service" && flag == "--root" => {
             Some(Command::Service {
                 root: PathBuf::from(root),
@@ -155,6 +157,7 @@ fn main() -> ExitCode {
             run(async { reset_password(&root, &username) }).map(|()| Stopped::Done)
         }
         Some(Command::OpenApi) => run(print_openapi()).map(|()| Stopped::Done),
+        Some(Command::ErrorSituations) => todo!("G8-10 error-situations"),
         Some(Command::Service { root }) => return service::run(root),
         Some(Command::LockCheck { root }) => return service::lock_check(&root),
         None => {
