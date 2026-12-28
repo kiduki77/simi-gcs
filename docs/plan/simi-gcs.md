@@ -12,7 +12,7 @@
   2. 명세 부록 A(명령) 불변식 시험 26개 규칙 전부, 명세 부록 B(시동 상태 차단) 적용 위치 시험 전부, 명세 부록 C(업로드 관문) C-1~C-9 시험이 CI에서 통과한다.
   3. 드론 계약 벡터 5개 파일(`contract-vectors.json`, `vectors-collect.json`, `vectors-collect-live.json`, `vectors-ai.json`, release bundle 바이트 시험)이 바이트 단위로 통과하고, 실제 `dx-sky_drone` 컨테이너와 페어링·설정 Push·AI 배포·OTA가 된다.
   4. `parity/e2e` 시나리오 전부가 skip 0으로 통과한다. skip은 실패로 센다.
-  5. 오류 의미 표의 상황이 새 오류 enum에 빠짐없이 덮인다(`error_semantics_covered` 시험).
+  5. 오류 의미 표의 상황이 새 오류 enum에 빠짐없이 덮인다(`error_semantics_covered` 시험). Studio 기능, `폐기` 기능, 명세가 없앤 연산의 오류 상황은 시험의 처분 목록(`apps/simi-gcs/tests/error_semantics/dispositions.rs`)에 적고 검사기가 그 명세 줄을 확인한다. 2026-12-28
   6. 깨끗한 Windows 11 PC에 설치기로 설치하고 첫 실행 마법사로 SITL 기체를 운용한다.
   7. Simi 판 N에서 N+1로 업그레이드하고, 실패를 주입해 되돌림을 확인한다.
   8. 백업을 다른 PC에 복원하고 같은 상태로 뜬다.
@@ -429,7 +429,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 
 ### 오류 의미 표와 기능 표
 
-- `parity/error_semantics/table.tsv`는 옛 `COMMAND_ERR_STATUS`와 `api_error(...)` 호출에서 뽑은 `(situation_id, old_code, old_status, area, source)` 표다(G0-06). 각 영역 오류 enum의 `situations()` 합이 표를 다 덮는지 `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`가 본다. 코드 이름은 달라도 된다.
+- `parity/error_semantics/table.tsv`는 옛 `COMMAND_ERR_STATUS`와 `api_error(...)` 호출에서 뽑은 `(situation_id, old_code, old_status, area, source)` 표다(G0-06). 각 영역 오류 enum의 `situations()` 합이 표를 다 덮는지 `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`가 본다. 코드 이름은 달라도 된다. Studio 기능, `폐기` 기능, 명세가 없앤 연산의 오류 상황은 시험의 처분 목록(`apps/simi-gcs/tests/error_semantics/dispositions.rs`)에 적고 검사기가 그 명세 줄을 확인한다. 2026-12-28
 - `parity/feature_map/*.tsv`의 옛 연산 342개 대응표에 `new_operation`과 `pr` 칸을 더한다. 기능을 덮는 PR이 자기 칸을 채우고, `check_feature_map.py --new`가 단계 끝에 빈 칸을 실패로 만든다.
 
 ### CI
@@ -1894,7 +1894,7 @@ fn plan_reshoot(map: &QualityMap, ground: &dyn GroundModel, budget: &ReshootBudg
 #### G8-10 오류 의미 덮기 시험
 - **기능.** 없음(부록 B)
 - **의존.** G0-06
-- **만든다.** `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`(각 영역 오류 enum의 `situations()` 합이 `parity/error_semantics/table.tsv`를 다 덮는다). 빠진 영역의 `situations()`와 덮이지 않은 상황.
+- **만든다.** `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`(각 영역 오류 enum의 `situations()` 합과 처분 목록이 `parity/error_semantics/table.tsv`를 다 덮는다). 빠진 영역의 `situations()`와 덮이지 않은 상황. 처분 목록을 설명하는 `parity/error_semantics/README.md` 한 문장. Studio 기능, `폐기` 기능, 명세가 없앤 연산의 오류 상황은 시험의 처분 목록(`apps/simi-gcs/tests/error_semantics/dispositions.rs`)에 적고 검사기가 그 명세 줄을 확인한다. 2026-12-28
 - **검증.** `error_semantics_covered`.
 - **끝.** 범위와 끝 정의 5번이 시험으로 선다.
 
