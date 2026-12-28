@@ -1134,6 +1134,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ops/v1/retrievals/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pauses a job. A running one stops at its next file or chunk boundary without waiting for the
+         *     vehicle. Its partial files stay, and a start of the sortie resumes it. No automatic start
+         *     resumes a paused job.
+         */
+        post: operations["pause_retrieval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ops/v1/shapes/import": {
         parameters: {
             query?: never;
@@ -7189,7 +7210,7 @@ export interface components {
          */
         RetrievalReason: "gcs_restarted" | "companion_unreachable" | "response_forged" | "device_changed" | "companion_failed" | "sortie_changed" | "chunk_invalid" | "hash_mismatch" | "archive_write_failed" | "armed" | "armed_unknown" | "stale" | "link_lost" | "newer_generation" | "task_failed" | "not_on_vehicle" | "sortie_deleted";
         /** @enum {string} */
-        RetrievalState: "running" | "paused_armed" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
+        RetrievalState: "running" | "paused_armed" | "paused" | "interrupted" | "failed" | "verified" | "cancelled" | "superseded";
         /**
          * @description Who started a job. A person's start, widen or resume makes it `manual` for good.
          * @enum {string}
@@ -12524,6 +12545,66 @@ export interface operations {
             };
             /** @description retrieval_finished */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pause_retrieval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalJob"];
+                };
+            };
+            /** @description unknown_retrieval */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description retrieval_finished, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description internal_error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -248,10 +248,11 @@ impl Listed {
 }
 
 /// Vehicle 3's companion. Each fetch first takes a permit when `paced` is set. A release waits on
-/// `release_gate` and then answers released.
+/// `release_gate` and then answers released. `lists` counts the listings asked for.
 #[derive(Clone)]
 pub struct Companion {
     pub listed: Arc<Mutex<Vec<Listed>>>,
+    pub lists: Arc<AtomicUsize>,
     pub paced: Arc<Mutex<Option<Arc<Semaphore>>>>,
     pub fail_at: Arc<Mutex<Option<u64>>>,
     pub fetched: Arc<Mutex<Vec<(String, u64)>>>,
@@ -262,6 +263,7 @@ impl Default for Companion {
     fn default() -> Self {
         Companion {
             listed: Arc::default(),
+            lists: Arc::default(),
             paced: Arc::default(),
             fail_at: Arc::default(),
             fetched: Arc::default(),
@@ -303,6 +305,7 @@ impl Companion {
 
 impl CompanionSortiesPort for Companion {
     fn list(&self, sysid: Sysid) -> BoxFuture<'_, CompanionListing> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
         let listed = self.listed.lock().unwrap().clone();
         Box::pin(async move {
             if sysid.get() != 3 {
@@ -441,6 +444,38 @@ impl Fleet {
             })
             .collect();
         self.0.send_replace(Arc::new(fleet));
+    }
+}
+
+/// The fleet as a job's start reads the vehicle's origin, which a test can hold mid-start.
+pub struct StartHold {
+    fleet: Arc<Fleet>,
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl StartHold {
+    /// Holds the next start after it took the sortie's slot, until the returned sender releases
+    /// it. The start blocks its worker thread, so the test runs on a multi-thread runtime.
+    pub fn hold(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *self.hold.lock().unwrap() = Some((reached, released));
+        (held, release)
+    }
+}
+
+impl VehicleStates for StartHold {
+    fn snapshot(&self, sysid: Sysid) -> Option<Arc<VehicleSnapshot>> {
+        let held = self.hold.lock().unwrap().take();
+        if let Some((reached, release)) = held {
+            reached.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        self.fleet.snapshot(sysid)
+    }
+
+    fn subscribe(&self) -> watch::Receiver<FleetSnapshot> {
+        self.fleet.subscribe()
     }
 }
 
@@ -587,6 +622,8 @@ pub struct Gcs {
     pub store: Store,
     pub archive: Archive,
     pub fleet: Arc<Fleet>,
+    /// What the retrievals read the vehicles through.
+    pub vehicles: Arc<StartHold>,
     pub companion: Companion,
     pub retrievals: Retrievals,
     pub deletions: Deletions,
@@ -671,11 +708,15 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
     .spawn();
     let waker = filler.waker();
     let on_deleted_waker = filler.waker();
+    let vehicles = Arc::new(StartHold {
+        fleet: fleet.clone(),
+        hold: Mutex::new(None),
+    });
     let retrievals = Retrievals::open(RetrievalParts {
         store: store.clone(),
         archive: archive.clone(),
         guard: guard.clone(),
-        vehicles: fleet.clone(),
+        vehicles: vehicles.clone(),
         listings: Arc::new(companion.clone()),
         files: Arc::new(companion.clone()),
         releases: Arc::new(companion.clone()),
@@ -771,6 +812,7 @@ async fn open(dir: TempDir, store: Store, companion: Companion, options: Options
         store,
         archive,
         fleet,
+        vehicles,
         companion,
         retrievals,
         deletions,

@@ -56,7 +56,7 @@ fn ended(member: &Member, job: &RetrievalJob) -> Option<Photos> {
     let gone = |reason| Some(Photos::Gone(unavailable(member, Some(job.id), reason)));
     match job.state {
         RetrievalState::Verified => Some(Photos::Held),
-        RetrievalState::Running | RetrievalState::PausedArmed => None,
+        RetrievalState::Running | RetrievalState::PausedArmed | RetrievalState::Paused => None,
         RetrievalState::Cancelled if job.reason == Some(RetrievalReason::SortieDeleted) => {
             Some(Photos::Gone(End::Abandoned))
         }

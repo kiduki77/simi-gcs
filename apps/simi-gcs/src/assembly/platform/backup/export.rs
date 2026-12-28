@@ -50,6 +50,9 @@ use crate::assembly::platform::removable::{
 mod tests;
 
 #[cfg(test)]
+mod drives_tests;
+
+#[cfg(test)]
 mod own_tests;
 
 /// The largest file a FAT32 drive holds.
@@ -1313,7 +1316,27 @@ fn seal_models(
     Ok(out.finish().map_err(Halt::Write)?.into_parts())
 }
 
-/// `POST /backups/{id}/export`, to nest under `/api/platform/v1`.
+/// The removable drives an export to `removable` accepts, as `GET /removable-drives` lists them.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RemovableDrives {
+    /// The folder on each drive that exports go to.
+    pub folder: String,
+    /// One per drive, sorted by mount.
+    pub drives: Vec<RemovableDriveView>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RemovableDriveView {
+    /// What an export's `drive` and a model file list's `drive` name.
+    pub mount: String,
+    /// As the OS reports it, such as `NTFS`, `exFAT` or `FAT32`.
+    pub file_system: String,
+    pub free_bytes: u64,
+    /// The largest file the drive takes: set for a FAT drive, `null` otherwise.
+    pub max_file_bytes: Option<u64>,
+}
+
+/// `POST /backups/{id}/export` and `GET /removable-drives`, to nest under `/api/platform/v1`.
 pub fn routes(exports: Exports) -> Routes {
     Routes::new()
         .route(
@@ -1324,7 +1347,43 @@ pub fn routes(exports: Exports) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(get_removable_drives),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
         .with_state(exports)
+}
+
+/// The removable drives an export to `removable` accepts now: the same drives, file systems and
+/// per-file cap the export checks.
+#[utoipa::path(
+    get,
+    path = "/removable-drives",
+    responses(
+        (status = 200, body = RemovableDrives),
+        (status = 500, description = "`internal_error`"),
+    ),
+)]
+async fn get_removable_drives(State(exports): State<Exports>) -> Json<RemovableDrives> {
+    let parts = &exports.inner.parts;
+    let (drives, cap) = (Arc::clone(&parts.drives), parts.fat_max_file_bytes);
+    let listed = blocking(move || removable::listed(&drives)).await;
+    Json(RemovableDrives {
+        folder: removable::BACKUP_FOLDER.to_owned(),
+        drives: listed
+            .into_iter()
+            .map(|drive| RemovableDriveView {
+                max_file_bytes: drive.is_fat().then_some(cap),
+                mount: drive.mount,
+                file_system: drive.file_system,
+                free_bytes: drive.free_bytes,
+            })
+            .collect(),
+    })
 }
 
 /// Seals a kept backup to a download or a removable drive, unless a vehicle may be armed.

@@ -370,6 +370,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/platform/v1/model-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The model file archives under a removable drive's `Simi GCS Backups/`, before a restore. No
+         *     archive is opened and no password is asked.
+         */
+        get: operations["get_model_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/platform/v1/model-files/restore": {
         parameters: {
             query?: never;
@@ -413,6 +433,26 @@ export interface paths {
         };
         /** Whether the desktop shell may quit without asking the operator. Loopback peers only. */
         get: operations["get_quit_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/platform/v1/removable-drives": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The removable drives an export to `removable` accepts now: the same drives, file systems and
+         *     per-file cap the export checks.
+         */
+        get: operations["get_removable_drives"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1002,6 +1042,23 @@ export interface components {
             progress: components["schemas"]["FirstRunView"];
             test?: components["schemas"]["VworldTest"] | null;
         };
+        ModelFileEntry: {
+            /** @description What a restore's `file_name` names. */
+            file_name: string;
+            /**
+             * Format: int64
+             * @description When the file was last written, `null` when the drive does not say.
+             */
+            modified_at_ms?: number | null;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        /** @description The `.dxsmodels` archives a restore on the drive opens, by name descending. */
+        ModelFileList: {
+            files: components["schemas"]["ModelFileEntry"][];
+            /** @description More archives are on the drive than the list holds. */
+            truncated: boolean;
+        };
         /** @description What a restore did with each file of the archive. */
         ModelFilesRestored: {
             /**
@@ -1173,6 +1230,26 @@ export interface components {
          * @enum {string}
          */
         RecordOrigin: "real" | "sim";
+        RemovableDriveView: {
+            /** @description As the OS reports it, such as `NTFS`, `exFAT` or `FAT32`. */
+            file_system: string;
+            /** Format: int64 */
+            free_bytes: number;
+            /**
+             * Format: int64
+             * @description The largest file the drive takes: set for a FAT drive, `null` otherwise.
+             */
+            max_file_bytes?: number | null;
+            /** @description What an export's `drive` and a model file list's `drive` name. */
+            mount: string;
+        };
+        /** @description The removable drives an export to `removable` accepts, as `GET /removable-drives` lists them. */
+        RemovableDrives: {
+            /** @description One per drive, sorted by mount. */
+            drives: components["schemas"]["RemovableDriveView"][];
+            /** @description The folder on each drive that exports go to. */
+            folder: string;
+        };
         ReshootBudgetSettings: {
             /**
              * @description Lowest and highest flight height above the ground, metres: the lowest 5 to 500, the
@@ -2635,6 +2712,60 @@ export interface operations {
             };
         };
     };
+    get_model_files: {
+        parameters: {
+            query: {
+                /** @description A listed removable drive's mount. */
+                drive: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelFileList"];
+                };
+            };
+            /** @description `drive_not_removable` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `model_files_unreadable` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     post_restore: {
         parameters: {
             query?: never;
@@ -2781,6 +2912,50 @@ export interface operations {
             };
             /** @description `quit_check_local_only` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description ErrorEnvelope */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ErrorEnvelope */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_removable_drives: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemovableDrives"];
+                };
+            };
+            /** @description `internal_error` */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

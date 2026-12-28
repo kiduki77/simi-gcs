@@ -5,19 +5,24 @@
 //! and places the files: nothing enters the store before the whole archive authenticated, it
 //! belongs to this database, and every file hashes to its name. Only a named archive under the
 //! drive's `Simi GCS Backups/` is read.
+//!
+//! `GET /model-files` lists the archives a restore opens, by the same predicate: a plain file
+//! whose name passes [`archive_name`], found in the plain backup folder under exactly that name.
 
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
 
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fleet_models::{FleetModels, ModelFilesRestored, ModelsError, StageError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use simi_http::{
     ApiError, AssistantClass, Audit, AuditCloser, AuditOutcome, Auth, DomainError, EventKind,
@@ -35,8 +40,14 @@ use super::removable::{self, ByteSeam, DrivesPort, SeamedReader, is_link};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod listing_tests;
+
 /// The longest archive name before its suffix.
 const MAX_STEM_CHARS: usize = 200;
+
+/// The most archives a list holds.
+const LIST_CAP: usize = 500;
 
 pub struct ModelFilesParts {
     pub models: FleetModels,
@@ -121,6 +132,8 @@ pub enum RestoreError {
     PasswordTooLong,
     DriveNotRemovable,
     ModelFileNotFound,
+    /// A list could not read the drive.
+    ListUnreadable,
     Seal(SealError),
     OtherDatabase,
     Store(ModelsError),
@@ -134,6 +147,7 @@ impl DomainError for RestoreError {
             RestoreError::PasswordTooLong => "password_too_long",
             RestoreError::DriveNotRemovable => "drive_not_removable",
             RestoreError::ModelFileNotFound => "model_file_not_found",
+            RestoreError::ListUnreadable => "model_files_unreadable",
             RestoreError::Seal(seal) => seal.code(),
             RestoreError::OtherDatabase => "model_archive_of_another_db",
             RestoreError::Store(ModelsError::Storage) | RestoreError::Failed => {
@@ -151,9 +165,9 @@ impl DomainError for RestoreError {
             | RestoreError::Seal(_) => StatusCode::UNPROCESSABLE_ENTITY,
             RestoreError::ModelFileNotFound => StatusCode::NOT_FOUND,
             RestoreError::OtherDatabase => StatusCode::CONFLICT,
-            RestoreError::Store(ModelsError::Storage) | RestoreError::Failed => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            RestoreError::Store(ModelsError::Storage)
+            | RestoreError::Failed
+            | RestoreError::ListUnreadable => StatusCode::INTERNAL_SERVER_ERROR,
             RestoreError::Store(error) => error.status(),
         }
     }
@@ -211,6 +225,73 @@ fn archive_name(name: &str) -> bool {
     })
 }
 
+fn plain_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+}
+
+/// The entry's exact name and metadata when it is a plain archive file. Never follows a link.
+fn plain_archive(entry: &fs::DirEntry) -> Option<(String, fs::Metadata)> {
+    let name = entry.file_name().into_string().ok()?;
+    if !archive_name(&name) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(entry.path()).ok()?;
+    (meta.is_file() && !is_link(&meta)).then_some((name, meta))
+}
+
+/// The archive a restore opens for `name`: an entry of the plain folder `folder` named exactly
+/// `name`, byte for byte, that is a plain archive file. A volume that folds case never opens
+/// another spelling.
+fn archive_at(folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    if !archive_name(name) || !plain_folder(folder) {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name() == name && plain_archive(&entry).is_some() {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Every archive [`archive_at`] opens in `folder`, the [`LIST_CAP`] greatest names first. `read` is
+/// called with 0 before the folder is read. Blocking.
+fn list_archives(folder: &Path, read: Option<&ByteSeam>) -> Result<ModelFileList, RestoreError> {
+    let unreadable = |error: io::Error| {
+        tracing::error!(%error, "a removable drive's model files could not be listed");
+        RestoreError::ListUnreadable
+    };
+    if let Some(seam) = read {
+        seam(0).map_err(unreadable)?;
+    }
+    let mut files = Vec::new();
+    if plain_folder(folder) {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(unreadable(error)),
+        };
+        for entry in entries.into_iter().flatten() {
+            if let Some((file_name, meta)) = plain_archive(&entry.map_err(unreadable)?) {
+                files.push(ModelFileEntry {
+                    file_name,
+                    size_bytes: meta.len(),
+                    modified_at_ms: meta
+                        .modified()
+                        .ok()
+                        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                        .and_then(|since| i64::try_from(since.as_millis()).ok()),
+                });
+            }
+        }
+    }
+    files.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+    let truncated = files.len() > LIST_CAP;
+    files.truncate(LIST_CAP);
+    Ok(ModelFileList { files, truncated })
+}
+
 impl ModelFiles {
     async fn answer(
         &self,
@@ -265,19 +346,15 @@ impl ModelFiles {
             .await
             .map_err(|_| RestoreError::Failed)?
             .ok_or(RestoreError::DriveNotRemovable)?;
-        if !archive_name(&file_name) {
-            return Err(RestoreError::ModelFileNotFound);
-        }
         let folder = drive.root.join(removable::BACKUP_FOLDER);
-        let path = folder.join(&file_name);
-        let plain = |path: &std::path::Path, dir: bool| {
-            fs::symlink_metadata(path).is_ok_and(|meta| {
-                !is_link(&meta) && if dir { meta.is_dir() } else { meta.is_file() }
-            })
-        };
-        if !plain(&folder, true) || !plain(&path, false) {
-            return Err(RestoreError::ModelFileNotFound);
-        }
+        let path = tokio::task::spawn_blocking(move || archive_at(&folder, &file_name))
+            .await
+            .map_err(|_| RestoreError::Failed)?
+            .or_else(|error| match error.kind() {
+                io::ErrorKind::NotFound => Ok(None),
+                _ => Err(read_failed(&error)),
+            })?
+            .ok_or(RestoreError::ModelFileNotFound)?;
         let archive_bytes = fs::metadata(&path)
             .map_err(|_| RestoreError::ModelFileNotFound)?
             .len();
@@ -345,7 +422,7 @@ fn outcome(value: Value) -> Option<AuditOutcome> {
     }
 }
 
-/// `POST /model-files/restore`, to nest under `/api/platform/v1`.
+/// `POST /model-files/restore` and `GET /model-files`, to nest under `/api/platform/v1`.
 pub fn routes(model_files: ModelFiles) -> Routes {
     Routes::new()
         .route(
@@ -356,7 +433,74 @@ pub fn routes(model_files: ModelFiles) -> Routes {
                 assistant: AssistantClass::Forbidden,
             },
         )
+        .route(
+            simi_http::handler!(get_model_files),
+            RouteSpec {
+                auth: Auth::Session(Role::Admin),
+                audit: Audit::NotAudited("read only"),
+                assistant: AssistantClass::Read,
+            },
+        )
         .with_state(model_files)
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ModelFilesQuery {
+    /// A listed removable drive's mount.
+    pub drive: String,
+}
+
+/// The `.dxsmodels` archives a restore on the drive opens, by name descending.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ModelFileList {
+    pub files: Vec<ModelFileEntry>,
+    /// More archives are on the drive than the list holds.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ModelFileEntry {
+    /// What a restore's `file_name` names.
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// When the file was last written, `null` when the drive does not say.
+    pub modified_at_ms: Option<i64>,
+}
+
+/// The model file archives under a removable drive's `Simi GCS Backups/`, before a restore. No
+/// archive is opened and no password is asked.
+#[utoipa::path(
+    get,
+    path = "/model-files",
+    params(ModelFilesQuery),
+    responses(
+        (status = 200, body = ModelFileList),
+        (status = 422, description = "`drive_not_removable`"),
+        (status = 500, description = "`model_files_unreadable`"),
+    ),
+)]
+async fn get_model_files(
+    State(model_files): State<ModelFiles>,
+    Query(query): Query<ModelFilesQuery>,
+) -> Response {
+    match model_files.list(query.drive).await {
+        Ok(list) => (StatusCode::OK, Json(list)).into_response(),
+        Err(error) => ApiError::from(error).into_response(),
+    }
+}
+
+impl ModelFiles {
+    async fn list(&self, drive: String) -> Result<ModelFileList, RestoreError> {
+        let parts = &self.inner.parts;
+        let (drives, read) = (Arc::clone(&parts.drives), parts.read.clone());
+        tokio::task::spawn_blocking(move || {
+            let drive = removable::find(&drives, &drive).ok_or(RestoreError::DriveNotRemovable)?;
+            list_archives(&drive.root.join(removable::BACKUP_FOLDER), read.as_ref())
+        })
+        .await
+        .map_err(|_| RestoreError::ListUnreadable)?
+    }
 }
 
 /// Puts the model files of an archive on a removable drive back into the model store.
