@@ -22,6 +22,13 @@ NEW_CELLS = 5
 RETIRED = "폐기"
 STUDIO = "studio"
 HOOK = "HOOK"
+# An operation the spec removes from a feature it keeps: (feature, "<METHOD> <old_path>") -> (spec part, phrase).
+# The phrase must stand under that feature's heading, so `폐기` there follows the spec, not the map.
+SPEC_REMOVED = {
+    ("DEP-01", "POST /api/v1/ai/models/{digest}/recheck"): ("dep.md", "비동기 등록 작업, 다시 검사, 설정 대기 초안은 없다"),
+    ("PLT-23", "GET /api/v1/setup/restore"): ("plt.md", "단계 조회와 버리기(`GET /setup/restore`, `DELETE /setup/restore`)는 없다"),
+    ("PLT-23", "DELETE /api/v1/setup/restore"): ("plt.md", "단계 조회와 버리기(`GET /setup/restore`, `DELETE /setup/restore`)는 없다"),
+}
 
 
 def openapi_operations(path: Path) -> set[tuple[str, str]]:
@@ -95,7 +102,15 @@ def _rust_sources(root: Path) -> list[str]:
             for top in ("apps", "crates") for rs in sorted((root / top).rglob("*.rs"))]
 
 
-def check_new(root: Path = ROOT) -> NewReport:
+def _feature_section(root: Path, part: str, feature: str) -> str:
+    path = root / "docs" / "spec" / "parts" / part
+    if not path.is_file():
+        return ""
+    match = re.search(rf"^#### {re.escape(feature)}\b.*?(?=^#{{1,4}} |\Z)", path.read_text(encoding="utf-8"), re.M | re.S)
+    return match.group(0) if match else ""
+
+
+def check_new(root: Path = ROOT, spec_removed: dict[tuple[str, str], tuple[str, str]] = SPEC_REMOVED) -> NewReport:
     index = _index(root)
     gcs_units = _units(root / "docs" / "plan" / "simi-gcs.md")
     studio_units = _units(root / "docs" / "plan" / "simi-studio.md")
@@ -111,10 +126,16 @@ def check_new(root: Path = ROOT) -> NewReport:
             if len(cells) != NEW_CELLS or not cells[3] or not cells[4]:
                 problems.append({"code": "blank", "file": tsv.name, "line": lineno})
                 continue
-            feature, _, _, new_operation, pr = cells
+            feature, old_method, old_path, new_operation, pr = cells
             product, kind = index.get(feature, ("", ""))
             retired, studio = new_operation == RETIRED, new_operation == STUDIO
-            if retired != (kind == RETIRED) or studio != (product == "Studio"):
+            removed = spec_removed.get((feature, f"{old_method.upper()} {old_path}"))
+            if retired and kind != RETIRED and removed and product != "Studio":
+                part, phrase = removed
+                if phrase not in _feature_section(root, part, feature):
+                    problems.append({"code": "spec_removed_unconfirmed", "feature": feature,
+                                     "op": f"{old_method.upper()} {old_path}"})
+            elif retired != (kind == RETIRED) or studio != (product == "Studio"):
                 problems.append({"code": "kind_mismatch", "feature": feature})
             if not (retired or studio):
                 method, _, route = new_operation.partition(" ")

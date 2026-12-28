@@ -3,7 +3,7 @@ DEP-01	GET	/api/v1/ai/models/imports/{import_id}	POST /api/fleet/v1/models	G5-21
 DEP-01	DELETE	/api/v1/ai/models/imports/{import_id}	POST /api/fleet/v1/models	G5-21
 DEP-01	POST	/api/v1/ai/models/imports/{import_id}/confirm	POST /api/fleet/v1/models	G5-21
 DEP-01	POST	/api/v1/ai/models/imports/{import_id}/recheck	POST /api/fleet/v1/models	G5-21
-DEP-01	POST	/api/v1/ai/models/{digest}/recheck		G5-21
+DEP-01	POST	/api/v1/ai/models/{digest}/recheck	폐기	폐기
 DEP-02	GET	/api/v1/ai/model-families	GET /api/fleet/v1/models	G5-21
 DEP-02	GET	/api/v1/ai/model-families/{model_id}	GET /api/fleet/v1/models	G5-21
 DEP-02	GET	/api/v1/ai/models	GET /api/fleet/v1/models	G5-21
@@ -11,7 +11,7 @@ DEP-02	GET	/api/v1/ai/models/{digest}	GET /api/fleet/v1/models/{sha256}	G5-21
 DEP-03	GET	/api/v1/ai/models/{digest}/compatibility	GET /api/fleet/v1/models/{sha256}/compatibility	G5-22
 DEP-03	GET	/api/v1/ai/model-families/{model_id}/compatible-vehicles	GET /api/fleet/v1/models/{sha256}/compatibility	G5-22
 DEP-04	GET	/api/v1/ai/models/{digest}/approval	GET /api/fleet/v1/models/{sha256}/approval	G5-22
-DEP-04	GET	/api/v1/ai/models/{digest}/revoke-preview		G5-22
+DEP-04	GET	/api/v1/ai/models/{digest}/revoke-preview	GET /api/fleet/v1/models/{sha256}/revoke-preview	G8-08
 DEP-04	POST	/api/v1/ai/models/{digest}/approve	POST /api/fleet/v1/models/{sha256}/approve	G5-22
 DEP-04	POST	/api/v1/ai/models/{digest}/revoke	POST /api/fleet/v1/models/{sha256}/revoke	G5-22
 DEP-04	POST	/api/v1/ai/models/{digest}/validations	POST /api/fleet/v1/models/{sha256}/validation-records	G5-22
@@ -34,19 +34,19 @@ DEP-10	POST	/api/v1/ai/rollouts	POST /api/fleet/v1/rollouts	G5-26
 DEP-11	GET	/api/v1/ai/rollout-draft	GET /api/fleet/v1/drafts	G5-26
 DEP-11	PUT	/api/v1/ai/rollout-draft	PUT /api/fleet/v1/drafts	G5-26
 DEP-11	DELETE	/api/v1/ai/rollout-draft	DELETE /api/fleet/v1/drafts	G5-26
-DEP-11	POST	/api/v1/ai/rollouts/{rollout_id}/remaining-draft		G5-26
+DEP-11	POST	/api/v1/ai/rollouts/{rollout_id}/remaining-draft	POST /api/fleet/v1/rollouts/{rollout_id}/remaining-draft	G8-08
 DEP-12	GET	/api/v1/ai/rollouts	GET /api/fleet/v1/rollouts	G5-27
 DEP-12	GET	/api/v1/ai/rollouts/{rollout_id}	GET /api/fleet/v1/rollouts/{rollout_id}	G5-27
 DEP-12	POST	/api/v1/ai/rollouts/{rollout_id}/cancel	POST /api/fleet/v1/rollouts/{rollout_id}/cancel	G5-27
 DEP-12	POST	/api/v1/ai/rollouts/{rollout_id}/resume	POST /api/fleet/v1/rollouts/{rollout_id}/resume	G5-27
-DEP-12	POST	/api/v1/ai/rollouts/{rollout_id}/vehicles/{sysid}/retry		G5-27
+DEP-12	POST	/api/v1/ai/rollouts/{rollout_id}/vehicles/{sysid}/retry	POST /api/fleet/v1/rollouts/{rollout_id}/vehicles/{sysid}/retry	G8-08
 DEP-13	GET	/api/v1/ai/jobs	GET /api/fleet/v1/rollouts/{rollout_id}	G5-27
 DEP-13	GET	/api/v1/ai/jobs/{job_id}	GET /api/fleet/v1/jobs/{job_id}	G5-27
-DEP-13	POST	/api/v1/ai/jobs/{job_id}/activate		G5-27
+DEP-13	POST	/api/v1/ai/jobs/{job_id}/activate	POST /api/fleet/v1/jobs/{job_id}/activate	G8-08
 DEP-13	POST	/api/v1/ai/jobs/{job_id}/cancel	POST /api/fleet/v1/jobs/{job_id}/cancel	G5-27
 DEP-13	POST	/api/v1/ai/jobs/{job_id}/abandon	POST /api/fleet/v1/jobs/{job_id}/abandon	G5-27
-DEP-14	GET	/api/v1/ai/rollouts/{rollout_id}/rollback-preview		G5-27
-DEP-14	POST	/api/v1/ai/rollouts/{rollout_id}/rollback		G5-27
+DEP-14	GET	/api/v1/ai/rollouts/{rollout_id}/rollback-preview	GET /api/fleet/v1/rollouts/{rollout_id}/rollback-preview	G8-08
+DEP-14	POST	/api/v1/ai/rollouts/{rollout_id}/rollback	POST /api/fleet/v1/rollouts/{rollout_id}/rollback	G8-08
 DEP-14	POST	/api/v1/ai/vehicles/{sysid}/rollback	POST /api/fleet/v1/vehicles/{sysid}/ai/rollback	G5-27
 DEP-15	GET	/api/v1/ai/transfer-status	GET /api/fleet/v1/transfer/status	G5-24
 DEP-15	HOOK	/api/v1/ai/transfer/blobs/{blob_sha256}	HOOK /api/v1/ai/transfer/blobs/{name}	G5-24
@@ -61,7 +61,7 @@ DEP-18	GET	/api/v1/ai/vehicles/{sysid}/logs	GET /api/fleet/v1/vehicles/{sysid}/a
 DEP-19	PUT	/api/v1/ai/vehicles/{sysid}/ai-enabled	POST /api/fleet/v1/vehicles/{sysid}/ai/enable	G5-28
 DEP-20	GET	/api/v1/drone-releases	GET /api/fleet/v1/software	G5-29
 DEP-20	POST	/api/v1/drone-releases	POST /api/fleet/v1/software	G5-29
-DEP-20	DELETE	/api/v1/drone-releases/{version}		G5-29
+DEP-20	DELETE	/api/v1/drone-releases/{version}	DELETE /api/fleet/v1/software/{version}	G8-08
 DEP-21	GET	/api/v1/vehicle-software	GET /api/fleet/v1/software/compat	G5-29
 DEP-22	POST	/api/v1/vehicle-software/updates	POST /api/fleet/v1/rollouts	G5-29
 DEP-22	GET	/api/v1/vehicle-software/updates	GET /api/fleet/v1/rollouts	G5-29

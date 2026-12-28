@@ -16,7 +16,7 @@ REC-16	GET	/api/v1/vehicles/{vehicle_id}/companion-sorties	GET /api/ops/v1/vehic
 REC-17	POST	/api/v1/vehicles/{vehicle_id}/companion-sorties/{sortie_id}/retrieve	POST /api/ops/v1/vehicles/{sysid}/retrievals	G6-02
 REC-18	GET	/api/v1/companion-retrieval/jobs	GET /api/ops/v1/retrievals	G6-02
 REC-18	GET	/api/v1/companion-retrieval/storage	GET /api/ops/v1/archive/usage	G6-02
-REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/pause		G6-02
+REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/pause	POST /api/ops/v1/retrievals/{id}/pause	G8-09
 REC-18	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/resume	POST /api/ops/v1/vehicles/{sysid}/retrievals	G6-02
 REC-18	POST	/api/v1/companion-retrieval/jobs/{operation_id}/cancel	POST /api/ops/v1/retrievals/{id}/cancel	G6-02
 REC-20	POST	/api/v1/vehicles/{vehicle_id}/companion-retrieval/jobs/{operation_id}/release	POST /api/ops/v1/sorties/{device_id}/{sortie_id}/release	G6-03

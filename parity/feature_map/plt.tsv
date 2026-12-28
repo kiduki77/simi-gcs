@@ -37,11 +37,11 @@ PLT-17	POST	/api/v1/setup/storage/schema-upgrade	폐기	폐기
 PLT-20	GET	/api/v1/backups	GET /api/platform/v1/backups	G8-01
 PLT-20	POST	/api/v1/backups/run	POST /api/platform/v1/backups	G8-01
 PLT-21	POST	/api/v1/backups/export	POST /api/platform/v1/backups/{id}/export	G8-02
-PLT-21	GET	/api/v1/backups/removable-drives		G8-02
-PLT-22	GET	/api/v1/backups/models/files		G8-02
+PLT-21	GET	/api/v1/backups/removable-drives	GET /api/platform/v1/removable-drives	G8-09
+PLT-22	GET	/api/v1/backups/models/files	GET /api/platform/v1/model-files	G8-09
 PLT-22	POST	/api/v1/backups/models/restore	POST /api/platform/v1/model-files/restore	G8-02
-PLT-23	GET	/api/v1/setup/restore		G8-03
-PLT-23	DELETE	/api/v1/setup/restore		G8-03
+PLT-23	GET	/api/v1/setup/restore	폐기	폐기
+PLT-23	DELETE	/api/v1/setup/restore	폐기	폐기
 PLT-23	PUT	/api/v1/setup/restore/bundle	POST /api/platform/v1/restore	G8-03
 PLT-23	POST	/api/v1/setup/restore/stage	POST /api/platform/v1/restore	G8-03
 PLT-23	POST	/api/v1/setup/restore/confirm	POST /api/platform/v1/restore	G8-03
