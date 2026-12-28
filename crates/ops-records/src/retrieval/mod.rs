@@ -26,6 +26,10 @@
 //! job as `paused_armed`. A person resumes a job by starting the sortie again, which makes it theirs.
 //! The auto watcher resumes only its own landing jobs, and only those a retry can cure.
 //!
+//! A person's pause asks the task that runs the job to stop at its next file or chunk boundary,
+//! abandoning a chunk in flight, and writes `paused` only under the sortie's slot once the task left
+//! it. The partial files stay for the start that resumes the job.
+//!
 //! A sortie's slot is held from the start's first write until its task ends, by a [`SlotGuard`]
 //! that frees it on every exit: a return, an error, a panic and a dropped future. A release and a
 //! deletion take the same slot, so no two of them run on one sortie at once.
@@ -68,7 +72,7 @@ mod jobs;
 mod late_end_tests;
 
 use book::{Book, Change, Epoch};
-use fetch::{Attempt, file_len, part_name, remove_dir_if_present, run, space, staged_name};
+use fetch::{Attempt, Ended, file_len, part_name, remove_dir_if_present, run, space, staged_name};
 use jobs::{load, open_job, plan_job, prune, resumes, select};
 
 /// The bytes asked for in one ranged request, as the old GCS asked.
@@ -79,6 +83,7 @@ pub const PARTIAL_DIR: &str = ".partial";
 
 const START: EventKind = EventKind::setting("records.retrieval_start");
 const CANCEL: EventKind = EventKind::setting("records.retrieval_cancel");
+const PAUSE: EventKind = EventKind::setting("records.retrieval_pause");
 
 /// Ranged reads of the files a companion lists, as the assembly reaches them.
 pub trait CompanionFilesPort: Send + Sync + 'static {
@@ -124,6 +129,8 @@ pub enum RetrievalState {
     Running,
     /// The guard blocked between chunks. A person resumes it.
     PausedArmed,
+    /// A person paused it. A start resumes it; no automatic start does.
+    Paused,
     /// Stopped by a restart or a lost companion. A person resumes it.
     Interrupted,
     /// Stopped for a reason a retry may not cure. A person may still resume it.
@@ -135,9 +142,10 @@ pub enum RetrievalState {
 }
 
 impl RetrievalState {
-    const ALL: [RetrievalState; 7] = [
+    const ALL: [RetrievalState; 8] = [
         RetrievalState::Running,
         RetrievalState::PausedArmed,
+        RetrievalState::Paused,
         RetrievalState::Interrupted,
         RetrievalState::Failed,
         RetrievalState::Verified,
@@ -149,6 +157,7 @@ impl RetrievalState {
         match self {
             RetrievalState::Running => "running",
             RetrievalState::PausedArmed => "paused_armed",
+            RetrievalState::Paused => "paused",
             RetrievalState::Interrupted => "interrupted",
             RetrievalState::Failed => "failed",
             RetrievalState::Verified => "verified",
@@ -172,13 +181,15 @@ impl RetrievalState {
             self,
             RetrievalState::Running
                 | RetrievalState::PausedArmed
+                | RetrievalState::Paused
                 | RetrievalState::Interrupted
                 | RetrievalState::Failed
         )
     }
 }
 
-pub(crate) const OPEN_STATES: &str = "('running', 'paused_armed', 'interrupted', 'failed')";
+pub(crate) const OPEN_STATES: &str =
+    "('running', 'paused_armed', 'paused', 'interrupted', 'failed')";
 
 /// Why a job is not running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -392,7 +403,46 @@ struct Running {
     /// The id of a job a person cancelled while it held the slot, `0` for none. A job stops only
     /// on its own id, so a job planned after the cancel never inherits it.
     cancelled: Arc<AtomicI64>,
+    /// A person's pause of the job this reservation's task runs. A later reservation never shares it.
+    pause: PauseRequest,
+    /// Dropped with the entry, which tells a waiting pause that the slot is free.
+    left: watch::Sender<()>,
     task: Option<JoinHandle<()>>,
+}
+
+/// A person's request that a task stop its job at the next file or chunk boundary.
+#[derive(Clone)]
+pub(super) struct PauseRequest(Arc<watch::Sender<bool>>);
+
+impl PauseRequest {
+    fn new() -> Self {
+        Self(Arc::new(watch::channel(false).0))
+    }
+
+    fn request(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(super) fn is_requested(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once the pause is requested.
+    pub(super) async fn requested(&self) {
+        let _ = self.0.subscribe().wait_for(|requested| *requested).await;
+    }
+}
+
+/// What a pause found in the sortie's slots.
+enum PauseSlot {
+    /// The pause holds the slot.
+    Taken(SlotGuard),
+    /// A task runs the job under the attempt `epoch`. It was asked to stop; `left` closes when its
+    /// entry leaves the slots.
+    Stopping {
+        left: watch::Receiver<()>,
+        epoch: Epoch,
+    },
 }
 
 /// What holds a sortie's slot.
@@ -440,6 +490,7 @@ pub(crate) struct SlotGuard {
     /// The job and the book epoch of the attempt the guard's task runs.
     attempt: Option<(i64, Epoch)>,
     cancelled: Arc<AtomicI64>,
+    pause: PauseRequest,
 }
 
 impl Drop for SlotGuard {
@@ -585,6 +636,8 @@ impl Job {
 enum Stop {
     /// A person cancelled it. The cancel already wrote the state.
     Cancelled,
+    /// A person paused it. The pause writes the state once the task left the slot.
+    Paused,
     At(RetrievalState, RetrievalReason),
 }
 
@@ -981,6 +1034,86 @@ impl Retrievals {
         Ok(view)
     }
 
+    /// Pauses an open job under the sortie's slot. A task that runs the job is asked to stop at
+    /// its next boundary, and the pause takes the slot once the task left it. The stored row goes
+    /// to the book before the slot is freed, so a start right after shows over it.
+    async fn pause(&self, actor: &Actor, id: i64) -> Result<RetrievalJob, RecordsError> {
+        let store = &self.inner.parts.store;
+        let job = store
+            .read(move |conn| load(conn, id))
+            .await?
+            .ok_or(RecordsError::UnknownRetrieval)?;
+        if !job.state.is_open() {
+            return Err(RecordsError::RetrievalFinished);
+        }
+        let (guard, stopped) = match self.inner.reserve_for_pause(&job.key, id)? {
+            PauseSlot::Taken(guard) => (guard, None),
+            PauseSlot::Stopping { mut left, epoch } => {
+                while left.changed().await.is_ok() {}
+                match self.inner.reserve(&job.key, SlotHolder::Retrieval) {
+                    Ok(guard) => (guard, Some(epoch)),
+                    Err(refused) => {
+                        self.inner.stopped_unpaused(id, epoch).await;
+                        return Err(refused.into());
+                    }
+                }
+            }
+        };
+        let live = self
+            .inner
+            .book
+            .borrow()
+            .get(&id)
+            .map(|job| job.received_bytes);
+        let actor = actor.clone();
+        let now = unix_ms(SystemTime::now());
+        let paused = store
+            .write(Durability::Normal, move |tx| {
+                let job = load(tx, id)?.ok_or(RecordsError::UnknownRetrieval)?;
+                if !job.state.is_open() {
+                    return Err(RecordsError::RetrievalFinished);
+                }
+                if job.state == RetrievalState::Paused {
+                    return Ok(job.view());
+                }
+                tx.execute(
+                    "UPDATE retrieval_jobs SET state = 'paused', reason = NULL, trigger = 'manual',
+                         received_bytes = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![id, jobs::to_i64(live.unwrap_or(job.received_bytes)), now],
+                )
+                .map_err(StoreError::from)?;
+                record_audit(
+                    tx,
+                    &actor,
+                    PAUSE,
+                    &format!("vehicle:{}", job.sysid.get()),
+                    &serde_json::json!({
+                        "sysid": job.sysid.get(),
+                        "device_id": job.key.device.as_str(),
+                        "sortie_id": job.key.sortie.as_str(),
+                        "job_id": id,
+                    }),
+                )
+                .map_err(StoreError::from)?;
+                Ok(load(tx, id)?.ok_or(RecordsError::Storage)?.view())
+            })
+            .await;
+        match paused {
+            Ok(view) => {
+                self.inner.book.replace(view.clone());
+                drop(guard);
+                Ok(view)
+            }
+            Err(error) => {
+                if let Some(epoch) = stopped {
+                    self.inner.stopped_unpaused(id, epoch).await;
+                }
+                drop(guard);
+                Err(error)
+            }
+        }
+    }
+
     async fn list(&self, query: RetrievalQuery) -> Result<RetrievalPage, RecordsError> {
         let limit = page_limit(query.limit);
         let state = match query.state.as_deref() {
@@ -1186,12 +1319,14 @@ impl Retrievals {
             let attempt = Attempt {
                 epoch,
                 cancelled: Arc::clone(&guard.cancelled),
+                pause: guard.pause.clone(),
             };
             let fallback = job.view();
-            let ended = run(&inner, job, &attempt, guard, superseded).await;
-            let view = match ended {
-                Some(view) => view,
-                None => inner.unsaved_end(fallback).await,
+            let view = match run(&inner, job, &attempt, guard, superseded).await {
+                Ended::Stored(view) => view,
+                Ended::Unsaved => inner.unsaved_end(fallback).await,
+                // The pause writes the job and publishes it.
+                Ended::Paused => return,
             };
             #[cfg(test)]
             let published = inner.hold_end().await;
@@ -1235,37 +1370,68 @@ impl Inner {
         key: &SortieKey,
         holder: SlotHolder,
     ) -> Result<SlotGuard, Refused> {
-        let cancelled = Arc::new(AtomicI64::new(0));
-        let token = self.tokens.fetch_add(1, Ordering::Relaxed);
+        let mut slots = self.lock_slots();
+        self.take(&mut slots, key, holder)
+    }
+
+    /// For a pause of job `id`: asks the task that runs it to stop, or takes the sortie's slot when
+    /// no task does.
+    fn reserve_for_pause(self: &Arc<Self>, key: &SortieKey, id: i64) -> Result<PauseSlot, Refused> {
+        let mut slots = self.lock_slots();
+        if !slots.closed
+            && let Some((running, epoch)) = slots.map.values().find_map(|running| {
+                let (job, epoch) = running.job?;
+                (running.holder == SlotHolder::Retrieval && job == id).then_some((running, epoch))
+            })
         {
-            let mut slots = self.lock_slots();
-            if slots.closed {
-                return Err(Refused::Closed);
-            }
-            if let Some((_, running)) = slots
-                .map
-                .iter()
-                .find(|(held, _)| held.shares_directory(key))
-            {
-                return Err(Refused::Held(running.holder));
-            }
-            slots.map.insert(
-                key.clone(),
-                Running {
-                    holder,
-                    token,
-                    job: None,
-                    cancelled: Arc::clone(&cancelled),
-                    task: None,
-                },
-            );
+            running.pause.request();
+            return Ok(PauseSlot::Stopping {
+                left: running.left.subscribe(),
+                epoch,
+            });
         }
+        self.take(&mut slots, key, SlotHolder::Retrieval)
+            .map(PauseSlot::Taken)
+    }
+
+    fn take(
+        self: &Arc<Self>,
+        slots: &mut Slots,
+        key: &SortieKey,
+        holder: SlotHolder,
+    ) -> Result<SlotGuard, Refused> {
+        if slots.closed {
+            return Err(Refused::Closed);
+        }
+        if let Some((_, running)) = slots
+            .map
+            .iter()
+            .find(|(held, _)| held.shares_directory(key))
+        {
+            return Err(Refused::Held(running.holder));
+        }
+        let cancelled = Arc::new(AtomicI64::new(0));
+        let pause = PauseRequest::new();
+        let token = self.tokens.fetch_add(1, Ordering::Relaxed);
+        slots.map.insert(
+            key.clone(),
+            Running {
+                holder,
+                token,
+                job: None,
+                cancelled: Arc::clone(&cancelled),
+                pause: pause.clone(),
+                left: watch::channel(()).0,
+                task: None,
+            },
+        );
         Ok(SlotGuard {
             inner: Arc::clone(self),
             key: key.clone(),
             token,
             attempt: None,
             cancelled,
+            pause,
         })
     }
 
@@ -1325,6 +1491,25 @@ impl Inner {
         view.state = RetrievalState::Interrupted;
         view.reason = Some(RetrievalReason::TaskFailed);
         view
+    }
+
+    /// Shows a job whose task a pause stopped, when the pause then wrote nothing, as a running row
+    /// with no task shows: `interrupted` (`task_failed`). Only while it is still stored `running`
+    /// and under the stopped attempt's epoch, so a task's own end or a later view stands.
+    async fn stopped_unpaused(&self, id: i64, epoch: Epoch) {
+        let Ok(Some(job)) = self.parts.store.read(move |conn| load(conn, id)).await else {
+            return;
+        };
+        if job.state != RetrievalState::Running {
+            return;
+        }
+        let mut view = job.view();
+        if let Some(live) = self.book.borrow().get(&id) {
+            view.received_bytes = live.received_bytes;
+        }
+        view.state = RetrievalState::Interrupted;
+        view.reason = Some(RetrievalReason::TaskFailed);
+        self.book.change(epoch, Change::End(view));
     }
 
     /// Test only: waits while a test holds this end publish, and hands back where to say it ran.
@@ -1623,6 +1808,29 @@ pub(crate) async fn cancel_retrieval(
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<RetrievalJob>, RecordsError> {
     Ok(Json(retrievals.cancel(&actor, id).await?))
+}
+
+/// Pauses a job. A running one stops at its next file or chunk boundary without waiting for the
+/// vehicle. Its partial files stay, and a start of the sortie resumes it. No automatic start
+/// resumes a paused job.
+#[utoipa::path(post, path = "/retrievals/{id}/pause",
+    params(("id" = i64, Path)),
+    responses(
+        (status = 200, body = RetrievalJob),
+        (status = 404, description = "unknown_retrieval"),
+        (status = 409, description = "retrieval_finished, retrieval_in_progress, release_in_progress, sortie_deletion_in_progress, sortie_export_in_progress or sortie_import_in_progress"),
+        (status = 500, description = "internal_error"),
+    ))]
+pub(crate) async fn pause_retrieval(
+    State(retrievals): State<Retrievals>,
+    actor: Actor,
+    UrlPath(id): UrlPath<i64>,
+) -> Result<Json<RetrievalJob>, RecordsError> {
+    // Its own task, so a dropped request never leaves a stopped job unwritten.
+    let paused = tokio::spawn(async move { retrievals.pause(&actor, id).await })
+        .await
+        .unwrap_or(Err(RecordsError::Storage))?;
+    Ok(Json(paused))
 }
 
 /// What the archive holds and the room left on its volume.

@@ -63,7 +63,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0008_sortie_deletions",
         "0009_sortie_context",
         "0010_sortie_context_captures",
-        "0011_field_analyses"
+        "0011_field_analyses",
+        "0012_retrieval_paused"
     ]
 );
 
@@ -189,7 +190,7 @@ pub fn patrol_routes(
         })
 }
 
-/// The retrieval routes: start, list, cancel, and the archive's usage, to nest under
+/// The retrieval routes: start, list, cancel, pause, and the archive's usage, to nest under
 /// `/api/ops/v1`. Operators may retrieve; it only copies to the GCS (spec REC-17).
 pub fn retrieval_routes(retrievals: Retrievals) -> Routes {
     let write = RouteSpec {
@@ -206,6 +207,7 @@ pub fn retrieval_routes(retrievals: Retrievals) -> Routes {
         .route(simi_http::handler!(retrieval::start_retrieval), write)
         .route(simi_http::handler!(retrieval::list_retrievals), read)
         .route(simi_http::handler!(retrieval::cancel_retrieval), write)
+        .route(simi_http::handler!(retrieval::pause_retrieval), write)
         .route(simi_http::handler!(retrieval::archive_usage), read)
         .with_state(retrievals)
 }

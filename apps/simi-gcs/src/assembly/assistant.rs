@@ -157,7 +157,7 @@ mod tests {
     const SYSID: u8 = 3;
 
     /// Tools that answer this server with an error, and the error. Each needs data a new server
-    /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
+    /// has not got: a part, model, profile, run or survey run by id, a paired vehicle, a removable drive, parameter metadata, a V-World key, or a map query the filled-in arguments do not make.
     const MAY_FAIL: &[(&str, &str)] = &[
         ("catalog_get_part", "part_not_found"),
         // No capability cache in the probe server.
@@ -202,6 +202,8 @@ mod tests {
         ("ops_terrain_clearance", "sortie_not_held"),
         ("ops_vehicle_diagnostics", "device_not_paired"),
         ("ops_vehicle_sorties", "device_not_paired"),
+        // No removable drive in the probe server.
+        ("platform_get_model_files", "drive_not_removable"),
     ];
 
     /// A server whose fleet is vehicle [`SYSID`], registered, with one saved mission, its admin's

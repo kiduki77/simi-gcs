@@ -32,6 +32,8 @@ pub(crate) fn landing_resumes(state: RetrievalState, reason: Option<RetrievalRea
         RetrievalState::Running => true,
         // The arm that paused it is over.
         RetrievalState::PausedArmed => true,
+        // A person paused it, so it is theirs.
+        RetrievalState::Paused => false,
         RetrievalState::Interrupted => {
             matches!(reason, Some(R::GcsRestarted | R::CompanionUnreachable))
         }
