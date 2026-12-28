@@ -895,7 +895,7 @@ impl SoftwareUpdates {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DeleteRefusal {
+pub(crate) enum DeleteRefusal {
     UnknownRelease,
     /// Open jobs send it, or vehicles report running it.
     InUse {
@@ -939,7 +939,16 @@ impl DomainError for DeleteRefusal {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "drone_release_library_drone_release_in_use",
+            "drone_release_library_unknown_release",
+            "drone_release_library_delete_drone_release_in_use",
+            "drone_release_library_delete_release_store_write_failed",
+            "drone_release_library_delete_unknown_release",
+            // The installer ships no drone release, so every library entry can be deleted.
+            "drone_release_library_bundled_release_readonly",
+            "drone_release_library_delete_bundled_release_readonly",
+        ]
     }
 }
 

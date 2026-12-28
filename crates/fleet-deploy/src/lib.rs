@@ -84,6 +84,7 @@ pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
         simi_http::situations_of::<crate::kinds::ai_model::preview::RolloutError>(),
         simi_http::situations_of::<crate::kinds::software::start::StartRefusal>(),
         simi_http::situations_of::<crate::routes::ControlFailure>(),
+        simi_http::situations_of::<crate::software_library::DeleteRefusal>(),
         simi_http::situations_of::<crate::software_library::UploadError>(),
         simi_http::situations_of::<crate::transfer::Refusal>(),
         simi_http::situations_of::<crate::trust::TrustError>(),
