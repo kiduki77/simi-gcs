@@ -644,6 +644,14 @@ impl SoftwareUpdates {
                 spec(Role::Operator, read(), AssistantClass::Read),
             )
             .route(
+                simi_http::handler!(software_library::delete_release),
+                spec(
+                    Role::Admin,
+                    Audit::NotAudited("the delete writes its own row with the bundle it removed"),
+                    AssistantClass::Forbidden,
+                ),
+            )
+            .route(
                 simi_http::handler!(start::software_compat),
                 spec(Role::Operator, read(), AssistantClass::Read),
             )

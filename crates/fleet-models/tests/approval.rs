@@ -911,3 +911,15 @@ async fn revoke_sends_nothing_to_vehicles() {
         "a refresh is seen as vehicle I/O"
     );
 }
+
+#[tokio::test]
+async fn revoke_preview_of_a_pending_model_names_the_refusal() {
+    let server = server().await;
+    let (sha256, _) = server.onnx(1).await;
+    let (status, shown) = server
+        .get(&format!("/models/{sha256}/revoke-preview"), OPERATOR)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["refusal"], "model_not_approved", "{shown}");
+    assert!(server.audit(REVOKE).await.is_empty());
+}

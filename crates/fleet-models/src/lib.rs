@@ -40,8 +40,8 @@ use approval::{Approval, Lifecycle};
 pub use approval::{
     ModelApproval, ModelApprovalBasis, ModelApprovalOptions, ModelApprovalRecord,
     ModelApprovalStage, ModelApprovalView, ModelApproveRequest, ModelArchival,
-    ModelCountedEvidence, ModelLifecycle, ModelOpenJob, ModelRevocation, ModelRevokeRequest,
-    ModelRevokeResult, ModelUsage,
+    ModelCountedEvidence, ModelLifecycle, ModelOpenJob, ModelRevocation, ModelRevokePreview,
+    ModelRevokeRequest, ModelRevokeResult, ModelUsage, RevokeVehicles,
 };
 pub use archive::{ModelArchiveResult, ModelDeleted};
 pub use backup::{

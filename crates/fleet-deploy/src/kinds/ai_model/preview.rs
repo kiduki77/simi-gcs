@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use simi_http::{
     Actor, ApiError, AssistantClass, Audit, AuditOutcome, Auth, DomainError, EventKind, HttpError,
-    Params, Role, RouteSpec, Routes,
+    Params, Role, RouteSpec, Routes, record_audit,
 };
 use simi_store::{Durability, Store, StoreError};
 use simi_wire::ai::{AiBlock, AiCapability, ApprovalState, CapabilityReport};
@@ -22,12 +22,17 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::release::{DeriveError, DerivedRelease, TMP_DIR, derive_release};
 use super::{AiModelPayload, KIND, ModelGate, ModelGateError, ModelTarget};
-use crate::drafts;
 use crate::engine::{Engine, EngineError, StartError};
 use crate::kind::BoxFuture;
 use crate::kinds::software::{self, SoftwareRolloutStart, SoftwareUpdates};
-use crate::model::{NewRollout, RolloutPolicy, Strategy, Target, TransferTarget};
+use crate::model::{
+    Job, JobState, NewRollout, RolloutId, RolloutPolicy, Strategy, Target, TransferTarget,
+};
+use crate::routes::audit_by;
 use crate::transfer::{Artifact, Transfer, TransferRoute, unix_ms};
+use crate::{drafts, store, waves};
+
+const DRAFT_SAVE: EventKind = EventKind::setting("fleet.draft.save");
 
 /// The registry's format word for a package this kind deploys.
 const DEPLOYABLE_FORMAT: &str = "dxmodel";
@@ -160,15 +165,19 @@ impl AiRollouts {
             )
             .route(
                 simi_http::handler!(put_draft),
-                admin(
-                    Audit::Audited(EventKind::setting("fleet.draft.save")),
-                    AssistantClass::Forbidden,
-                ),
+                admin(Audit::Audited(DRAFT_SAVE), AssistantClass::Forbidden),
             )
             .route(
                 simi_http::handler!(delete_draft),
                 admin(
                     Audit::Audited(EventKind::setting("fleet.draft.delete")),
+                    AssistantClass::Forbidden,
+                ),
+            )
+            .route(
+                simi_http::handler!(remaining_draft),
+                admin(
+                    Audit::NotAudited(crate::routes::AUDITED_IN_TRANSACTION),
                     AssistantClass::Forbidden,
                 ),
             )
@@ -345,6 +354,12 @@ pub(crate) enum RolloutError {
         sysids: Vec<u8>,
     },
     DraftNotFound,
+    UnknownRollout,
+    RolloutNotFinished,
+    NothingRemaining,
+    RemainingDraftUnsupported {
+        kind: String,
+    },
     UnknownDraftKind,
     InvalidDraft,
     DraftTooLarge,
@@ -367,6 +382,10 @@ impl DomainError for RolloutError {
             Self::PlanStale { .. } => "plan_stale",
             Self::VehicleBusy { .. } => "vehicle_busy",
             Self::DraftNotFound => "draft_not_found",
+            Self::UnknownRollout => "unknown_rollout",
+            Self::RolloutNotFinished => "rollout_not_finished",
+            Self::NothingRemaining => "nothing_remaining",
+            Self::RemainingDraftUnsupported { .. } => "remaining_draft_unsupported",
             Self::UnknownDraftKind => "unknown_draft_kind",
             Self::InvalidDraft => "invalid_draft",
             Self::DraftTooLarge => "draft_too_large",
@@ -378,7 +397,9 @@ impl DomainError for RolloutError {
 
     fn status(&self) -> StatusCode {
         match self {
-            Self::UnknownModel | Self::DraftNotFound => StatusCode::NOT_FOUND,
+            Self::UnknownModel | Self::DraftNotFound | Self::UnknownRollout => {
+                StatusCode::NOT_FOUND
+            }
             Self::ModelNotDeployable { .. }
             | Self::ModelPackageInvalid { .. }
             | Self::NoTargets
@@ -386,9 +407,12 @@ impl DomainError for RolloutError {
             | Self::InvalidPolicy { .. }
             | Self::UnknownDraftKind
             | Self::InvalidDraft => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::ModelRefused { .. } | Self::PlanStale { .. } | Self::VehicleBusy { .. } => {
-                StatusCode::CONFLICT
-            }
+            Self::ModelRefused { .. }
+            | Self::PlanStale { .. }
+            | Self::VehicleBusy { .. }
+            | Self::RolloutNotFinished
+            | Self::NothingRemaining
+            | Self::RemainingDraftUnsupported { .. } => StatusCode::CONFLICT,
             Self::DraftTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::FactsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::ReleaseUnavailable | Self::Storage => StatusCode::INTERNAL_SERVER_ERROR,
@@ -402,6 +426,7 @@ impl DomainError for RolloutError {
             Self::InvalidPolicy { field } => json!({ "field": field }),
             Self::PlanStale { added, removed } => json!({ "added": added, "removed": removed }),
             Self::VehicleBusy { sysids } => json!({ "sysids": sysids }),
+            Self::RemainingDraftUnsupported { kind } => json!({ "kind": kind }),
             _ => return Params::new(),
         };
         match value {
@@ -1084,4 +1109,61 @@ async fn delete_draft(
         .await
         .map_err(RolloutError::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves, as the admin's draft, a new rollout of an ended rollout's model to the vehicles it did
+/// not finish: failed, lost, canceled or abandoned.
+#[utoipa::path(post, path = "/rollouts/{rollout_id}/remaining-draft",
+    params(("rollout_id" = String, Path)),
+    responses((status = 200, body = AiRolloutDraft)))]
+async fn remaining_draft(
+    actor: Actor,
+    State(rollouts): State<AiRollouts>,
+    axum::extract::Path(rollout_id): axum::extract::Path<String>,
+) -> Result<Json<AiRolloutDraft>, ApiError> {
+    let Actor::User { id: owner, .. } = actor else {
+        return Err(HttpError::Forbidden.into());
+    };
+    let by = audit_by(actor, &format!("/rollouts/{rollout_id}/remaining-draft"));
+    let id = RolloutId::from_db(rollout_id);
+    let now = unix_ms(std::time::SystemTime::now());
+    let draft = rollouts
+        .parts
+        .store
+        .write(Durability::Normal, move |tx| {
+            let (rollout, jobs) = store::rollout(tx, &id)?.ok_or(RolloutError::UnknownRollout)?;
+            if rollout.kind != KIND {
+                return Err(RolloutError::RemainingDraftUnsupported { kind: rollout.kind });
+            }
+            let current = waves::current(&jobs);
+            if current.iter().any(|job| !job.state.is_terminal()) {
+                return Err(RolloutError::RolloutNotFinished);
+            }
+            let left: Vec<&Job> = current
+                .into_iter()
+                .filter(|job| job.state != JobState::Succeeded)
+                .collect();
+            let first = left.first().ok_or(RolloutError::NothingRemaining)?;
+            let payload: AiModelPayload =
+                serde_json::from_value(first.payload.clone()).map_err(|_| RolloutError::Storage)?;
+            let sysids: Vec<u8> = left.iter().map(|job| job.sysid.get()).collect();
+            let draft = AiRolloutDraft {
+                model_sha256: Some(payload.model_sha256),
+                targets: Some(sysids.clone()),
+                strategy: Some(rollout.policy.strategy),
+                canary_sysid: None,
+                max_concurrent: Some(rollout.policy.max_concurrent.get()),
+                max_failures: Some(rollout.policy.max_failures),
+                scheduled_at: None,
+                max_kbps: Some(payload.max_kbps),
+            };
+            let text = serde_json::to_string(&draft).expect("a draft serializes");
+            drafts::put(tx, owner, KIND, &text, now)?;
+            let params = json!({ "rollout_id": id.as_str(), "sysids": sysids });
+            record_audit(tx, &by.actor, DRAFT_SAVE, &by.target, &params)
+                .map_err(StoreError::from)?;
+            Ok(draft)
+        })
+        .await?;
+    Ok(Json(draft))
 }

@@ -54,7 +54,8 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0002_ai_deploy",
         "0003_control",
         "0004_software",
-        "0005_ai_control"
+        "0005_ai_control",
+        "0006_retry_activate"
     ]
 );
 

@@ -316,3 +316,41 @@ async fn rollback_route_starts_one_job() {
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     assert_eq!(answer["code"], "vehicle_busy");
 }
+
+#[tokio::test]
+async fn rollout_rollback_and_retry_check_their_inputs() {
+    let dir = tempdir();
+    let world = World::new(dir.path()).await;
+    world.fleet.set(1, Seen::Disarmed);
+    let rollout = world.start_rollback(1).await;
+    for body in [
+        json!({ "expected": [] }),
+        json!({ "expected": [0] }),
+        json!({ "expected": [1, 1] }),
+    ] {
+        let (status, refused) = world
+            .control(
+                ADMIN,
+                "POST",
+                &format!("/rollouts/{rollout}/rollback"),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {refused}"
+        );
+        assert_eq!(refused["code"], "invalid_rollback_request", "{refused}");
+    }
+    let (status, refused) = world
+        .control(
+            ADMIN,
+            "POST",
+            &format!("/rollouts/{rollout}/vehicles/0/retry"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "unknown_vehicle", "{refused}");
+}
