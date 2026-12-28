@@ -904,7 +904,42 @@ impl DomainError for UploadError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "postgres_mission_upload_store_record_invalid_upload",
+            "postgres_mission_upload_store_record_invalid_upload_2",
+            "vehicle_missions_capture_refusal_capture_trigger_unconfigured",
+            "vehicle_missions_capture_refusal_capture_trigger_unreadable",
+            "vehicle_missions_capture_refusal_capture_unsupported",
+            "vehicle_missions_mission_codec_for_profile_unresolved",
+            "vehicle_missions_survey_camera_refusal_survey_camera_mismatch",
+            "vehicle_missions_upload_vehicle_mission_unknown_vehicle",
+            "errors_command_mission_busy",
+            "errors_command_mission_rejected",
+            "mavlink_mission_codec_codec_for_firmware_codec_unknown_firmware",
+            "mavlink_mission_codec_decode_codec_bad_home",
+            "mavlink_mission_codec_decode_codec_bad_home_2",
+            "mavlink_mission_codec_decode_codec_bad_jump",
+            "mavlink_mission_codec_decode_codec_bad_wire_seq",
+            "mavlink_mission_codec_decode_codec_unverified",
+            "mavlink_mission_codec_decode_codec_unverified_2",
+            "mavlink_mission_codec_encode_codec_bad_jump",
+            "mavlink_mission_codec_encode_codec_unverified",
+            "mavlink_mission_codec_encode_codec_unverified_2",
+            "mavlink_mission_session_upload_mission_bad_seq",
+            "mavlink_mission_session_upload_mission_partial_ack",
+            "vehicle_mission_profile_resolve_profile_profile_unsupported_autopilot",
+            // Answered as `mission_no_response`.
+            "errors_command_mission_timeout",
+            // The vehicle's MAV_MISSION result arrives as `mission_rejected` with `result`.
+            "errors_command_mission_cancelled",
+            "errors_command_mission_denied",
+            "errors_command_mission_invalid",
+            "errors_command_mission_invalid_param",
+            "errors_command_mission_invalid_sequence",
+            "errors_command_mission_no_space",
+            "errors_command_mission_unsupported_command",
+            "errors_command_mission_unsupported_frame",
+        ]
     }
 }
 

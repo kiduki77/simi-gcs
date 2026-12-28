@@ -829,7 +829,7 @@ impl DomainError for FirstRunError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &["setup_wizard_rejected_invalid_config"]
     }
 }
 

@@ -88,6 +88,21 @@ impl DomainError for AiVehicleError {
             "vehicle_ai_control_set_enabled_invalid_control_request",
             "vehicle_ai_control_set_enabled_not_paired",
             "vehicle_ai_control_set_enabled_timeout",
+            "ai_deploy_agent_response_forged",
+            "ai_deploy_agent_too_old",
+            "ai_deploy_agent_unreachable",
+            "ai_deploy_rollback_unknown_vehicle",
+            "ai_fleet_status_storage_unavailable",
+            "ai_deployment_service_after_command_agent_rejected",
+            "ai_deployment_service_rollback_agent_rejected",
+            "ai_deployment_service_rollback_not_paired",
+            "ai_deployment_service_rollback_unknown_workload",
+            "ai_models_get_vehicle_ai_no_ai_observation",
+            "ai_models_get_vehicle_ai_unknown_vehicle",
+            "http_companion_provisioning_ai_logs_companion_unreachable",
+            "http_companion_provisioning_ai_logs_companion_unreachable_2",
+            "http_companion_provisioning_set_ai_enabled_companion_unreachable",
+            "http_companion_provisioning_set_ai_enabled_companion_unreachable_2",
         ]
     }
 }

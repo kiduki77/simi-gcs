@@ -13,7 +13,9 @@ fn assistant_error_situations_are_assistant_rows_of_the_error_table() {
         .skip(1)
         .filter_map(|line| {
             let columns: Vec<&str> = line.split('\t').collect();
-            (columns[3] == "assistant").then_some(columns[0])
+            // The survey assistant's routes moved from the fleet survey router here (spec MIS-14).
+            let survey_assistant = columns[4].starts_with("backend/api/routers/fleet_survey.py:");
+            (columns[3] == "assistant" || survey_assistant).then_some(columns[0])
         })
         .collect();
     for situation in AssistantError::situations() {

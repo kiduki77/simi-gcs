@@ -176,7 +176,7 @@ struct InboxQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InboxError {
+pub(crate) enum InboxError {
     NoticeNotFound,
     StoreUnavailable,
 }

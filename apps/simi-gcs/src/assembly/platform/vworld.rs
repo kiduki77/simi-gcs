@@ -264,7 +264,7 @@ impl DomainError for VworldError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &["setup_map_put_vworld_key_vworld_key_malformed"]
     }
 }
 

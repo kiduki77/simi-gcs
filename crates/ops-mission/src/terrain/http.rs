@@ -157,6 +157,9 @@ impl DomainError for TerrainError {
             "errors_mission_terrain_metadata_missing",
             "errors_mission_terrain_invalid_metadata",
             "errors_mission_terrain_missing_file",
+            "errors_mission_terrain_invalid_clearance",
+            "errors_mission_terrain_no_positions",
+            "terrain_elevation_plan_terrain_altitudes_sync_terrain_empty_route",
         ]
     }
 }

@@ -3,7 +3,7 @@
 //! `ArmedGuard(Ota)` right before it, and a vehicle the guard blocks fails its job
 //! ([`Gate::Refuse`]). `GET /software/compat` reads cached reports only (DEP-21).
 
-mod start;
+pub(crate) mod start;
 
 use std::cmp::Ordering;
 use std::path::PathBuf;

@@ -520,19 +520,59 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|ticket| !ticket.is_empty())
 }
 
+/// A refusal of the agent-facing transfer listener. It leaves in the drone wire body
+/// `{"detail": {"error": code}}`, not the GCS envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refusal {
+pub(crate) enum Refusal {
     TicketRejected,
     NotFound,
     TransferBusy,
 }
 
+impl simi_http::DomainError for Refusal {
+    fn code(&self) -> &'static str {
+        match self {
+            Refusal::TicketRejected => "ticket_rejected",
+            Refusal::NotFound => "blob_not_found",
+            Refusal::TransferBusy => "transfer_busy",
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        match self {
+            Refusal::TicketRejected => StatusCode::UNAUTHORIZED,
+            Refusal::NotFound => StatusCode::NOT_FOUND,
+            Refusal::TransferBusy => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    fn situations() -> &'static [&'static str] {
+        &[
+            "ai_transfer_transfer_release_blob_not_found",
+            "ai_transfer_gate_blob_blob_not_found",
+            "ai_transfer_gate_blob_blob_not_found_2",
+            "ai_transfer_gate_blob_ticket_rejected",
+            "ai_transfer_gate_blob_ticket_rejected_2",
+            "ai_transfer_gate_grant_transfer_busy",
+            "ai_transfer_gate_job_ticket_rejected",
+            "ai_transfer_gate_job_ticket_rejected_2",
+            "ai_transfer_gate_job_transfer_busy",
+            "ai_transfer_gate_release_bundle_blob_not_found",
+            "ai_transfer_gate_release_bundle_blob_not_found_2",
+            "ai_transfer_gate_release_bundle_ticket_rejected",
+            "ai_transfer_gate_release_bundle_ticket_rejected_2",
+            "software_transfer_gate_bundle_blob_not_found",
+            "software_transfer_gate_bundle_blob_not_found_2",
+            "software_transfer_gate_bundle_ticket_rejected",
+            "software_transfer_gate_bundle_ticket_rejected_2",
+            "software_transfer_gate_bundle_ticket_rejected_3",
+        ]
+    }
+}
+
 fn refuse(refusal: Refusal) -> Response {
-    let (status, code) = match refusal {
-        Refusal::TicketRejected => (StatusCode::UNAUTHORIZED, "ticket_rejected"),
-        Refusal::NotFound => (StatusCode::NOT_FOUND, "blob_not_found"),
-        Refusal::TransferBusy => (StatusCode::SERVICE_UNAVAILABLE, "transfer_busy"),
-    };
+    use simi_http::DomainError;
+    let (status, code) = (refusal.status(), refusal.code());
     let body = axum::Json(serde_json::json!({ "detail": { "error": code } }));
     if refusal == Refusal::TransferBusy {
         (

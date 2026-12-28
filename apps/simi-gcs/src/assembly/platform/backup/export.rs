@@ -357,7 +357,19 @@ impl DomainError for ExportError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "backup_bundle_write_bundle_bundle_invalid",
+            "backup_bundle_write_sealed_tar_bundle_write_failed",
+            "database_backup_service_export_blocking_bundle_write_failed",
+            "database_backups_export_drive_not_removable",
+            "database_backups_failed_backup_failed",
+            "database_backups_refusal_model_registry_unreadable",
+            "database_backups_refusal_model_store_of_another_db",
+            "database_backups_refusal_models_need_removable",
+            "database_backups_refusal_password_too_short",
+            "database_backups_refusal_telemetry_stale",
+            "database_backups_refusal_vehicle_armed",
+        ]
     }
 }
 

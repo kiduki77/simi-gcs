@@ -1,6 +1,6 @@
 # 오류 의미 표
 
-옛 서버가 구분하던 오류 상황을 표로 뽑아 둔다. 새 API는 오류 코드 이름을 바꿔도 되지만, 이 표의 상황을 하나도 빠뜨리면 안 된다. 각 영역 오류 enum은 `situations()`로 자기가 덮는 `situation_id`를 내고, `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`(G2-04 이후)가 합집합이 표 전체인지 본다.
+옛 서버가 구분하던 오류 상황을 표로 뽑아 둔다. 새 API는 오류 코드 이름을 바꿔도 되지만, 이 표의 상황을 하나도 빠뜨리면 안 된다. 각 영역 오류 enum은 `situations()`로 자기가 덮는 `situation_id`를 내고, `simi-gcs error-situations`가 바이너리에 등록된 enum의 주장을 모두 찍는다. Studio 기능, `폐기` 기능, 명세가 없앤 연산의 상황은 처분 목록(`apps/simi-gcs/tests/error_semantics/dispositions.rs`)에 명세 기능 ID와 함께 적는다. `apps/simi-gcs/tests/error_semantics.rs::error_semantics_covered`는 표의 모든 줄이 주장되거나 처분되었는지, 처분이 인용한 명세 줄이 맞는지 본다.
 
 ## 파일
 

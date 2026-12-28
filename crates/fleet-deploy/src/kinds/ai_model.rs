@@ -3,7 +3,7 @@
 //! prepares; the GCS switches the running model only through
 //! [`JobKindSpec::activate`], right after `ArmedGuard(AiActivate)`.
 
-mod preview;
+pub(crate) mod preview;
 mod release;
 
 use std::path::PathBuf;

@@ -1632,6 +1632,7 @@ impl DomainError for SetupError {
             "vehicle_setup_wizard_wizard_incomplete",
             "vehicle_setup_wizard_wizard_plan_stale",
             "vehicle_setup_wizard_wizard_read_only",
+            "vehicle_setup_wizard_setup_catalog_unavailable",
         ]
     }
 }

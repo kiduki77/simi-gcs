@@ -300,7 +300,16 @@ impl DomainError for WorldImportError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            // Terrain packages arrive inside a WorldPackage (spec MIS-29).
+            "errors_mission_terrain_package_checksum_mismatch",
+            "errors_mission_terrain_package_duplicate",
+            "errors_mission_terrain_package_empty",
+            "errors_mission_terrain_package_exists",
+            "errors_mission_terrain_package_incomplete",
+            "errors_mission_terrain_package_invalid",
+            "errors_mission_terrain_package_version",
+        ]
     }
 }
 

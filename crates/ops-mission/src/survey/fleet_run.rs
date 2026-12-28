@@ -203,6 +203,23 @@ impl DomainError for SurveyRunError {
             "fleet_survey_fleet_survey_rejection_survey_terrain_incomplete",
             "fleet_survey_fleet_survey_rejection_survey_transit_layers_short",
             "fleet_survey_fleet_survey_rejection_survey_vehicle_count",
+            "fleet_survey_assistant_revise_survey_run_not_done",
+            "fleet_survey_assistant_summary_survey_run_not_done",
+            "fleet_survey_assistant_survey_run_not_done",
+            "fleet_survey_finished_run_survey_run_not_done",
+            "fleet_survey_finished_run_survey_run_not_found",
+            // The planner's refusal rides in the run's `rejection`.
+            "area_survey_planner_plan_area_survey_mission_too_large",
+            "area_survey_planner_plan_area_survey_mission_too_large_2",
+            "area_survey_planner_plan_area_survey_zero_coverage",
+            "corridor_survey_planner_plan_corridor_survey_corridor_geometry_unsupported",
+            "corridor_survey_planner_plan_corridor_survey_corridor_geometry_unsupported_2",
+            "corridor_survey_planner_plan_corridor_survey_corridor_geometry_unsupported_3",
+            "corridor_survey_planner_plan_corridor_survey_mission_too_large",
+            "corridor_survey_planner_plan_corridor_survey_mission_too_large_2",
+            "errors_mission_profile_altitude_out_of_range",
+            "errors_mission_share_disjoint",
+            "errors_mission_share_too_thin",
         ]
     }
 }

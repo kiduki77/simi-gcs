@@ -405,6 +405,10 @@ impl DomainError for OnboardError {
             "vehicle_fences_upload_vehicle_fences_fence_verification_failed",
             "vehicle_fences_upload_vehicle_fences_no_fences_registered",
             "vehicle_mission_profile_resolve_profile_profile_unsupported_vehicle",
+            "errors_mission_fence_disable_failed",
+            "errors_mission_fence_enable_failed",
+            "errors_mission_fence_unsupported_firmware",
+            "errors_mission_no_fences_registered",
         ]
     }
 }
@@ -422,13 +426,25 @@ mod tests {
     #[test]
     fn every_situation_is_an_ops_row_of_the_table() {
         let table = include_str!("../../../../parity/error_semantics/table.tsv");
+        // The old mission error table also listed the onboard fence refusals.
+        let mission_fence_rows = [
+            "errors_mission_fence_disable_failed",
+            "errors_mission_fence_enable_failed",
+            "errors_mission_fence_unsupported_firmware",
+            "errors_mission_no_fences_registered",
+        ];
         for situation in OnboardError::situations() {
+            let area = if mission_fence_rows.contains(situation) {
+                "mission"
+            } else {
+                "ops"
+            };
             assert!(
                 table.lines().any(|line| {
                     let mut cells = line.split('\t');
-                    cells.next() == Some(situation) && cells.nth(2) == Some("ops")
+                    cells.next() == Some(situation) && cells.nth(2) == Some(area)
                 }),
-                "{situation} is not an ops row of table.tsv"
+                "{situation} is not an {area} row of table.tsv"
             );
         }
     }

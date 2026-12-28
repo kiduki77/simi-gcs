@@ -178,6 +178,10 @@ impl DomainError for AuthError {
             // The old `domain` preference is gone, so the key is refused as
             // an unknown one with `validation_error`.
             "auth_invalid_domain",
+            "auth_dependencies_current_account_pending_password_change_forbidden",
+            "auth_invalid_role",
+            "auth_pending_approval",
+            "auth_rejected",
         ]
     }
 }

@@ -249,7 +249,44 @@ impl DomainError for ControlFailure {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "ai_deploy_already_switched",
+            "ai_deploy_job_finished",
+            "ai_deploy_job_not_finished",
+            "ai_deploy_not_in_rollout",
+            "ai_deploy_not_paired",
+            "ai_deploy_not_staged",
+            "ai_deploy_nothing_to_retry",
+            "ai_deploy_nothing_to_roll_back",
+            "ai_deploy_retry_vehicle_unknown_vehicle",
+            "ai_deploy_rollback_version_mismatch",
+            "ai_deploy_rollout_canceled",
+            "ai_deploy_rollout_not_paused",
+            "ai_deploy_unknown_job",
+            "ai_deploy_unknown_rollout",
+            "ai_deploy_unknown_workload",
+            "vehicle_software_run_finished",
+            "vehicle_software_unknown_run",
+            "ai_deployment_service_abandon_job_job_finished",
+            "ai_deployment_service_activate_job_job_finished",
+            "ai_deployment_service_activate_job_not_staged",
+            "ai_deployment_service_cancel_job_already_switched",
+            "ai_deployment_service_cancel_job_job_finished",
+            "ai_deployment_service_get_job_unknown_job",
+            "ai_deployment_service_get_rollout_unknown_rollout",
+            "ai_deployment_service_resume_rollout_rollout_canceled",
+            "ai_deployment_service_resume_rollout_rollout_not_paused",
+            "ai_deployment_service_retry_vehicle_job_not_finished",
+            "ai_deployment_service_retry_vehicle_not_in_rollout",
+            "ai_deployment_service_retry_vehicle_not_paired",
+            "ai_deployment_service_retry_vehicle_nothing_to_retry",
+            "ai_deployment_service_retry_vehicle_rollout_canceled",
+            "ai_deployment_service_rollback_rollout_nothing_to_roll_back",
+            "ai_deployment_service_rollback_rollout_nothing_to_roll_back_2",
+            "ai_deployment_service_rollback_rollout_nothing_to_roll_back_3",
+            "ai_deployment_service_rollback_rollout_rollback_version_mismatch",
+            "postgres_ai_deployment_store_save_job_job_conflict",
+        ]
     }
 }
 

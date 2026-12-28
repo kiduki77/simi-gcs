@@ -55,7 +55,7 @@ pub struct TrustedKeyAdd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrustError {
+pub(crate) enum TrustError {
     InvalidKeyId,
     InvalidPublicKey,
     KeyExists,
@@ -88,7 +88,14 @@ impl DomainError for TrustError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "drone_release_key_settings_config_write_failed",
+            "drone_release_key_settings_invalid_config",
+            "drone_release_key_settings_invalid_public_key",
+            "drone_release_key_settings_remove_key_unknown_trusted_key",
+            "drone_release_key_settings_trusted_key_exists",
+            "drone_release_key_settings_unknown_trusted_key",
+        ]
     }
 }
 

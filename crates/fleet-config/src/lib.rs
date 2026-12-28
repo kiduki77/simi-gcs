@@ -62,3 +62,13 @@ pub const MIGRATIONS: simi_store::MigrationSet = simi_store::migrations!(
         "0005_work_profiles"
     ]
 );
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<simi_http::ErrorSituations> {
+    vec![
+        simi_http::situations_of::<crate::error::ConfigPushError>(),
+        simi_http::situations_of::<crate::error::ProfileError>(),
+        simi_http::situations_of::<crate::error::RunError>(),
+        simi_http::situations_of::<crate::error::WorkProfileError>(),
+    ]
+}

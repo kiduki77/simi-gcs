@@ -40,7 +40,9 @@ pub use audit::{
     record_local_audit, record_system_audit,
 };
 pub use auth::{Actor, Authenticator, BoxFuture, Role, SESSION_COOKIE, Scope, session_cookie};
-pub use error::{ApiError, DomainError, ErrorEnvelope, HttpError, Params};
+pub use error::{
+    ApiError, DomainError, ErrorEnvelope, ErrorSituations, HttpError, Params, situations_of,
+};
 pub use instant::{CanonicalInstant, canonical_instant};
 pub use openapi::Api;
 pub use origin::origin_allowed;
@@ -79,4 +81,9 @@ impl ApiContext {
             authenticator,
         }
     }
+}
+
+/// Every error type of this crate with its `parity/error_semantics/table.tsv` claims.
+pub fn error_situations() -> Vec<ErrorSituations> {
+    vec![situations_of::<crate::error::HttpError>()]
 }

@@ -353,7 +353,7 @@ fn remove_bundle(seams: &Seams, path: &Path) {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UploadError {
+pub(crate) enum UploadError {
     LengthRequired,
     TooLarge,
     StorageInsufficient { needed_mib: u64, free_mib: u64 },
@@ -407,7 +407,20 @@ impl DomainError for UploadError {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "drone_release_library_invalid_release_bundle",
+            "drone_release_library_release_signature_rejected",
+            "drone_release_library_release_store_write_failed",
+            "drone_release_library_release_version_exists",
+            "drone_release_library_upload_release_drone_release_length_required",
+            "drone_release_library_upload_release_drone_release_too_large",
+            "drone_release_library_upload_release_gcs_storage_insufficient",
+            "drone_release_library_upload_release_invalid_release_bundle",
+            "drone_release_library_add_invalid_release_bundle",
+            "drone_release_library_add_release_signature_rejected",
+            "drone_release_library_add_release_store_write_failed",
+            "drone_release_library_add_release_version_exists",
+        ]
     }
 }
 
@@ -882,7 +895,7 @@ impl SoftwareUpdates {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DeleteRefusal {
+pub(crate) enum DeleteRefusal {
     UnknownRelease,
     /// Open jobs send it, or vehicles report running it.
     InUse {
@@ -926,7 +939,16 @@ impl DomainError for DeleteRefusal {
     }
 
     fn situations() -> &'static [&'static str] {
-        &[]
+        &[
+            "drone_release_library_drone_release_in_use",
+            "drone_release_library_unknown_release",
+            "drone_release_library_delete_drone_release_in_use",
+            "drone_release_library_delete_release_store_write_failed",
+            "drone_release_library_delete_unknown_release",
+            // The installer ships no drone release, so every library entry can be deleted.
+            "drone_release_library_bundled_release_readonly",
+            "drone_release_library_delete_bundled_release_readonly",
+        ]
     }
 }
 
