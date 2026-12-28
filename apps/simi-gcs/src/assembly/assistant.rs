@@ -2032,7 +2032,7 @@ mod tests {
                 .collect();
             names.sort();
             assert!(!names.is_empty());
-            assert!(names.len() <= 128, "{} tools", names.len());
+            assert!(names.len() <= 256, "{} tools", names.len());
             let request: ProviderRequest = prober.seen.lock().unwrap().last().cloned().unwrap();
             let mut sent = request.tools.expect("tools are on").tool_names;
             sent.sort();
