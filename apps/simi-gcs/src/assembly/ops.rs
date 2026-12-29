@@ -2,6 +2,9 @@
 //! their frames into vehicle state, the recorder that keeps the fleet's events, and the alerts and
 //! readiness judged from the fleet.
 
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU16;
 use std::sync::{Arc, OnceLock};
 
 use ops_api::{
@@ -9,7 +12,9 @@ use ops_api::{
     SigningFloors, SigningObservations, SigningTable, Sysid, SystemClock, UnverifiedCause,
     VehicleOrigin, VehicleStates, VerifyReuse, VersionedKey,
 };
-use ops_link::{LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer};
+use ops_link::{
+    DiscoveryInput, LinkBook, LinkManager, LinkStore, ManagerConfig, VehicleLinks, VehicleNamer,
+};
 use ops_mission::safety::VehicleTurns;
 use ops_records::{EventKind, GcsEvent, RecordOrigin, Recorder};
 use ops_vehicle::fence::OnboardFences;
@@ -20,11 +25,11 @@ use ops_vehicle::{
 };
 use simi_http::BoxFuture;
 use simi_store::Store;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::platform::settings::{SectionSettings, Settings, SettingsSection};
 use super::safety::safety_links;
-use crate::config::PortRange;
+use crate::config::{DISCOVERED_LINK_PORT, GcsConfig, PortRange};
 
 #[derive(Clone)]
 pub struct Ops {
@@ -71,23 +76,41 @@ pub struct SigningStart {
     pub floors: SigningFloors,
 }
 
+/// Spec A-25: beacon discovery runs only when `config` turns it on, listening on `ip` and
+/// `config.beacon_port`. The GCS passes the unspecified address, so beacons from any adapter
+/// count; the beacon socket never sends.
+pub async fn vehicle_discovery(
+    config: &GcsConfig,
+    ip: IpAddr,
+) -> io::Result<Option<DiscoveryInput>> {
+    if !config.vehicle_discovery {
+        return Ok(None);
+    }
+    let (beacons, received) = mpsc::channel(64);
+    ops_link::listen_beacons(SocketAddr::new(ip, config.beacon_port), beacons).await?;
+    Ok(Some(DiscoveryInput {
+        beacons: received,
+        link_port: NonZeroU16::new(DISCOVERED_LINK_PORT).expect("the link port is not 0"),
+    }))
+}
+
 impl Ops {
     /// `store` must have `ops_link::MIGRATIONS`, `ops_records::MIGRATIONS` and
     /// `ops_vehicle::fence::MIGRATIONS` applied. Every saved link starts. `names` names vehicles in
-    /// link and onboard fence confirmations.
+    /// link and onboard fence confirmations. `discovery` comes from [`vehicle_discovery`].
     pub async fn start(
         store: Store,
         udp_ports: PortRange,
         names: VehicleNamer,
         signing: SigningStart,
+        discovery: Option<DiscoveryInput>,
     ) -> Result<Ops, ops_link::BookError> {
         let recorder = Recorder::spawn(store.clone());
         let fences = FenceRegistry::open(store.clone());
         let links = LinkStore::new(store.clone());
         let manager = LinkManager::spawn(ManagerConfig {
             stream_rates: links.stream_rates().await?,
-            // Off by default (spec A-25); a setting turns it on later.
-            discovery: None,
+            discovery,
             signing: signing.table,
             signing_floors: signing.floors,
             signing_timestamps: Arc::new(links.clone()),
@@ -383,3 +406,85 @@ impl AltitudeLimit for SettingsAltitudeLimit {
 
 #[cfg(test)]
 mod altitude_tests;
+
+#[cfg(test)]
+mod discovery_tests {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    use ops_link::Beacon;
+    use simi_mavlink::mavlink::dialects::ardupilotmega::{
+        HEARTBEAT_DATA, MavAutopilot, MavMessage, MavType,
+    };
+    use simi_mavlink::mavlink::{self, MavHeader};
+
+    use super::*;
+
+    fn free_udp_port() -> u16 {
+        std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn autopilot_heartbeat(sysid: u8) -> Vec<u8> {
+        let header = MavHeader {
+            system_id: u32::from(sysid),
+            component_id: 1,
+            sequence: 0,
+        };
+        let message = MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+            autopilot: MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavtype: MavType::MAV_TYPE_QUADROTOR,
+            ..HEARTBEAT_DATA::DEFAULT
+        });
+        let mut bytes = Vec::new();
+        mavlink::write_v2_msg(&mut bytes, header, &message).unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn a25_discovery_off_by_default() {
+        let config: GcsConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.vehicle_discovery);
+        assert_eq!(config, GcsConfig::default());
+        let discovery = vehicle_discovery(&config, IpAddr::from(Ipv4Addr::LOCALHOST))
+            .await
+            .unwrap();
+        assert!(discovery.is_none(), "no beacon port opens by default");
+    }
+
+    /// Loopback only, so a test run never asks the OS firewall for an inbound rule.
+    #[tokio::test]
+    async fn a25_discovery_on_reports_beacons_for_the_discovered_link_port() {
+        let config = GcsConfig {
+            vehicle_discovery: true,
+            beacon_port: free_udp_port(),
+            ..GcsConfig::default()
+        };
+        let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let mut discovery = vehicle_discovery(&config, loopback)
+            .await
+            .unwrap()
+            .expect("the config turns discovery on");
+        assert_eq!(discovery.link_port.get(), DISCOVERED_LINK_PORT);
+        let vehicle = tokio::net::UdpSocket::bind((loopback, 0)).await.unwrap();
+        vehicle
+            .send_to(&autopilot_heartbeat(11), (loopback, config.beacon_port))
+            .await
+            .unwrap();
+        let beacon = tokio::time::timeout(Duration::from_secs(3), discovery.beacons.recv())
+            .await
+            .expect("the beacon port reports the beacon")
+            .unwrap();
+        assert_eq!(
+            beacon,
+            Beacon {
+                sysid: Sysid::new(11).unwrap(),
+                host: loopback,
+                signed: None,
+            }
+        );
+    }
+}

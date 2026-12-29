@@ -238,6 +238,7 @@ async fn harness_relaying(relay: Option<Arc<dyn RelayPathPort>>) -> Harness {
         crate::config::GcsConfig::default().mavlink_ports,
         Arc::new(move |sysid| names.name_of(sysid)),
         crate::assembly::ops::SigningStart::default(),
+        None,
     )
     .await
     .unwrap();
