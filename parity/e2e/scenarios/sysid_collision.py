@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 
 import pytest
 from _honesty import accepted, arm, command
+from mission_safety_push import _push
 from multi_vehicle_link import Gcs, _build_gcs, _free_port, _tcp_endpoint
 
 from parity.observer.observer import Observer, mavlink
@@ -295,6 +296,7 @@ def test_two_boards_on_one_sysid_are_blocked_then_released(name, sitl, observer,
         if o1.mode(SYSID) != "LOITER":
             accepted(gcs, SYSID, {"verb": "set_mode", "mode": "LOITER"}, o1)
             _settle("S1 swarm-1 in LOITER", lambda: o1.mode(SYSID), lambda m: m == "LOITER")
+        _push(gcs, SYSID, {}, "rtl")
         _step(started, "S1")
 
         impostor.start()
