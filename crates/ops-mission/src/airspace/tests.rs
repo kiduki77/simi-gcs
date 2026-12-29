@@ -1180,3 +1180,13 @@ async fn a_loiter_of_radius_zero_may_reuse_a_larger_radius_of_the_mission() {
         .await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
 }
+
+/// #137: a stale refresh or delete for a deleted region cannot reach a newer one.
+#[tokio::test]
+async fn a_deleted_spatial_region_id_is_never_given_again() {
+    let kept = kept().await;
+    let first = kept.region(REGION).await;
+    assert!(kept.spatial.delete_region(first).await.unwrap());
+    let next = kept.region(REGION).await;
+    assert!(next > first, "region {next} reused {first}");
+}

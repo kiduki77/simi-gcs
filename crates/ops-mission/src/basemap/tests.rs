@@ -751,6 +751,14 @@ async fn downloads_are_checked_and_run_one_at_a_time() {
     // Cancelling an ended download changes nothing.
     basemap.cancel_download(first.id).await.unwrap();
     basemap.delete_region(first.id).await.unwrap();
+
+    // #137: a stale request for the deleted region cannot reach the next one.
+    let next = basemap
+        .start_download(request("셋", SMALL, &base, 14), "a".into())
+        .await
+        .unwrap();
+    assert!(next.id > first.id, "region {} reused {}", next.id, first.id);
+    ended(&basemap, next.id).await;
 }
 
 #[tokio::test]

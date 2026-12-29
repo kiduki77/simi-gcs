@@ -94,8 +94,11 @@ impl SpatialStore {
         self.store
             .write(Durability::Normal, move |tx| {
                 tx.execute(
-                    "INSERT INTO spatial_regions (name, west, south, east, north, created_by, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    // An id is never given twice (#137).
+                    "INSERT INTO spatial_regions (id, name, west, south, east, north, created_by,
+                     created_at)
+                     VALUES ((SELECT max(coalesce((SELECT max(id) FROM spatial_regions), 0), last_id) + 1 FROM spatial_regions_id_floor),
+                         ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![name, bbox.west, bbox.south, bbox.east, bbox.north, created_by, created_at],
                 )?;
                 Ok(RegionRow {
