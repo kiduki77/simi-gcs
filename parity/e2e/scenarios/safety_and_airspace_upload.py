@@ -39,7 +39,7 @@ import math
 import os
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
 import pytest
@@ -72,6 +72,7 @@ from mission_start_verbs import (
     HANG_GUARD_S,
     MISSION_MODE,
     _audit,
+    _hold_mode,
     _override_ids,
     _rtl_param,
     _safety_names,
@@ -215,15 +216,21 @@ def _new_rows(gcs: Gcs, kind: str, before: list[int]) -> list[dict]:
 class _Held:
     """What a refused upload must leave as it found."""
 
-    mission: tuple[MissionItem, ...]
+    mission: tuple[tuple, ...]
     values: tuple[tuple[str, float | int], ...]
-    rally: tuple[MissionItem, ...]
+    rally: tuple[tuple, ...]
     uploads: tuple[int, ...]
     overrides: tuple[int, ...]
 
 
+def _items(items: list[MissionItem]) -> tuple[tuple, ...]:
+    """Items as plain tuples with NaN as None: NaN never equals itself, and PX4 reports an unset yaw as NaN."""
+    return tuple(tuple(None if isinstance(v, float) and math.isnan(v) else v for v in astuple(item))
+                 for item in items)
+
+
 def _held(gcs: Gcs, op: _Account, obs, sysid: int, names: tuple[str, ...]) -> _Held:
-    return _Held(tuple(obs.mission_items(sysid)), _safety_values(obs, sysid, names), tuple(obs.rally_items(sysid)),
+    return _Held(_items(obs.mission_items(sysid)), _safety_values(obs, sysid, names), _items(obs.rally_items(sysid)),
                  tuple(_uploads(op, sysid)), tuple(_override_ids(gcs)))
 
 
@@ -392,6 +399,7 @@ def test_airspace_and_safety_hold_on_upload(name, sitl, observer, gcs_exe, tmp_p
         # A7. A foreign change blocks the mission mode.
         planned_rtl = obs.param(sysid, rtl)
         foreign = FOREIGN_RTL_M * 100 if rtl == "RTL_ALT" else FOREIGN_RTL_M
+        _hold_mode(gcs, obs, sysid, name)
         mark = time.monotonic()
         _wait(obs, sysid, f"{rtl} {foreign} set by another tool",
               lambda: _set_foreign(stack.observer, sysid, rtl, foreign) or obs.param(sysid, rtl) == foreign)
