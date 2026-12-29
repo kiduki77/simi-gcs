@@ -27,6 +27,7 @@ import io
 import json
 import math
 import shutil
+import subprocess
 import tarfile
 import time
 import urllib.error
@@ -166,7 +167,7 @@ class Logged:
     cut: dict
 
 
-def sortie_files(track: Track, planned: dict, home_ground_m: float) -> Logged:
+def sortie_files(track: Track, planned: dict, wire: list[dict], home_ground_m: float) -> Logged:
     """The drone's log of the flight: channels over the armed window, and a shutter with its photo at
     each planned photo point along a line other than the middle one. The FC clock started a minute
     before the arm."""
@@ -209,18 +210,25 @@ def sortie_files(track: Track, planned: dict, home_ground_m: float) -> Logged:
         for name, v in values.items():
             channels[name].append({"t": gps(epoch_ns, fc), "fc_boot_ns": fc, "v": v})
 
-    events = []
+    waypoints = [w for w in wire if w["command"] == NAV_WAYPOINT]
+    reached_at = passed_in_order(local, fixes, [{"lat_deg": w["x"] / 1e7, "lon_deg": w["y"] / 1e7}
+                                                for w in waypoints], "waypoint")
+    timed = [(t_ns, {"schema_version": 1, "name": "mission.item_reached",
+                     "at": {"t_ns": t_ns - epoch_ns, "domain": "fc_boot", "method": "fc_arrival_bracketed",
+                            "sigma_ns": MS},
+                     "detail": {"seq": w["seq"]}}) for w, t_ns in zip(waypoints, reached_at, strict=True)]
     files: dict[str, tuple[str, bytes]] = {}
     for seq, shutter in enumerate(shutters, start=1):
         photo = f"photos/{seq:04d}.jpg"
-        events.append({"schema_version": 1, "name": "capture.recorded",
-                       "at": {"t_ns": shutter - epoch_ns, "domain": "fc_boot", "method": "px4_camera_trigger",
-                              "sigma_ns": MS},
-                       "detail": {"seq": seq, "pose_final": False}})
-        events.append({"schema_version": 1, "name": "capture.photo_adopted",
-                       "at": {"t_ns": 0, "domain": "companion_monotonic", "method": "unknown", "sigma_ns": None},
-                       "detail": {"file": photo, "image_index": seq, "photo_time_utc_us": None, "seq": seq,
-                                  "lag_ms": 120}})
+        timed.append((shutter, {"schema_version": 1, "name": "capture.recorded",
+                                "at": {"t_ns": shutter - epoch_ns, "domain": "fc_boot",
+                                       "method": "px4_camera_trigger", "sigma_ns": MS},
+                                "detail": {"seq": seq, "pose_final": False}}))
+        timed.append((shutter + 1, {"schema_version": 1, "name": "capture.photo_adopted",
+                                    "at": {"t_ns": 0, "domain": "companion_monotonic", "method": "unknown",
+                                           "sigma_ns": None},
+                                    "detail": {"file": photo, "image_index": seq, "photo_time_utc_us": None,
+                                               "seq": seq, "lag_ms": 120}}))
         # The ISO differs per photo so no two photos share a hash, far below the high-ISO cap.
         files[photo] = ("capture", jpeg((1, 2000), (28, 10), 100 + seq))
     index = {"schema_version": 1, "channels": [],
@@ -229,6 +237,7 @@ def sortie_files(track: Track, planned: dict, home_ground_m: float) -> Logged:
     files["channels/index.json"] = ("channel_index", json.dumps(index).encode())
     for name, samples in channels.items():
         files[f"channels/{name}.jsonl"] = ("channel", jsonl(samples))
+    events = [e for _, e in sorted(timed, key=lambda p: p[0])]
     files["events.jsonl"] = ("events", jsonl(events))
     manifest = {
         "schema_version": 2, "sortie_id": SORTIE, "sysid": track.sysid, "generation": 1, "state": "complete",
@@ -252,6 +261,12 @@ def write_sortie(stack, logged: Logged) -> None:
     in_agent(stack, f"mkdir -p {SHELF}/{SORTIE} && python -c \"{extract}\"", archive.getvalue()).check_returncode()
     in_agent(stack, f"cat > {SHELF}/{SORTIE}/sortie.json && chmod -R a+rwX {SHELF}/{SORTIE}",
              json.dumps(logged.manifest).encode()).check_returncode()
+
+
+def bench_recorder(stack, verb: str) -> None:
+    """The bench's own flight recorder writes the real flight to the shelf as a second sortie."""
+    subprocess.run(["docker", "compose", "-p", stack.project, verb, "record"],
+                   capture_output=True, timeout=120, check=True)
 
 
 def jobs(gcs: Gcs, sysid: int) -> list[dict]:
@@ -477,14 +492,16 @@ def test_a_flown_survey_is_judged_exported_and_imported_alike(name, sitl, observ
         time.sleep(max(0.0, BASELINE_S - (time.monotonic() - paired_at)))
 
         # C2: the survey flies over every line endpoint in order.
+        bench_recorder(stack, "stop")
         track = fly(a, obs, sysid)
+        bench_recorder(stack, "start")
         flown = track.flown()
         endpoints = [p for line in lines_of(planned) for p in (line["from"], line["to"])]
         passed_in_order(Local(flown[0].lat, flown[0].lon), flown, endpoints, "line endpoint")
         steps.done("C2 flown", f"{len(flown)} fixes")
 
         # C3: the drone's log of it lands on the shelf; the landing job takes the judgment files.
-        logged = sortie_files(track, planned, first["home"]["ground_amsl_m"])
+        logged = sortie_files(track, planned, first["wire"], first["home"]["ground_amsl_m"])
         write_sortie(stack, logged)
         landing = landing_job(a, sysid)
         device_id = landing["device_id"]
@@ -584,6 +601,7 @@ def test_a_flown_survey_is_judged_exported_and_imported_alike(name, sitl, observ
                 command(a, sysid, "land")
             obs.wait_until(lambda: not obs.armed(sysid), FLIGHT_S, f"sysid {sysid} landed and disarmed")
         finally:
+            bench_recorder(stack, "start")
             for gcs in (a, b):
                 if gcs is not None:
                     gcs.stop()
