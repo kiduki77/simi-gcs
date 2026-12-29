@@ -487,6 +487,7 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Repeat) => "request_in_flight",
             Self::Issue(IssueError::Busy) => "vehicle_busy",
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).code(),
+            Self::Issue(IssueError::MissionItem(_)) => todo!("#136: mission item codes"),
         }
     }
 
@@ -517,6 +518,7 @@ impl DomainError for CommandError {
             },
             Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).status(),
+            Self::Issue(IssueError::MissionItem(_)) => todo!("#136: mission item status"),
         }
     }
 

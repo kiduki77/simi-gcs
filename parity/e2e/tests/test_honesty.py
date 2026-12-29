@@ -81,6 +81,21 @@ def test_honesty_accepts_a_200_whatever_the_observer_saw():
     assert _verdict(GUIDED, shown, answer=(200, {"confirmed_by": "telemetry"})) is None
 
 
+def test_honesty_accepts_a_mission_item_answer():
+    """#136 R25. A resume answered mission_restarted or mission_item_unconfirmed judged the item the
+    vehicle flies, not its mode: AUTO shown in time does not make the answer dishonest."""
+    auto = _timeline(modes=[(-30.0, "BRAKE"), (1.0, "AUTO")])
+    answers = [
+        (504, {"code": "mission_restarted", "params": {"expected_item": 5, "item": 1}}),
+        (504, {"code": "mission_item_unconfirmed", "params": {"expected_item": 5}}),
+        (504, {"code": "mission_item_unconfirmed", "params": {"expected_item": None}}),
+    ]
+    for body in ({"verb": "continue"}, {"verb": "set_mode", "mode": "AUTO"}):
+        for answer in answers:
+            assert _verdict(body, auto, answer=answer) is None, (body, answer)
+        assert _verdict(body, auto) is not None, f"{body}: a lost ACK AUTO contradicts is still dishonest"
+
+
 def test_honesty_requested_state_per_verb():
     proven = [
         (ARDUPILOT, {"verb": "arm"}, {"armed": [(-30.0, False), (1.0, True)]}, {"armed": [(-30.0, False)]}),

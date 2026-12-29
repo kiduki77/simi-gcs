@@ -1,21 +1,28 @@
-"""An ArduCopter mission_start flies from the mission's first item, whatever MIS_RESTART says (#125).
+"""An ArduCopter mission_start flies from the mission's first item (#125), and a continue flies on
+from the item the mission stopped at or answers that it did not (#136).
 
 ArduCopter 4.5.7 does not read MISSION_START's first item, and with the default MIS_RESTART 0 an
 entry into AUTO resumes where the mission stopped. simi-gcs runs as a real process over one TCP link
 to the stack's mavp2p and sends `{"verb": "mission_start"}` as DO_SET_MISSION_CURRENT(0) and then
-MISSION_START(0, 0). The independent observer, on its own mavp2p output, reads MISSION_CURRENT and
-MISSION_ITEM_REACHED:
+MISSION_START(0, 0). The safety push records MIS_RESTART 0 as a premise, so the start check (C-8)
+refuses every entry into AUTO once another GCS set it to 1. The independent observer, on its own
+mavp2p output, reads MISSION_CURRENT and MISSION_ITEM_REACHED:
 
 - a start to the vehicle flying its mission in AUTO is refused as vehicle_in_mission_mode, and the
   mission goes on where it was;
-- after a pause (BRAKE) past item 4, a start reaches waypoint 2 before any later item, with
-  MIS_RESTART 0 and with MIS_RESTART 1;
-- a start past the first item is refused as invalid_param and the vehicle stays in BRAKE.
+- after a pause (BRAKE) past item 4, a start reaches waypoint 2 before any later item;
+- MIS_RESTART set to 1 after the push refuses a continue and a start as safety_unverified, and the
+  vehicle stays in BRAKE;
+- a start past the first item is refused as invalid_param and the vehicle stays in BRAKE;
+- a continue after a pause flies on from the paused item;
+- a continue to a vehicle whose mission ended in the air flies the mission again from its start
+  (ArduCopter resumes a complete mission from the start), and answers mission_restarted, which the
+  honesty check takes as honest.
 
 pymavlink (sysid 251) uploads the mission, sets DISARM_DELAY to 0 so the vehicle armed on the ground
 never disarms itself while the safety check runs, and sets MIS_RESTART. Each test brings the vehicle
-to its own starting state. At the end the vehicle returns, lands and disarms, and the parameters
-and the link-loss choice go back to what they were.
+to its own starting state. At the end the vehicle returns, lands and disarms, and the parameters,
+the mission and the link-loss choice go back to what they were.
 
 The scenarios share one SITL vehicle and its battery monitor, and the safety push sets a 10 % reserve
 (BATT_LOW_MAH) below which ArduCopter refuses to arm. These flights are long, so they start from a
@@ -32,12 +39,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 import pytest
+from _honesty import dishonest
 from command_basics import _accepted, _arm, _command, _vehicle
 from mission_safety_push import _connect, _push, _upload
 from multi_vehicle_link import Gcs, _build_gcs, _until
 from pad_order_swarm import _set_param
 
-from parity.observer.observer import Observer
+from parity.observer.observer import Observer, Position
 from parity.sitl.cli import selected_stack_names
 
 os.environ.setdefault("MAVLINK20", "1")
@@ -117,12 +125,29 @@ def _set_battery(url: str, sysid: int, percent: int) -> None:
         conn.close()
 
 
+def _mission_ending_at_a_waypoint(home_lat: float, home_lon: float) -> list:
+    """0 home, 1 take off, 2 and 3 waypoints north and north-east of home, and no return: ArduCopter
+    4.5.7 holds over item 3 in AUTO once it reached it, its mission complete."""
+    rel = mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+    north = LEG_M / 111_320.0
+    east = LEG_M / (111_320.0 * math.cos(math.radians(home_lat)))
+    home = (int(home_lat * 1e7), int(home_lon * 1e7))
+    return [
+        (mavlink.MAV_FRAME_GLOBAL_INT, mavlink.MAV_CMD_NAV_WAYPOINT, *home, 0.0),
+        (rel, mavlink.MAV_CMD_NAV_TAKEOFF, *home, ALT_M),
+        (rel, mavlink.MAV_CMD_NAV_WAYPOINT, int((home_lat + north) * 1e7), home[1], ALT_M),
+        (rel, mavlink.MAV_CMD_NAV_WAYPOINT, int((home_lat + north) * 1e7), int((home_lon + east) * 1e7),
+         ALT_M),
+    ]
+
+
 @dataclass
 class Flight:
     obs: Observer
     gcs: Gcs
     sysid: int
     url: str
+    home: Position
 
 
 def _current(f: Flight) -> int | None:
@@ -192,7 +217,7 @@ def flight(name, sitl, tmp_path_factory) -> Iterator[Flight]:
         _connect(gcs, stack)
         # A mission starts only on a vehicle whose safety settings Simi pushed and verified (G4-22).
         _push(gcs, sysid, {}, "rtl")
-        yield Flight(obs, gcs, sysid, stack.observer)
+        yield Flight(obs, gcs, sysid, stack.observer, home)
         _set_param(stack.observer, sysid, "MIS_RESTART", 0)
         if obs.armed(sysid):
             _command(gcs, sysid, {"verb": "rtl"})
@@ -233,17 +258,32 @@ def test_start_after_a_partial_mission_flies_to_the_first_item(name, flight):
     _flies_to_the_first_waypoint(f, sent)
 
 
-@pytest.mark.parametrize("name", STACKS, scope="module")
-def test_start_with_mis_restart_1_flies_to_the_first_item(name, flight):
-    f = flight
+def _refused_after_mis_restart_1(f: Flight, body: dict) -> None:
+    """Another GCS sets MIS_RESTART 1 after the push, to the vehicle paused past item 4: `body` is
+    refused by the start check and the vehicle stays in BRAKE. MIS_RESTART goes back to 0."""
+    _paused_past(f, 4)
     _set_param(f.url, f.sysid, "MIS_RESTART", 1)
     try:
-        _paused_past(f, 4)
         sent = time.monotonic()
-        _accepted(f.gcs, f.sysid, {"verb": "mission_start", "first_item": 1})
-        _flies_to_the_first_waypoint(f, sent)
+        status, answer = _command(f.gcs, f.sysid, body)
+        assert (status, answer.get("code")) == (409, "safety_unverified"), answer
+        assert answer["params"]["cause"] == "differs", answer
+        assert answer["params"]["name"] == "MIS_RESTART", answer
+        time.sleep(WATCH_S)
+        modes = [mode for t, mode in f.obs.timeline(f.sysid).modes if t >= sent]
+        assert modes == [] and f.obs.mode(f.sysid) == "BRAKE", f"left BRAKE: {modes}"
     finally:
         _set_param(f.url, f.sysid, "MIS_RESTART", 0)
+
+
+@pytest.mark.parametrize("name", STACKS, scope="module")
+def test_continue_with_mis_restart_1_is_refused(name, flight):
+    _refused_after_mis_restart_1(flight, {"verb": "continue"})
+
+
+@pytest.mark.parametrize("name", STACKS, scope="module")
+def test_start_with_mis_restart_1_is_refused(name, flight):
+    _refused_after_mis_restart_1(flight, {"verb": "mission_start"})
 
 
 @pytest.mark.parametrize("name", STACKS, scope="module")
@@ -260,3 +300,56 @@ def test_start_past_the_first_item_is_refused(name, flight):
     assert modes == [] and f.obs.mode(f.sysid) == "BRAKE", f"left BRAKE: {modes}"
     moved = {seq for t, seq in f.obs.mission_current(f.sysid) if t >= sent} - {before}
     assert not moved, f"MISSION_CURRENT moved from {before} to {sorted(moved)}"
+
+
+@pytest.mark.parametrize("name", STACKS, scope="module")
+def test_continue_resumes_at_the_paused_item(name, flight):
+    f = flight
+    _paused_past(f, 4)
+    paused = _current(f)
+    sent = time.monotonic()
+    _accepted(f.gcs, f.sysid, {"verb": "continue"}, f.obs)
+
+    def reached() -> list[int]:
+        return [seq for t, seq in f.obs.items_reached_at(f.sysid) if t >= sent]
+
+    f.obs.wait_until(lambda: reached(), FIRST_WAYPOINT_S, "an item reached after the continue")
+    shown = [seq for t, seq in f.obs.mission_current(f.sysid) if t >= sent]
+    assert shown and shown[0] == paused, f"paused at {paused}, then MISSION_CURRENT {shown[:5]}"
+    assert min(shown) >= paused, f"the mission went back from {paused} to {min(shown)}"
+    assert reached()[0] >= paused, f"paused at {paused}, then reached item {reached()[0]}"
+
+
+@pytest.mark.parametrize("name", STACKS, scope="module")
+def test_continue_after_complete_is_mission_restarted(name, flight):
+    f = flight
+    if f.obs.armed(f.sysid) and f.obs.mode(f.sysid) == "AUTO":
+        _accepted(f.gcs, f.sysid, {"verb": "pause"}, f.obs)
+        f.obs.wait_until(lambda: f.obs.mode(f.sysid) == "BRAKE", MODE_S, f"sysid {f.sysid} in BRAKE")
+    items = _mission_ending_at_a_waypoint(f.home.lat, f.home.lon)
+    _upload(f.url, f.sysid, items)
+    try:
+        if not f.obs.armed(f.sysid):
+            _arm(f.gcs, f.obs, f.sysid, ardupilot=True)
+            _until(lambda: _shown_by_server(f, "GUIDED"), MODE_S, "the server shows GUIDED")
+        started = time.monotonic()
+        _accepted(f.gcs, f.sysid, {"verb": "mission_start"})
+        last = len(items) - 1
+        f.obs.wait_until(lambda: any(t >= started and seq == last for t, seq in f.obs.items_reached_at(f.sysid)),
+                         FLY_S, f"sysid {f.sysid} reached its last waypoint {last}")
+        _accepted(f.gcs, f.sysid, {"verb": "set_mode", "mode": "LOITER"}, f.obs)
+        _until(lambda: _shown_by_server(f, "LOITER"), MODE_S, "the server shows LOITER")
+        before = _current(f)
+        body = {"verb": "continue"}
+        sent = time.monotonic()
+        status, answer = _command(f.gcs, f.sysid, body)
+        verdict = dishonest(body, status, answer, f.obs.timeline(f.sysid), sent, time.monotonic())
+        assert verdict is None, verdict
+        assert (status, answer.get("code")) == (504, "mission_restarted"), answer
+        assert answer["params"]["expected_item"] == before, (before, answer)
+        assert answer["params"]["item"] < answer["params"]["expected_item"], answer
+    finally:
+        if f.obs.armed(f.sysid):
+            _command(f.gcs, f.sysid, {"verb": "rtl"})
+        f.obs.wait_until(lambda: not f.obs.armed(f.sysid), LANDED_S, f"sysid {f.sysid} returned, landed and disarmed")
+        _upload(f.url, f.sysid, _mission(f.home.lat, f.home.lon))

@@ -146,6 +146,18 @@ pub enum IssueError {
         stage: StartStage,
         cause: AfterItem,
     },
+    /// #136. An ArduPilot resume of an armed vehicle went out and was answered, but its first
+    /// running MISSION_CURRENT did not show the vehicle flying on from the item it stopped at.
+    MissionItem(MissionItemFault),
+}
+
+/// #136. What the reports after an ArduPilot resume showed about the item it flies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MissionItemFault {
+    /// The first running report showed `shown`, an item before `expected`.
+    Restarted { expected: u16, shown: u16 },
+    /// No running report came inside the window. `None` when no fresh item was known at the send.
+    Unconfirmed { expected: Option<u16> },
 }
 
 /// Which step of a two-step start an error is about.
