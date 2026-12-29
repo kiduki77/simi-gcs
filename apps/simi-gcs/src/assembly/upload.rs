@@ -36,6 +36,7 @@ use simi_http::DomainError;
 use simi_store::Store;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::held_missions::MissionBook;
 use super::models::RegistryFacts;
 use super::ops::Ops;
 use super::upload_gate::{
@@ -212,6 +213,7 @@ struct VehicleUpload {
     manager: LinkManager,
     commander: Commander,
     transfer: Arc<dyn MissionTransfer>,
+    book: MissionBook,
 }
 
 impl UploadVehicle for VehicleUpload {
@@ -310,6 +312,10 @@ impl UploadVehicle for VehicleUpload {
                 .map_err(resume_failure)
         })
     }
+
+    fn mission_recorded(&self, sysid: Sysid) {
+        self.book.mark(sysid);
+    }
 }
 
 /// The mounts the upload gate compares the survey camera with: what each station holds now, the
@@ -407,7 +413,8 @@ pub(crate) struct UploadParts {
     pub companions: Arc<dyn Companions>,
 }
 
-/// The upload's vehicle, gate and shared parts, for its routes and the rehearsal's.
+/// The upload's vehicle, gate and shared parts, for its routes and the rehearsal's. Starts the
+/// held-mission book on the current runtime.
 pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
     UploadApi {
         vehicle: Arc::new(VehicleUpload {
@@ -416,6 +423,7 @@ pub(crate) fn api(ops: &Ops, parts: UploadParts) -> UploadApi {
             manager: ops.manager.clone(),
             commander: ops.commander.clone(),
             transfer: Arc::new(ops.manager.clone()),
+            book: MissionBook::spawn(parts.store.clone(), ops.fleet.clone()),
         }),
         gate: Arc::new(CaptureGate {
             mounts: parts.mounts,

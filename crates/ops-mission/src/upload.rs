@@ -1312,6 +1312,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
             Ok(())
         })
         .await?;
+    api.vehicle.mission_recorded(sysid);
 
     // The last look before anything is sent: still on the ground, on the board that was judged.
     let last = match api.vehicle.state(sysid, Instant::now()) {
@@ -1326,29 +1327,32 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         }
         Ok(_) => Ok(()),
     };
-    if let Err(error) = last {
-        let failure = (error.code(), UploadOnboard::Untouched);
-        return Err(audits.fail(&api.store, id, failure, error).await.into());
-    }
-
-    let sent = api.vehicle.send_mission(sysid, &logical, &held).await;
-    drop(held);
-    match sent {
+    let outcome = match last {
         Err(error) => {
-            let error = UploadError::Transfer(error);
-            let failure = (error.code(), UploadOnboard::from(error_onboard(&error)));
-            Err(audits.fail(&api.store, id, failure, error).await.into())
+            let failure = (error.code(), UploadOnboard::Untouched);
+            Err(audits.fail(&api.store, id, failure, error).await)
         }
         Ok(()) => {
-            audits
-                .finish(&api.store, id, "uploaded", None)
-                .await
-                .map_err(|()| UploadError::RecordFailed { upload_id: id })?;
-            Ok(read_back(&api.store, id)
-                .await
-                .map_err(|_| UploadError::RecordFailed { upload_id: id })?)
+            let sent = api.vehicle.send_mission(sysid, &logical, &held).await;
+            drop(held);
+            match sent {
+                Err(error) => {
+                    let error = UploadError::Transfer(error);
+                    let failure = (error.code(), UploadOnboard::from(error_onboard(&error)));
+                    Err(audits.fail(&api.store, id, failure, error).await)
+                }
+                Ok(()) => audits
+                    .finish(&api.store, id, "uploaded", None)
+                    .await
+                    .map_err(|()| UploadError::RecordFailed { upload_id: id }),
+            }
         }
-    }
+    };
+    api.vehicle.mission_recorded(sysid);
+    outcome?;
+    Ok(read_back(&api.store, id)
+        .await
+        .map_err(|_| UploadError::RecordFailed { upload_id: id })?)
 }
 
 const CLEAR: EventKind = EventKind::setting("ops.mission.clear");
@@ -1369,9 +1373,11 @@ pub(crate) async fn clear(api: &UploadApi, sysid: Sysid, actor: &Actor) -> Resul
         return Err(UploadError::Airborne(state.airborne));
     }
     match api.vehicle.clear_mission(sysid).await {
-        Ok(()) => record_clear(&api.store, actor, sysid, None)
-            .await
-            .map_err(|()| UploadError::ClearedUnrecorded),
+        Ok(()) => {
+            let recorded = record_clear(&api.store, actor, sysid, None).await;
+            api.vehicle.mission_recorded(sysid);
+            recorded.map_err(|()| UploadError::ClearedUnrecorded)
+        }
         Err(error) => {
             let error = UploadError::Transfer(error);
             let failure = (error.code(), UploadOnboard::from(error_onboard(&error)));

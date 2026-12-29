@@ -8,9 +8,10 @@ use std::time::{Instant, SystemTime};
 use ops_api::{
     Altitude, Armed, ArmedBasis, Availabilities, Availability, Battery, BoardId, Breach,
     ClearReason, FenceName, FleetSnapshot, Fresh, Freshness, GimbalPointing, GpsFix, Heading, Home,
-    IdentityState, LandHereWait, LinkEpoch, LinkState, MavlinkFrame, MissionCurrent, PadOrderWait,
-    Pending, Position, PositionBasis, SensorHealth, Source, SourceSwitch, Stamp, SwitchReason,
-    Sysid, TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStatus, Velocity,
+    IdentityState, LandHereWait, LinkEpoch, LinkState, MavlinkFrame, MissionCurrent,
+    MissionProgress, PadOrderWait, Pending, Position, PositionBasis, SensorHealth, Source,
+    SourceSwitch, Stamp, SwitchReason, Sysid, TargetIntel, TelemetrySource, VehicleOrigin,
+    VehicleSnapshot, VehicleStatus, Velocity,
 };
 use simi_mavlink::{Mode, Profile};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -22,6 +23,7 @@ use crate::fence::Fences;
 use crate::fence::breach::{BreachEvent, BreachWatch};
 use crate::fleet::{LinkView, LinkViews, SimRun, SimRuns};
 use crate::fresh::{COMPANION_SILENCE, OFFLINE_AFTER, STALE_AFTER, companion_silent, crossing};
+use crate::mission_progress::{HeldMission, HeldMissions, progress};
 use crate::status::derive_status;
 
 /// Something that happened to a vehicle, for the event recorder and alerts.
@@ -98,7 +100,8 @@ fn companion_reports(telemetry: &DecodedTelemetry) -> bool {
         DecodedTelemetry::Profile(_)
         | DecodedTelemetry::Home(_)
         | DecodedTelemetry::Sensors(_)
-        | DecodedTelemetry::Mission(_) => false,
+        | DecodedTelemetry::Mission(_)
+        | DecodedTelemetry::MissionItemReached { .. } => false,
         DecodedTelemetry::Armed(_)
         | DecodedTelemetry::Mode(_)
         | DecodedTelemetry::CompanionMode(_)
@@ -138,6 +141,13 @@ struct Vehicle {
     sensors: Fresh<SensorHealth>,
     home: Option<Home>,
     mission: Fresh<MissionCurrent>,
+    /// What the upload records say this vehicle holds.
+    held: HeldMission,
+    /// The book changed since the last MISSION_CURRENT, whose seq then belongs to the old
+    /// mission.
+    held_changed: bool,
+    /// The wire seq of the last MISSION_ITEM_REACHED under `held` and this link epoch.
+    reached_seq: Option<u16>,
     target_intel: Option<TargetIntel>,
     run: Option<SimRun>,
     pointing: GimbalPointing,
@@ -150,7 +160,7 @@ struct Vehicle {
 }
 
 impl Vehicle {
-    fn new(sysid: Sysid, link: LinkView, fences: Fences) -> Self {
+    fn new(sysid: Sysid, link: LinkView, fences: Fences, held: HeldMission) -> Self {
         Self {
             sysid,
             link,
@@ -173,6 +183,9 @@ impl Vehicle {
             sensors: Fresh::unknown(),
             home: None,
             mission: Fresh::unknown(),
+            held,
+            held_changed: false,
+            reached_seq: None,
             target_intel: None,
             run: None,
             pointing: GimbalPointing::Unknown,
@@ -251,7 +264,17 @@ impl Vehicle {
             DecodedTelemetry::Gps(gps) => self.gps = Fresh::observed(gps, at),
             DecodedTelemetry::Sensors(sensors) => self.sensors = Fresh::observed(sensors, at),
             DecodedTelemetry::Home(home) => self.home = Some(home),
-            DecodedTelemetry::Mission(mission) => self.mission = Fresh::observed(mission, at),
+            DecodedTelemetry::Mission(mission) => {
+                if self
+                    .reached_seq
+                    .is_some_and(|reached| mission.seq < reached)
+                {
+                    self.reached_seq = None;
+                }
+                self.held_changed = false;
+                self.mission = Fresh::observed(mission, at);
+            }
+            DecodedTelemetry::MissionItemReached { seq } => self.reached_seq = Some(seq),
         }
     }
 
@@ -373,6 +396,7 @@ impl Vehicle {
         let before = trusted_board(&self.link);
         if before.is_some() && before != trusted_board(&view) {
             self.link_epoch = LinkEpoch::fresh();
+            self.reached_seq = None;
         }
         self.link = view;
     }
@@ -397,7 +421,7 @@ impl Vehicle {
             sensors: self.sensors,
             home: self.home,
             mission: self.mission,
-            mission_progress: Fresh::unknown(),
+            mission_progress: self.mission_progress(),
             target_intel: self.target_intel,
             pointing: self.pointing,
             status: self.status,
@@ -412,6 +436,29 @@ impl Vehicle {
 }
 
 impl Vehicle {
+    /// Takes what the book now says this vehicle holds. A different record drops the reached
+    /// item, and the next MISSION_CURRENT is the first one read against it.
+    fn hold(&mut self, held: HeldMission) {
+        if held != self.held {
+            self.held = held;
+            self.held_changed = true;
+            self.reached_seq = None;
+        }
+    }
+
+    /// Stamped with the MISSION_CURRENT it reads, so it is never fresher than that.
+    fn mission_progress(&self) -> Fresh<MissionProgress> {
+        let (Some(current), Some(at)) = (self.mission.value(), self.mission.at()) else {
+            return Fresh::unknown();
+        };
+        let held = if self.held_changed {
+            HeldMission::Unknown
+        } else {
+            self.held
+        };
+        Fresh::observed(progress(self.profile, current, &held, self.reached_seq), at)
+    }
+
     /// Sim exactly while only sim links ever heard the vehicle, whatever run was named for it.
     fn origin(&self) -> VehicleOrigin {
         if !self.link.sim {
@@ -445,6 +492,10 @@ fn view_of(views: &LinkViews, sysid: Sysid) -> Option<LinkView> {
     views.get(&sysid).cloned()
 }
 
+fn held_of(book: &HeldMissions, sysid: Sysid) -> HeldMission {
+    book.get(&sysid).copied().unwrap_or(HeldMission::Unknown)
+}
+
 /// A vehicle heard only from its companion computer, before the link manager lists it.
 const NEVER_SEEN: LinkView = LinkView {
     link: LinkState::NeverSeen,
@@ -471,14 +522,21 @@ pub(crate) async fn run(
     mut inputs: mpsc::Receiver<Input>,
     mut views: watch::Receiver<Arc<LinkViews>>,
     mut runs: watch::Receiver<SimRuns>,
+    mut book: watch::Receiver<HeldMissions>,
     mut fences: watch::Receiver<Fences>,
     outputs: Outputs,
 ) {
     let initial = view_of(&views.borrow_and_update(), sysid).unwrap_or(NEVER_SEEN);
-    let mut vehicle = Vehicle::new(sysid, initial, fences.borrow_and_update().clone());
+    let mut vehicle = Vehicle::new(
+        sysid,
+        initial,
+        fences.borrow_and_update().clone(),
+        held_of(&book.borrow_and_update(), sysid),
+    );
     vehicle.run = runs.borrow_and_update().get(&sysid).cloned();
     let mut views_open = true;
     let mut runs_open = true;
+    let mut book_open = true;
     let mut fences_open = true;
     let mut events = Vec::new();
     loop {
@@ -531,6 +589,10 @@ pub(crate) async fn run(
             changed = runs.changed(), if runs_open => match changed {
                 Ok(()) => vehicle.run = runs.borrow_and_update().get(&sysid).cloned(),
                 Err(_) => runs_open = false,
+            },
+            changed = book.changed(), if book_open => match changed {
+                Ok(()) => vehicle.hold(held_of(&book.borrow_and_update(), sysid)),
+                Err(_) => book_open = false,
             },
             changed = fences.changed(), if fences_open => match changed {
                 Ok(()) => {

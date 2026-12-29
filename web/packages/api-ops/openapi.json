@@ -10255,6 +10255,71 @@
         ],
         "type": "object"
       },
+      "MissionProgressBasis": {
+        "description": "The upload record the numbers rest on, or why there are none.",
+        "oneOf": [
+          {
+            "description": "The `mission_uploads` record `upload_id`, which the vehicle's own count agrees with.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "upload"
+                ],
+                "type": "string"
+              },
+              "upload_id": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "upload_id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/MissionProgressUnknown"
+              }
+            },
+            "required": [
+              "reason",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MissionProgressState": {
+        "enum": [
+          "unknown",
+          "no_mission",
+          "not_started",
+          "active",
+          "paused",
+          "complete"
+        ],
+        "type": "string"
+      },
+      "MissionProgressUnknown": {
+        "enum": [
+          "firmware_unknown",
+          "no_record",
+          "record_unknown",
+          "firmware_mismatch",
+          "count_unreported",
+          "count_mismatch"
+        ],
+        "type": "string"
+      },
       "MissionResumed": {
         "properties": {
           "plan": {
@@ -11455,6 +11520,147 @@
                 },
                 "required": [
                   "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observed_MissionProgress": {
+        "description": "One observed field. Stale from 3 s after `at` (spec A-2).",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "fresh"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Item numbers are 1-based in the upload record's item order, the same on every firmware. They\nare `null` unless `basis` is `upload`.",
+                "properties": {
+                  "basis": {
+                    "$ref": "#/components/schemas/MissionProgressBasis"
+                  },
+                  "current_item": {
+                    "description": "`null` also while the vehicle is at home, before the first item.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reached_item": {
+                    "description": "The item the vehicle last reached in this mission, never one ahead of `current_item`.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "$ref": "#/components/schemas/MissionProgressState"
+                  },
+                  "total_items": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "basis"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "value",
+              "at",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "state": {
+                "enum": [
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "description": "Item numbers are 1-based in the upload record's item order, the same on every firmware. They\nare `null` unless `basis` is `upload`.",
+                "properties": {
+                  "basis": {
+                    "$ref": "#/components/schemas/MissionProgressBasis"
+                  },
+                  "current_item": {
+                    "description": "`null` also while the vehicle is at home, before the first item.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reached_item": {
+                    "description": "The item the vehicle last reached in this mission, never one ahead of `current_item`.",
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "state": {
+                    "$ref": "#/components/schemas/MissionProgressState"
+                  },
+                  "total_items": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "basis"
                 ],
                 "type": "object"
               }
@@ -20961,6 +21167,10 @@
           "mission": {
             "$ref": "#/components/schemas/Observed_MissionCurrent",
             "description": "The mission item flown now. Always sent; optional in the schema only until the web\nfixtures carry it."
+          },
+          "mission_progress": {
+            "$ref": "#/components/schemas/Observed_MissionProgress",
+            "description": "The mission in the item numbers of the upload record it rests on (spec OPS-27), observed\nwith the MISSION_CURRENT it reads. Always sent; optional in the schema only until the web\nfixtures carry it."
           },
           "mode": {
             "$ref": "#/components/schemas/Observed_FlightMode"
