@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::actor::{self, Input, Outputs, VehicleEvent, VehicleEvents};
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged};
 use crate::fence::Fences;
+use crate::mission_progress::{HeldMission, HeldMissions};
 
 const VEHICLE_QUEUE: usize = 1_024;
 const INPUT_QUEUE: usize = 1_024;
@@ -139,6 +140,17 @@ impl Fleet {
             Some(run) => runs.insert(sysid, run.clone()).as_ref() != Some(&run),
             None => runs.remove(&sysid).is_some(),
         });
+    }
+
+    /// Sets what the upload records say `sysid` holds now.
+    pub fn hold_mission(&self, sysid: Sysid, held: HeldMission) {
+        let _ = (sysid, held);
+        todo!("G4-16")
+    }
+
+    /// The book [`Fleet::hold_mission`] writes.
+    pub fn held_missions(&self) -> watch::Receiver<HeldMissions> {
+        todo!("G4-16")
     }
 
     /// Drops the vehicle from the fleet. Only for a vehicle the link manager no longer lists, such

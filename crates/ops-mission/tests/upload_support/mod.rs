@@ -44,7 +44,8 @@ use ops_mission::terrain::{
 use ops_mission::upload::http::{UploadApi, routes};
 use ops_mission::upload::resume::{ResumeStep, ResumeStepFailure, ResumeView, VehicleView};
 use ops_mission::upload::{
-    GateRefusal, HomeFault, HomeReading, StateRefusal, UploadGate, UploadState, UploadVehicle,
+    GateRefusal, HomeFault, HomeReading, MissionAtArm, StateRefusal, UploadGate, UploadState,
+    UploadVehicle, mission_at_arm,
 };
 use ops_mission::vworld::client::{ApiKey, Feature};
 use ops_mission::vworld::layers::{LayerKind, layers_of};
@@ -54,7 +55,7 @@ use ops_mission::{Library, OrderedMission, PlanFences};
 use serde_json::{Value, json};
 use simi_http::{Actor, Api, ApiContext, ApiError, Authenticator};
 use simi_mavlink::{GCS_COMPONENT_ID, GCS_SYSTEM_ID, MissionCodec, MissionKind, Profile, WireItem};
-use simi_store::{Durability, StoreError};
+use simi_store::{Durability, Store, StoreError};
 use tempfile::TempDir;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -252,8 +253,22 @@ pub enum HomeAnswer {
     Fault(HomeFault),
 }
 
+/// What `mission_at_arm(store, sysid, i64::MAX)` read inside one `mission_recorded` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    Uploaded(i64),
+    NoUpload,
+    Unknown,
+    ReadFailed,
+}
+
 pub struct FakeUploads {
     board: Arc<FakeVehicle>,
+    store: Store,
+    /// Each `mission_recorded` call: the sysid, and what the records said inside the call once a
+    /// test asked for that with [`FakeUploads::read_records_when_recorded`].
+    recorded: watch::Sender<Vec<(u8, Option<Recorded>)>>,
+    read_when_recorded: Mutex<bool>,
     airborne: Mutex<Airborne>,
     gps_fix: Mutex<Option<FixType>>,
     refusal: Mutex<Option<StateRefusal>>,
@@ -296,9 +311,12 @@ pub struct FakeUploads {
 }
 
 impl FakeUploads {
-    fn new(board: Arc<FakeVehicle>) -> FakeUploads {
+    fn new(board: Arc<FakeVehicle>, store: Store) -> FakeUploads {
         FakeUploads {
             board,
+            store,
+            recorded: watch::Sender::new(Vec::new()),
+            read_when_recorded: Mutex::new(false),
             airborne: Mutex::new(Airborne::No),
             gps_fix: Mutex::new(None),
             refusal: Mutex::new(None),
@@ -524,6 +542,44 @@ impl FakeUploads {
         let _ = reached.wait_for(|reached| *reached >= count).await;
     }
 
+    /// From now on each `mission_recorded` call reads the records before it returns, so a test
+    /// sees what was committed when the hook fired.
+    pub fn read_records_when_recorded(&self) {
+        *self.read_when_recorded.lock().unwrap() = true;
+    }
+
+    /// Every `mission_recorded` call so far, in order.
+    pub fn recorded(&self) -> Vec<(u8, Option<Recorded>)> {
+        self.recorded.borrow().clone()
+    }
+
+    /// Waits until `count` `mission_recorded` calls were made.
+    pub async fn recorded_reached(&self, count: usize) {
+        let mut recorded = self.recorded.subscribe();
+        let _ = recorded.wait_for(|recorded| recorded.len() >= count).await;
+    }
+
+    /// `mission_at_arm` is async and the hook is not, so the read runs to its end on a thread
+    /// of its own while the hook waits.
+    fn read_records(&self, id: Sysid) -> Recorded {
+        let store = self.store.clone();
+        let read = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime for the read")
+                .block_on(mission_at_arm(&store, id, i64::MAX))
+        })
+        .join()
+        .expect("the read thread");
+        match read {
+            Ok(MissionAtArm::Uploaded(held)) => Recorded::Uploaded(held.id),
+            Ok(MissionAtArm::NoUpload) => Recorded::NoUpload,
+            Ok(MissionAtArm::Unknown) => Recorded::Unknown,
+            Err(_) => Recorded::ReadFailed,
+        }
+    }
+
     fn current(&self) -> (Profile, Option<simi_mavlink::FirmwareVersion>, LinkEpoch) {
         let board = self.board.lock();
         let epoch = self.epoch.lock().unwrap().unwrap_or(board.epoch);
@@ -682,6 +738,13 @@ impl UploadVehicle for FakeUploads {
                     ])
                 })
         })
+    }
+
+    fn mission_recorded(&self, id: Sysid) {
+        let read = *self.read_when_recorded.lock().unwrap();
+        let held = read.then(|| self.read_records(id));
+        self.recorded
+            .send_modify(|recorded| recorded.push((id.get(), held)));
     }
 }
 
@@ -850,7 +913,10 @@ impl UploadRig {
 
     pub async fn new(vehicle: Vehicle, ground: Ground) -> UploadRig {
         let rig = Rig::new(vehicle).await;
-        let uploads = Arc::new(FakeUploads::new(Arc::clone(&rig.vehicle)));
+        let uploads = Arc::new(FakeUploads::new(
+            Arc::clone(&rig.vehicle),
+            rig.store.clone(),
+        ));
         let gate = Arc::new(FakeGate::default());
         let limit = Arc::new(FakeLimit(Mutex::new(Ok(AglLimit::new(LIMIT_M).unwrap()))));
         let library = Library::new(rig.store.clone());

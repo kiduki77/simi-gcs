@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::num::NonZeroU8;
+use std::num::{NonZeroU8, NonZeroU16};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -156,6 +156,57 @@ pub enum MissionState {
     Paused,
     Complete,
 }
+
+/// The mission as the operator planned it: the vehicle's MISSION_CURRENT state, and the item
+/// numbers of the upload record it rests on (spec OPS-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MissionProgress {
+    pub state: MissionState,
+    pub basis: ProgressBasis,
+}
+
+/// Item numbers exist only on a record the vehicle agrees with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProgressBasis {
+    Upload {
+        upload: UploadId,
+        total_items: u16,
+        current_item: Option<ItemNumber>,
+        reached_item: Option<ItemNumber>,
+    },
+    Unknown(ProgressUnknown),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProgressUnknown {
+    FirmwareUnknown,
+    NoRecord,
+    RecordUnknown,
+    FirmwareMismatch,
+    CountUnreported,
+    CountMismatch,
+}
+
+/// A 1-based item number in the upload record's item order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ItemNumber(NonZeroU16);
+
+impl ItemNumber {
+    pub const fn new(value: u16) -> Option<Self> {
+        match NonZeroU16::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
+}
+
+/// The id of a `mission_uploads` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UploadId(pub i64);
 
 /// One battery report. A part the vehicle did not report is `None`, not zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,8 +397,7 @@ pub enum VehicleStatus {
 }
 
 /// One vehicle as the vehicle actor last published it. Immutable; the actor publishes a new one at
-/// the end of each reduce and whenever time alone changes a verdict. Mission progress joins
-/// with the PR that computes it.
+/// the end of each reduce and whenever time alone changes a verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSnapshot {
     pub sysid: Sysid,
@@ -368,6 +418,8 @@ pub struct VehicleSnapshot {
     pub sensors: Fresh<SensorHealth>,
     pub home: Option<Home>,
     pub mission: Fresh<MissionCurrent>,
+    /// Stamped with the MISSION_CURRENT it was computed from.
+    pub mission_progress: Fresh<MissionProgress>,
     pub target_intel: Option<TargetIntel>,
     pub pointing: GimbalPointing,
     pub status: VehicleStatus,
@@ -414,6 +466,7 @@ impl VehicleSnapshot {
             sensors: Fresh::unknown(),
             home: None,
             mission: Fresh::unknown(),
+            mission_progress: Fresh::unknown(),
             target_intel: None,
             pointing: GimbalPointing::Unknown,
             status: VehicleStatus::Unknown,

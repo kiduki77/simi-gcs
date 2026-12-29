@@ -397,6 +397,7 @@ impl Vehicle {
             sensors: self.sensors,
             home: self.home,
             mission: self.mission,
+            mission_progress: Fresh::unknown(),
             target_intel: self.target_intel,
             pointing: self.pointing,
             status: self.status,

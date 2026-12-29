@@ -132,6 +132,10 @@ pub trait UploadVehicle: Send + Sync {
         sysid: Sysid,
         item: u16,
     ) -> BoxFuture<'_, Result<Vec<ResumeStep>, ResumeStepFailure>>;
+
+    /// A `mission_uploads` row of `sysid` changed and is committed: a `sending` insert, its
+    /// outcome, or a mission clear (G4-16).
+    fn mission_recorded(&self, _sysid: Sysid) {}
 }
 
 /// The pre-upload checks of spec appendix C-1 to C-4 (G5-30). A refusal is 409 with its code and
