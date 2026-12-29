@@ -849,10 +849,23 @@ async fn downloads_are_capped() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_reader_is_cut_after_60_s() {
-    let server = server_with(Seams::default()).await;
+    // The clock moves only once every held producer waits on its client: a producer still
+    // reading the file when the clock jumps would start its 60 s after the jump (#179).
+    let (waiting_tx, mut waiting) = tokio::sync::watch::channel(0usize);
+    let server = server_with(Seams {
+        point: Some(Arc::new(move |point| {
+            if matches!(point, Point::DownloadWaiting { .. }) {
+                waiting_tx.send_modify(|count| *count += 1);
+            }
+            Box::pin(async {})
+        })),
+        ..Seams::default()
+    })
+    .await;
     let (sha256, data) = upload_big(&server, 1, 8).await;
     let held = hold_slots(&server, &sha256).await;
     assert_busy(server.download(&sha256, OPERATOR).await).await;
+    waiting.wait_for(|count| *count >= 4).await.unwrap();
 
     tokio::time::advance(Duration::from_secs(59)).await;
     assert_busy(server.download(&sha256, OPERATOR).await).await;

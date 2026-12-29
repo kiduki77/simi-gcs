@@ -20,6 +20,9 @@ pub enum Point {
     /// Download steps 3 and 4 are done (lifecycle read, store state, known-corrupt set); the
     /// slot and the open are next.
     DownloadChecked { sha256: String },
+    /// The producer holds a chunk the client has not made room for; waiting for the client or
+    /// the stall deadline is next.
+    DownloadWaiting { sha256: String },
     /// The producer has read exactly `size` bytes, seen end of file and matched the digest; the
     /// final revocation read is next and the last chunk is still held.
     DownloadFinalCheck { sha256: String },

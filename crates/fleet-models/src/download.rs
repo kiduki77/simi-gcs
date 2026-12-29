@@ -383,6 +383,13 @@ impl Producer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        if self.chunks.capacity() == 0 {
+            self.models
+                .point(Point::DownloadWaiting {
+                    sha256: self.sha256.clone(),
+                })
+                .await;
+        }
         loop {
             let last = last_taken();
             let deadline = last + STALL_LIMIT;
