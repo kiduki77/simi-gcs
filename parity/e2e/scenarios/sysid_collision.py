@@ -24,6 +24,7 @@ fails as a hang past HANG_GUARD_S. The guard is no speed claim. Reused helpers k
 from __future__ import annotations
 
 import math
+import queue
 import secrets
 import shutil
 import subprocess
@@ -37,7 +38,7 @@ from _honesty import accepted, arm, command
 from mission_safety_push import _push
 from multi_vehicle_link import Gcs, _build_gcs, _free_port, _tcp_endpoint
 
-from parity.observer.observer import Observer, mavlink
+from parity.observer.observer import OBSERVER_SYSID, Observer, mavlink
 from parity.sitl.cli import Stack
 
 STACK = "swarm"
@@ -239,6 +240,41 @@ def _armed_shown(obs: Observer, sysid: int, after: float, until: float) -> bool:
     return bool(before and before[-1]) or any(a for t, a in changes if after <= t <= until)
 
 
+def _armed_directly(obs: Observer, sysid: int, armed: bool) -> None:
+    """Sends ARM or DISARM straight to `sysid` on `obs`'s own port until the vehicle accepts it, then
+    waits until `obs` shows it done. Each copy waits for its answer, so none arrives later. An
+    impostor that arms this way would arm on any ARM that reaches it."""
+    what = f"S9 the impostor {'armed' if armed else 'disarmed'} by O2"
+    request = mavlink.MAVLink_command_long_message(
+        sysid, obs._vehicle(sysid).compid, mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1 if armed else 0,
+        0, 0, 0, 0, 0, 0)
+
+    def answer() -> int:
+        with obs._subscription() as inbox:
+            return obs._request(inbox, request, lambda m: m.get_type() == "COMMAND_ACK"
+                                and m.get_srcSystem() == sysid and m.target_system == OBSERVER_SYSID
+                                and m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM, what).result
+
+    _settle(what, answer, lambda result: result == mavlink.MAV_RESULT_ACCEPTED)
+    _settle(what, lambda: obs.armed(sysid), lambda shown: shown == armed)
+
+
+def _armed_next(obs: Observer, sysid: int) -> bool:
+    """Whether `sysid` shows armed in its first HEARTBEAT on `obs` after this call. A board armed
+    before the call shows it there, however soon a later DISARM follows."""
+    def heartbeat(inbox: queue.Queue) -> Any:
+        while not inbox.empty():
+            msg = inbox.get_nowait()
+            if (msg.get_type() == "HEARTBEAT" and msg.get_srcSystem() == sysid
+                    and msg.autopilot == mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA):
+                return msg
+        return None
+
+    with obs._subscription() as inbox:
+        msg = _settle(f"S9 next HEARTBEAT of {sysid} on {obs.url}", lambda: heartbeat(inbox), lambda m: m is not None)
+    return bool(msg.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+
+
 def _metres(a: tuple[float, float], b: tuple[float, float]) -> float:
     lat = math.radians((a[0] + b[0]) / 2)
     dy = (a[0] - b[0]) * 111_320.0
@@ -432,8 +468,11 @@ def test_two_boards_on_one_sysid_are_blocked_then_released(name, sitl, observer,
                 lambda view: kept_on_l1(view) and SYSID in _link_vehicles(view, l2), kept_forbid)
         _settle("S9 identity alert for 11 cleared", lambda: _identity_alerts(gcs, SYSID), lambda alerts: not alerts)
         assert o1.mode(SYSID) == "GUIDED" and not o1.armed(SYSID), "S9: swarm-1 must be disarmed in GUIDED from S7"
+        _armed_directly(o2, SYSID, True)
+        _armed_directly(o2, SYSID, False)
         arm_sent = time.monotonic()
         arm(gcs, o1, SYSID, ardupilot=True)
+        assert not _armed_next(o2, SYSID), "S9: the impostor armed with swarm-1"
         status, body = command(gcs, SYSID, {"verb": "disarm"})
         assert status == 200 or (status == 409 and body["code"] == "already_disarmed"), (status, body)
         _settle("S9 swarm-1 disarmed again", lambda: o1.armed(SYSID), lambda armed: not armed)
