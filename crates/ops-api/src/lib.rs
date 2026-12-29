@@ -46,9 +46,10 @@ pub use safety::{OnboardItem, SafetyVerify, UnverifiedCause, UnverifiedKind, Ver
 pub use time::{Clock, Fresh, Freshness, STALE_AFTER, Stamp, SystemClock};
 pub use vehicle::{
     Airborne, Altitude, Armed, ArmedBasis, Battery, ComponentAddress, FixType, FleetSnapshot,
-    GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, LinkEpoch, MissionCurrent,
-    MissionState, Position, SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid,
-    TargetIntel, TelemetrySource, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus,
+    GimbalPointing, GpsFix, Hdop, Heading, Home, IdentityState, ItemNumber, LinkEpoch,
+    MissionCurrent, MissionProgress, MissionState, Position, ProgressBasis, ProgressUnknown,
+    SensorHealth, SensorState, Source, SourceSwitch, SwitchReason, Sysid, TargetIntel,
+    TelemetrySource, UploadId, VehicleOrigin, VehicleSnapshot, VehicleStates, VehicleStatus,
     Velocity,
 };
 

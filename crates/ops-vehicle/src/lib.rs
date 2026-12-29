@@ -16,6 +16,7 @@ pub mod fence;
 mod fleet;
 pub mod fresh;
 pub mod http;
+pub mod mission_progress;
 pub mod readiness;
 pub mod sequencer;
 pub mod status;
@@ -38,6 +39,7 @@ pub use fence::{FenceRefusal, FenceRegistry, Fences};
 pub use fleet::{
     CompanionQueueFull, Fleet, LinkView, LinkViews, SimRun, SimRuns, telemetry_counts,
 };
+pub use mission_progress::{HeldMission, HeldMissions, progress};
 pub use readiness::{
     Check, Outcome, Readiness, ReadinessCheckPort, ReadinessJudge, ReadinessStatus, Thresholds,
     UnknownCause,

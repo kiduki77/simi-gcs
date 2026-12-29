@@ -10,6 +10,7 @@ mod deploy_feed;
 pub mod detections;
 pub mod field_analysis;
 mod fleet;
+mod held_missions;
 mod in_flight;
 mod links;
 mod missions;
