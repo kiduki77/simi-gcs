@@ -538,6 +538,12 @@ async fn restarted_continue_is_audited_with_sysid() {
         .body(Body::from(r#"{"verb":"continue"}"#))
         .unwrap();
     let response = tokio::spawn(router.oneshot(request));
+    // The audit row opens on the store's writer thread while the paused clock runs on, so the
+    // vehicle keeps reporting its stopped mission until the continue goes out.
+    while link.sent().is_empty() {
+        rig.send(L1, 1, stopped(5));
+        advance(Duration::from_millis(100)).await;
+    }
     answered(&link, 1).await;
     rig.send(L1, 1, running(1));
     settle().await;
