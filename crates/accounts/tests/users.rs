@@ -612,3 +612,43 @@ async fn a_full_queue_drops_new_requests_with_the_same_answer() {
     assert_eq!(pending.len(), 200);
     assert!(!pending.iter().any(|name| name == "late"));
 }
+
+/// #137: a deleted user's or request's id is never given again, so a stale page or a retried
+/// request cannot reach a newer row under the same id.
+#[tokio::test]
+async fn deleted_ids_are_never_given_again() {
+    let (server, admin) = with_admin().await;
+    let router = &server.router;
+
+    let gone = approved(router, &admin, "leaving").await;
+    let delete = call(
+        router,
+        "DELETE",
+        &format!("/api/auth/v1/users/{}", gone.id),
+        HOME,
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert!(delete.status.is_success(), "{:?}", delete.status);
+    let next = approved(router, &admin, "joining").await;
+    assert!(
+        next.id > gone.id,
+        "user {} took the deleted user's id {}",
+        next.id,
+        gone.id
+    );
+
+    sign_up(router, "10.0.0.60:1", form("refused")).await;
+    let refused = directory(router, &admin).await.signup_requests[0].id;
+    let reject = format!("/api/auth/v1/signup-requests/{refused}/reject");
+    let reply = call(router, "POST", &reject, HOME, Some(&admin), None).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    sign_up(router, "10.0.0.61:1", form("stranger")).await;
+    let stranger = directory(router, &admin).await.signup_requests[0].id;
+    assert!(stranger > refused, "the new request took the rejected id");
+    let stale = format!("/api/auth/v1/signup-requests/{refused}/approve");
+    let reply = call(router, "POST", &stale, HOME, Some(&admin), None).await;
+    assert_eq!(reply.envelope().code, "signup_request_not_found");
+    assert_eq!(directory(router, &admin).await.signup_requests.len(), 1);
+}

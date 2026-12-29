@@ -55,6 +55,8 @@ async fn flying() -> Arc<VehicleSnapshot> {
 fn wire(vehicle: &VehicleSnapshot, command: &Command) -> Vec<Outgoing> {
     match frames(vehicle, command, None).unwrap_or_else(|error| panic!("{command:?}: {error:?}")) {
         Frames::One(outgoing) => vec![outgoing],
+        // A message, not a command frame.
+        Frames::Current(_) => vec![],
         Frames::ItemThenStart {
             item: Item::Frame(item),
             start,

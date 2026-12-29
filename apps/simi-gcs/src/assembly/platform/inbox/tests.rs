@@ -1141,7 +1141,10 @@ async fn deleted_users_read_marks_go_with_the_account() {
     );
 
     let next = operator_account(&gcs.http, &gcs.admin, "pilot2").await;
-    assert_eq!(next.id, gcs.operator.id, "the new account reuses the id");
+    assert!(
+        next.id > gcs.operator.id,
+        "the new account never takes the deleted id (#137)"
+    );
     let page = gcs.page(&next, "").await;
     assert_eq!(ids(&page), [id]);
     assert_eq!(notices(&page)[0]["read_at"], Value::Null);

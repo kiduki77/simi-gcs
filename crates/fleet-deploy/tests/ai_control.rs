@@ -410,6 +410,8 @@ async fn cancel_rollout_withdraws_and_cancels() {
     );
     assert_eq!(job_of(&world, &rollout, 4).await.state, JobState::Queued);
 
+    // The agent answers no cancel until the test read the cancel's own write (#239).
+    let cancels = world.agent.hold_cancels();
     let canceling = ok(&world, "POST", &format!("/rollouts/{rollout}/cancel"), None).await;
     assert_eq!(status_word(&canceling), "canceling", "{canceling}");
     let queued = job_of(&world, &rollout, 4).await;
@@ -427,6 +429,7 @@ async fn cancel_rollout_withdraws_and_cancels() {
     assert_eq!(audits.len(), 1, "{audits:?}");
     assert_eq!(audits[0].0["rollout_id"], rollout.as_str());
 
+    cancels.release();
     held.release();
     until_status(&world, &rollout, |status| {
         *status == RolloutStatus::Canceled

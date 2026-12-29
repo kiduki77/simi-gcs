@@ -27,6 +27,10 @@ pub struct GcsConfig {
     pub mavlink_ports: PortRange,
     /// The UDP port vehicle beacons arrive on (G2-08).
     pub beacon_port: u16,
+    /// Beacon discovery (spec A-25, decided 2026-12-08). Off by default: anyone on the LAN can
+    /// beacon any sysid. On, the GCS listens on `beacon_port` and opens a link to
+    /// [`DISCOVERED_LINK_PORT`] on a host after 3 agreeing beacons.
+    pub vehicle_discovery: bool,
     /// `Host` values the server answers besides `localhost`, `127.0.0.1`,
     /// and `[::1]`: this PC's names and LAN addresses. Any other `Host` is
     /// refused, so a page on another site cannot reach the server by
@@ -99,6 +103,7 @@ impl Default for GcsConfig {
                 last: 14849,
             },
             beacon_port: 14549,
+            vehicle_discovery: false,
             hostnames: Vec::new(),
             tls: false,
             web_dir: PathBuf::from("web/apps/gcs/dist"),
@@ -157,10 +162,14 @@ impl TryFrom<RawPortRange> for PortRange {
     }
 }
 
+/// The port a discovered vehicle takes link traffic on (spec A-25).
+pub const DISCOVERED_LINK_PORT: u16 = 14550;
+
 #[derive(Debug)]
 pub enum ConfigError {
     Read(PathBuf, io::Error),
     Parse(PathBuf, serde_json::Error),
+    Invalid(PathBuf, &'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -168,6 +177,7 @@ impl fmt::Display for ConfigError {
         match self {
             ConfigError::Read(path, error) => write!(f, "{}: {error}", path.display()),
             ConfigError::Parse(path, error) => write!(f, "{}: {error}", path.display()),
+            ConfigError::Invalid(path, why) => write!(f, "{}: {why}", path.display()),
         }
     }
 }
@@ -184,7 +194,20 @@ impl GcsConfig {
             }
             Err(error) => return Err(ConfigError::Read(path.to_owned(), error)),
         };
-        serde_json::from_str(&text).map_err(|error| ConfigError::Parse(path.to_owned(), error))
+        let config: GcsConfig = serde_json::from_str(&text)
+            .map_err(|error| ConfigError::Parse(path.to_owned(), error))?;
+        config
+            .check()
+            .map_err(|why| ConfigError::Invalid(path.to_owned(), why))?;
+        Ok(config)
+    }
+
+    /// Spec A-25: the GCS does not start when the beacon port is the discovered link port.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.beacon_port == DISCOVERED_LINK_PORT {
+            return Err("beacon_port must differ from the discovered link port 14550");
+        }
+        Ok(())
     }
 }
 
@@ -204,5 +227,18 @@ mod tests {
             serde_json::from_str::<GcsConfig>(r#"{"mavlink_ports": {"first": 2, "last": 1}}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a25_beacon_port_equal_to_link_port_refuses_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gcs-config.json");
+        std::fs::write(&path, r#"{"beacon_port": 14550}"#).unwrap();
+        assert!(matches!(
+            GcsConfig::load(&path),
+            Err(ConfigError::Invalid(_, _))
+        ));
+        std::fs::write(&path, r#"{"beacon_port": 14551}"#).unwrap();
+        assert_eq!(GcsConfig::load(&path).unwrap().beacon_port, 14551);
     }
 }

@@ -93,7 +93,9 @@ pub(crate) fn insert_first_admin(
         return Err(AuthError::FirstAdminExists);
     }
     tx.execute(
-        "INSERT INTO users (username, password_hash, role, must_change) VALUES (?1, ?2, ?3, 0)",
+        // An id is never given twice (#137).
+        "INSERT INTO users (id, username, password_hash, role, must_change)
+         VALUES ((SELECT max(coalesce((SELECT max(id) FROM users), 0), last_id) + 1 FROM users_id_floor), ?1, ?2, ?3, 0)",
         (username, password_hash, role_column(AccountRole::Admin)),
     )?;
     let created = SessionUser {
@@ -298,8 +300,9 @@ pub(crate) fn queue_signup_request(
         return Ok(None);
     }
     tx.execute(
-        "INSERT INTO signup_requests (username, password_hash, name, organization, contact)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        // An id is never given twice (#137).
+        "INSERT INTO signup_requests (id, username, password_hash, name, organization, contact)
+         VALUES ((SELECT max(coalesce((SELECT max(id) FROM signup_requests), 0), last_id) + 1 FROM signup_requests_id_floor), ?1, ?2, ?3, ?4, ?5)",
         (
             &form.username,
             password_hash,
@@ -315,8 +318,11 @@ pub(crate) fn queue_signup_request(
 /// username taken since the request came is refused, and the request stays.
 pub(crate) fn approve_signup(tx: &Transaction<'_>, request_id: i64) -> Result<User, AuthError> {
     let inserted = tx.execute(
-        "INSERT INTO users (username, password_hash, role, must_change, name, organization, contact)
-         SELECT username, password_hash, 'operator', 0, name, organization, contact
+        // An id is never given twice (#137).
+        "INSERT INTO users (id, username, password_hash, role, must_change, name, organization,
+             contact)
+         SELECT (SELECT max(coalesce((SELECT max(id) FROM users), 0), last_id) + 1 FROM users_id_floor),
+             username, password_hash, 'operator', 0, name, organization, contact
          FROM signup_requests WHERE id = ?1",
         [request_id],
     )?;

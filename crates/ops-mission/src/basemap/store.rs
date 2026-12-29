@@ -10,7 +10,8 @@ use simi_store::{Durability, MigrationSet, Store, StoreError};
 use super::{BasemapRegionStatus, TileId, TileLayer};
 use crate::vworld::Bbox;
 
-pub const MIGRATIONS: MigrationSet = simi_store::migrations!("basemap", ["0001_basemap"]);
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("basemap", ["0001_basemap", "0002_basemap_id_floor"]);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionRow {
@@ -97,9 +98,11 @@ impl TileStore {
                     .collect::<Vec<_>>()
                     .join(",");
                 tx.execute(
-                    "INSERT INTO gcs_regions (name, west, south, east, north, layers, min_zoom,
+                    // An id is never given twice (#137).
+                    "INSERT INTO gcs_regions (id, name, west, south, east, north, layers, min_zoom,
                      max_zoom, status, created_by, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'downloading', ?9, ?10)",
+                     VALUES ((SELECT max(coalesce((SELECT max(id) FROM gcs_regions), 0), last_id) + 1 FROM gcs_regions_id_floor),
+                         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'downloading', ?9, ?10)",
                     params![
                         region.name,
                         region.bbox.west,

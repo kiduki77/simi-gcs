@@ -47,7 +47,8 @@ pub const MIGRATIONS: MigrationSet = simi_store::migrations!(
         "0007_mission_verify",
         "0008_rehearsals",
         "0009_reshoot",
-        "0010_mission_templates"
+        "0010_mission_templates",
+        "0011_spatial_id_floor"
     ]
 );
 

@@ -656,9 +656,9 @@ async fn deleted_users_preferences_go_with_the_account() {
     );
 
     let successor = approved(&server.router, &admin, "copilot", "10.0.0.51:1").await;
-    assert_eq!(
-        successor.id, pilot_id,
-        "precondition: the new account reuses the deleted id"
+    assert!(
+        successor.id > pilot_id,
+        "the new account never takes the deleted id (#137)"
     );
     let cookie = logged_in(&server.router, OTHER_PC, "copilot", PASSWORD).await;
     assert_eq!(prefs(&server, &cookie).await, defaults());

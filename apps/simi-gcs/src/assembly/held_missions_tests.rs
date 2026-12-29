@@ -489,6 +489,7 @@ async fn progress_basis_follows_the_product_hook() {
         crate::config::GcsConfig::default().mavlink_ports,
         Arc::new(|sysid: Sysid| sysid.get().to_string()),
         SigningStart::default(),
+        None,
     )
     .await
     .unwrap();

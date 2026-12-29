@@ -188,6 +188,9 @@ pub struct Commander {
 /// The frames one operator request puts on the wire, first to last.
 enum Frames {
     One(Outgoing),
+    /// A PX4 set_current: one MISSION_SET_CURRENT, which MISSION_CURRENT confirms. PX4 refuses
+    /// DO_SET_MISSION_CURRENT (224) as unsupported (appendix A judgement step 6).
+    Current(ItemNo),
     /// Spec A-11. Moves the vehicle's current mission item, then enters the mission with a frame
     /// that does not move it. `start` goes out only after `item` took, and only while the request
     /// would still be admitted.
@@ -501,6 +504,20 @@ impl Commander {
                     log_download_paused,
                 });
             }
+            Frames::Current(item) => {
+                let Some(ticket) = &ticket else {
+                    unreachable!("a set_current is a flight request, which takes a ticket");
+                };
+                turn.admit(ticket, Rest::Last)?;
+                self.set_current(turn, sysid, item)
+                    .await
+                    .map_err(set_current_alone)?;
+                return Ok(CommandOutcome {
+                    confirmed_by: Confirmation::Ack,
+                    adjusted: validated.adjusted().cloned(),
+                    log_download_paused,
+                });
+            }
         };
         let earlier = match &ticket {
             Some(ticket) => {
@@ -714,7 +731,7 @@ impl Commander {
                 item: item_now,
                 start: start_now,
             }) => item_now.same(item) && start_now.same(&start),
-            Ok(Frames::One(_)) | Err(_) => false,
+            Ok(Frames::One(_) | Frames::Current(_)) | Err(_) => false,
         };
         if !same {
             return Err(AfterItem::Rejected(RejectReason::IdentityUnverified));
@@ -966,6 +983,17 @@ fn went_out(error: SendError) -> bool {
 /// #126, spec A-11. A MISSION_SET_CURRENT the transfer refused. One that touched nothing on the
 /// vehicle names no stage, as a refused item frame does; one that may have reached it names
 /// `set_current`.
+/// A set_current that is the whole request has no start step to be partly sent before.
+fn set_current_alone(error: IssueError) -> IssueError {
+    match error {
+        IssueError::PartlySent {
+            stage: StartStage::SetCurrent,
+            cause: AfterItem::Send(error),
+        } => IssueError::Send(error),
+        other => other,
+    }
+}
+
 fn current_refused(error: MissionError) -> IssueError {
     match error.onboard() {
         Onboard::Untouched => match error {
@@ -1004,7 +1032,8 @@ impl Frames {
                 item: Item::Frame(outgoing),
                 ..
             } => Some(outgoing),
-            Self::ItemThenStart {
+            Self::Current(_)
+            | Self::ItemThenStart {
                 item: Item::Current(_),
                 ..
             } => None,
@@ -1015,13 +1044,19 @@ impl Frames {
 /// The frames of an operator request (spec A-11, #125, #126). A mission start moves the current
 /// item to the first one before it enters the mission: ArduPilot ignores or refuses
 /// MISSION_START's items, so it takes a frame of its own; PX4 refuses that frame and arms on
-/// MISSION_START, so it takes MISSION_SET_CURRENT and then the mission mode. A server's own command
+/// MISSION_START, so it takes MISSION_SET_CURRENT and then the mission mode. A PX4 set_current is
+/// that message alone. A server's own command
 /// uses [`encode`]: one frame, so an internal ArduPilot mission start would need this instead.
 fn frames(
     vehicle: &VehicleSnapshot,
     command: &Command,
     adjusted: Option<&Clamp>,
 ) -> Result<Frames, IssueError> {
+    if let Command::SetCurrent { item } = command
+        && matches!(firmware(vehicle), Ok(Firmware::Px4))
+    {
+        return Ok(Frames::Current(*item));
+    }
     let last = encode(vehicle, command, adjusted)?;
     match command {
         Command::MissionStart { first_item } => match firmware(vehicle)? {

@@ -4,7 +4,7 @@ mod install_token;
 mod logging;
 mod service;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -252,6 +252,7 @@ async fn serve_logged(
         config.mavlink_ports,
         namer(&registry),
         signing,
+        assembly::ops::vehicle_discovery(&config, IpAddr::V4(Ipv4Addr::UNSPECIFIED)).await?,
     )
     .await?;
     let links_since = tokio::time::Instant::now();
@@ -890,6 +891,7 @@ async fn print_openapi() -> Result<(), Error> {
         GcsConfig::default().mavlink_ports,
         namer(&registry),
         SigningStart::default(),
+        None,
     )
     .await?;
     let agent = FleetAgent::open(
