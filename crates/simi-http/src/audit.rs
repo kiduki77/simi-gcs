@@ -18,7 +18,8 @@ use crate::error::{ApiError, HttpError};
 use crate::route::EventKind;
 
 /// The `audit_events` table. Apply it with the other domains' sets.
-pub const MIGRATIONS: MigrationSet = simi_store::migrations!("audit", ["0001_audit_events"]);
+pub const MIGRATIONS: MigrationSet =
+    simi_store::migrations!("audit", ["0001_audit_events", "0002_audit_event_ids"]);
 
 pub(crate) struct AuditRow {
     pub(crate) actor: String,
@@ -235,4 +236,39 @@ pub(crate) fn close(store: &Store, id: i64, result: AuditResult, outcome: Option
             tracing::error!(id, %error, "audit result not written, row stays result_unknown");
         }
     });
+}
+
+#[cfg(test)]
+mod id_tests {
+    use simi_store::{Durability, Store, StoreError};
+
+    /// #137: retention may delete the newest row; the next row still takes a new id, so a backup
+    /// watermark or an exported cursor never names two rows.
+    #[tokio::test]
+    async fn a_pruned_newest_audit_id_is_never_given_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("gcs.db")).unwrap();
+        store.migrate(&[crate::MIGRATIONS]).await.unwrap();
+        let (pruned, next) = store
+            .write(Durability::Normal, |tx| {
+                for _ in 0..3 {
+                    tx.execute(
+                        "INSERT INTO audit_events (at, actor, kind, target, params_json, result)
+                         VALUES ('2020-01-01T00:00:00.000Z', 'a', 'k', 't', '{}', 'accepted')",
+                        [],
+                    )?;
+                }
+                let pruned = super::prune_audit_before(tx, "2030-01-01T00:00:00.000Z", 3, 10)?;
+                tx.execute(
+                    "INSERT INTO audit_events (actor, kind, target, params_json, result)
+                     VALUES ('a', 'k', 't', '{}', 'accepted')",
+                    [],
+                )?;
+                Ok::<_, StoreError>((pruned, tx.last_insert_rowid()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(pruned, 3, "every old row goes, the newest too");
+        assert_eq!(next, 4);
+    }
 }
