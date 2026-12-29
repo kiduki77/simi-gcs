@@ -819,8 +819,9 @@ fn mode_row(profile: Profile, name: &str) -> &'static simi_mavlink::FlightMode {
     profile.mode_table().unwrap().by_name(name).unwrap()
 }
 
-/// #125, S3. ArduCopter goes to a later item only while MIS_RESTART is 0, which the GCS does not
-/// know, so it takes only its first item. The preview is per verb and stays allowed.
+/// #125, S3. ArduCopter goes to a later item only while MIS_RESTART is 0, which may change after
+/// the safety check reads it (#136), so it takes only its first item. The preview is per verb and
+/// stays allowed.
 #[test]
 fn a11_ardupilot_refuses_a_start_past_the_first_item() {
     let paused = Snap::flying().mode(ARDUCOPTER, "BRAKE", Fresh).build();

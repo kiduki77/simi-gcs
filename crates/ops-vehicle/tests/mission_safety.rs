@@ -227,6 +227,8 @@ async fn mission_mode_entries_verify_safety() {
     let rig = Rig::new();
     let pulse = flying(&rig, 1, mavlink_guided()).await;
     let link = FakeControl::default();
+    let _mission = rig.mission_reports(&link, 1, 5);
+    settle().await;
     let safety = FakeSafety::default();
     let commander = commander_safety(&rig, &link, None, &safety);
 
@@ -327,6 +329,8 @@ async fn operator_commands_always_verify_fresh() {
     let rig = Rig::new();
     let _pulse = flying(&rig, 1, BRAKE).await;
     let link = FakeControl::default();
+    let _mission = rig.mission_reports(&link, 1, 5);
+    settle().await;
     let safety = FakeSafety::default();
     let commander = commander_safety(&rig, &link, None, &safety);
     operator(&commander, 1, Command::Continue).await.unwrap();
@@ -480,6 +484,8 @@ async fn operator_command_releases_refused_member() {
         rig.send(L1, 1, report(36.0));
         settle().await;
         assert_eq!(resume_refused(&rig, 2), Some(UnverifiedKind::NeverPushed));
+        let _mission = rig.mission_reports(&link, 2, 5);
+        settle().await;
 
         let label = format!("{release:?}");
         operator(&commander, 2, release)

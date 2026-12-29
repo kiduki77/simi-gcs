@@ -83,9 +83,10 @@
 
 - 규칙: 임무 안전 설정(MIS-38)이 있는 업로드는 안전 파라미터, 집결점, 온보드 펜스를 임무보다 먼저 올리고, 끝난 뒤 모두 다시 읽어 대조한다. 하나라도 다르면 업로드는 실패 `safety_not_verified { item, wanted, read }`다. 안전 설정을 다 올리지 못하면 임무를 보내지 않는다.
 - 링크 손실 값도 대조한다(사용자 결정 2026-12-09). GCS 링크만 끊기면 임무를 계속하고, RC가 끊기면 혼자든 GCS 링크와 함께든 RTL이다. ArduPilot `FS_OPTIONS` bit1 켬·bit0 끔, `FS_THR_ENABLE`=RTL, `FS_GCS_ENABLE` 켬. PX4 `COM_DLL_EXCEPT`에 mission 포함, `NAV_RCL_ACT`=RTL, `COM_RCL_EXCEPT`에 mission 제외. 비트 마스크는 정한 비트만 대조한다.
+- 재개 위치 전제도 대조한다(#136). ArduCopter `MIS_RESTART`는 0만 받는다. 1이면 preview와 업로드가 409 `safety_param_unsupported { param, value }`, 목록에 없으면 409 `safety_param_missing { field: mission_restart }`다. 업로드 뒤 바뀌면 임무에 들어가는 명령의 대조가 409 `safety_unverified { cause: differs, name: MIS_RESTART }`로 막는다. PX4는 읽지 않는다.
 - 쓰기는 `ArmedGuard(MissionSafetyPush)`를 지난다(부록 B). 시동 중이거나 시동 상태를 모르면 409 `maintenance_blocked`다.
 - 이유: 쓴 값을 읽어 보지 않으면 기체가 어떤 복귀 고도와 페일세이프로 나는지 알 수 없다.
-- 시험: `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`, `c8_link_loss_values_read_back`
+- 시험: `c8_safety_readback_mismatch_fails_upload`, `c8_safety_push_skips_equal_values`, `c8_mission_not_sent_after_safety_failure`, `c8_link_loss_values_read_back`, `safety_mis_restart.rs`의 `mis_restart_one_refuses_push`, `mis_restart_missing_refuses_push`, `mis_restart_change_fails_the_start_check`
 - PR: G4-09(올리기 함수는 G4-22)
 
 ### C-9 고도 상한(`altitude_above_limit`)

@@ -458,6 +458,8 @@ async fn ambiguous_then(
     let pulse = pulsing(&rig, before).await;
     run_for(Duration::from_millis(100)).await;
     let link = FakeControl::default();
+    let _mission = rig.mission_reports(&link, 1, 5);
+    settle().await;
     link.answer(Some(Err(SendError::AckAmbiguous)));
     let task = issue_later(&commander(&rig, &link, None), command);
     run_for(Duration::from_millis(400)).await;
