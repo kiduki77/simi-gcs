@@ -12,9 +12,11 @@ The scenarios share one SITL vehicle and its battery, and ArduCopter refuses to 
 reserve the safety push sets. The flight starts from a full battery and leaves the charge it found,
 as `mission_start_first_item.py` does.
 
-On PX4 the same upload, never flown, rests on the record too: progress shows numbers only while
-MISSION_CURRENT.total equals the record's item count, so this checks the design's count premise
-for PX4, whose wire has no home item.
+On PX4 (G4-17 F1) the same hop flies too: armed in LOITER with the stack's virtual RC and started
+from the takeoff's wire seq. PX4's wire has no home item, so `total_items` is the record's whole
+`wire` and the reached item is the last MISSION_ITEM_REACHED seq + 1. Its waits end at a named
+state and fail at once when the vehicle disarms, lands or leaves the mission mode;
+`HANG_GUARD_S` only stops a stalled run.
 
 Moved from the old GCS's tests/e2e/test_mission_flight_loop.py.
 """
@@ -22,10 +24,11 @@ Moved from the old GCS's tests/e2e/test_mission_flight_loop.py.
 from __future__ import annotations
 
 import pytest
-from command_basics import _accepted, _arm, _vehicle, gcs_exe  # noqa: F401
+from command_basics import _accepted, _arm, _command, _vehicle, gcs_exe  # noqa: F401
 from mission_roundtrip import _connect, _hop, _save, _upload_when_ready
-from mission_safety_push import _land_and_disarm
+from mission_safety_push import _arm_retrying, _land_and_disarm
 from mission_start_first_item import _battery_percent, _set_battery
+from mission_start_verbs import RETURN_MODES, _flight_fault, _hold_mode, _seqs, _start, _wait
 from multi_vehicle_link import Gcs, _until
 
 from parity.sitl.cli import selected_stack_names
@@ -102,14 +105,57 @@ def test_mission_progress_follows_the_upload_record(name, sitl, observer, gcs_ex
 
 
 @pytest.mark.parametrize("name", PX4)
-def test_px4_count_matches_the_record(name, sitl, observer, gcs_exe, tmp_path):  # noqa: F811
+def test_px4_mission_progress_follows_the_upload_record(name, sitl, observer, virtual_rc, gcs_exe,  # noqa: F811
+                                                        tmp_path):
     stack = sitl(name)
     obs = observer(stack)
+    assert virtual_rc(stack).streaming, "the vehicle arms with RC present"
     sysid = stack.sysids[0]
+    flying = frozenset({"MISSION"})
     gcs = Gcs(gcs_exe, tmp_path)
     try:
         assert _connect(gcs, stack) == sysid
-        _, items = _uploaded_hop(gcs, obs, sysid, len)
-        print(f"{name}: MISSION_CURRENT.total matches the record's {items} items")
+        _hold_mode(gcs, obs, sysid, name)
+        home = obs.position(sysid)
+        record = _upload_when_ready(gcs, sysid, _save(gcs, _hop("progress hop", home.lat, home.lon)))
+        assert record["outcome"] == {"state": "uploaded"}, record["outcome"]
+        basis = {"kind": "upload", "upload_id": record["id"]}
+        items = len(record["wire"])
+        takeoff, *_ = _seqs(record["wire"])
+        _wait(obs, sysid, f"progress on upload {record['id']}",
+              lambda: (_progress(gcs, sysid) or {}).get("basis") == basis)
+
+        reached_before = len(obs.items_reached(sysid))
+        _arm_retrying(gcs, obs, sysid)
+        _start(gcs, obs, sysid, name, {"verb": "mission_start", "first_item": takeoff})
+        _wait(obs, sysid, "entering MISSION", lambda: obs.mode(sysid) == "MISSION",
+              lambda: _flight_fault(obs, sysid, frozenset({"LOITER", "MISSION"}), airborne=False))
+
+        def at_item_2() -> bool:
+            progress = _progress(gcs, sysid) or {}
+            return progress.get("basis") == basis and (progress.get("current_item") or 0) >= 2
+
+        _wait(obs, sysid, "current item 2 or later", at_item_2,
+              lambda: _flight_fault(obs, sysid, flying, airborne=False))
+
+        def reached_matches() -> bool:
+            progress = _progress(gcs, sysid) or {}
+            heard = obs.items_reached(sysid)[reached_before:]
+            return bool(heard) and progress.get("reached_item") == heard[-1] + 1
+
+        _wait(obs, sysid, "reached item equal to the observer's last reached seq + 1", reached_matches,
+              lambda: _flight_fault(obs, sysid, flying))
+        progress = _progress(gcs, sysid)
+        assert progress["basis"] == basis and progress["total_items"] == items, progress
+        assert progress["reached_item"] <= progress["current_item"], progress
+        print(f"F1 {name}: item {progress['current_item']} of {items}, reached {progress['reached_item']}")
+
+        _accepted(gcs, sysid, {"verb": "rtl"}, obs)
+        _wait(obs, sysid, "returning, landing and disarming", lambda: not obs.armed(sysid),
+              lambda: None if obs.mode(sysid) in RETURN_MODES[name] else f"left the return in {obs.mode(sysid)}")
     finally:
-        gcs.stop()
+        try:
+            _land_and_disarm(gcs, obs, sysid)
+            _command(gcs, sysid, {"verb": "set_mode", "mode": "LOITER"})
+        finally:
+            gcs.stop()
