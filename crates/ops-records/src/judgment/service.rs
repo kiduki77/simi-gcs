@@ -41,7 +41,7 @@ use crate::clearance::SortieTerrain;
 use crate::index::{self, Archive, DeviceId, IndexedSortie, SortieId, SortieKey, SortieKeyRef};
 
 /// Raise it whenever the engine answers differently for the same inputs.
-pub const JUDGMENT_ENGINE_VERSION: &str = "1";
+pub const JUDGMENT_ENGINE_VERSION: &str = "2";
 /// How long a request waits for a computation before it answers `pending`. The web client gives
 /// up at 10 s; the stream message replaces polling.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(3);

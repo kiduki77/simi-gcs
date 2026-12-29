@@ -2,10 +2,11 @@
 //! the capture records place at each, the flown path, battery and GNSS channels, the plan the
 //! sortie flew and the camera it carried, and the terrain under it.
 //!
-//! An own sortie's shutters are placed the way the capture join places a photo's shutter. An
-//! imported sortie's are read from the capture records the archive carried, verbatim, and nothing
-//! is joined again. A value the files do not hold stays unknown: no default camera, no pose at
-//! 0/0, no number that is not finite.
+//! Every shutter is placed the way the capture join places a photo's shutter. An imported sortie's
+//! capture records then lay what the exporter's join decided over their shutters, verbatim: the
+//! time, position and attitude. The channels stay the source of every raw measurement no record
+//! holds, such as the height above home and the GNSS quality. A value the files do not hold stays
+//! unknown: no default camera, no pose at 0/0, no number that is not finite.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use catalog_api::{CameraSpec, PartDetail, PartSpec};
 use record_api::capture::{
     CaptureProfileTag, CaptureRecord, GimbalFrame as RecordGimbalFrame, MeasuredAttitude,
-    MeasuredPosition, PositionFix, TriggerSource,
+    MeasuredPosition, TriggerSource,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -495,17 +496,6 @@ fn gnss_of(values: &Map<String, Value>) -> GnssFix {
     }
 }
 
-fn record_fix(fix: PositionFix) -> Option<GnssFixType> {
-    match fix {
-        PositionFix::RtkFixed => Some(GnssFixType::RtkFixed),
-        PositionFix::RtkFloat => Some(GnssFixType::RtkFloat),
-        PositionFix::Dgps => Some(GnssFixType::Dgps),
-        PositionFix::Gnss3d => Some(GnssFixType::ThreeD),
-        PositionFix::Degraded => Some(GnssFixType::TwoD),
-        PositionFix::Unknown => None,
-    }
-}
-
 /// Where a shutter was and when, as the source places it.
 struct Placed {
     at_ns: Option<i64>,
@@ -583,34 +573,47 @@ pub(crate) fn material(member: &Member) -> Read {
         .collect();
     let events = events.unwrap_or_default();
     let mut world_capture = false;
-    let mut placed: BTreeMap<u32, Placed> = BTreeMap::new();
     let mut gimbal_measured = gimbal_file;
-    match &member.source {
+    let (anchors, flown_upload_id) = match &member.source {
         Source::Own {
             anchors, upload, ..
-        } => {
-            let input = JoinInput {
-                sortie: held.clone(),
-                dir: dir.clone(),
-                cameras: Vec::new(),
-                anchors: anchors.clone(),
-                flown_upload_id: upload.upload_id,
-            };
-            if let Ok((shutters, gimbal)) = capture_join::place_shutters(&input) {
-                gimbal_measured = gimbal;
-                for (seq, shutter) in shutters {
-                    placed.insert(seq, own_placed(&shutter));
+        } => (anchors.clone(), upload.upload_id),
+        Source::Imported(_) => (Vec::new(), None),
+    };
+    let input = JoinInput {
+        sortie: held.clone(),
+        dir: dir.clone(),
+        cameras: Vec::new(),
+        anchors,
+        flown_upload_id,
+    };
+    let channel = match capture_join::place_shutters(&input) {
+        Ok((shutters, gimbal)) => {
+            gimbal_measured = gimbal;
+            shutters
+        }
+        Err(_) => BTreeMap::new(),
+    };
+    let mut placed: BTreeMap<u32, Placed> = channel
+        .iter()
+        .map(|(seq, shutter)| (*seq, own_placed(shutter)))
+        .collect();
+    if let Source::Imported(stored) = &member.source {
+        match &stored.captures {
+            StoredCaptures::Absent => {}
+            StoredCaptures::Unreadable => {
+                for place in placed.values_mut() {
+                    place.pose = None;
                 }
             }
-        }
-        Source::Imported(stored) => {
-            if let StoredCaptures::Records(records) = &stored.captures {
+            StoredCaptures::Records(records) => {
                 world_capture = records.iter().any(|record| {
                     matches!(
                         record.profile,
                         Some(CaptureProfileTag::Orbit | CaptureProfileTag::Facade)
                     )
                 });
+                let mut laid = BTreeSet::new();
                 for record in records {
                     let seq = match record.trigger {
                         TriggerSource::CameraFeedback { fc_seq } => Some(fc_seq),
@@ -618,11 +621,19 @@ pub(crate) fn material(member: &Member) -> Read {
                         TriggerSource::ExifOnly => None,
                     }
                     .or_else(|| events.adopted.get(&record.image.name).copied().flatten());
-                    if let Some(seq) = seq {
-                        placed
-                            .entry(seq)
-                            .or_insert_with(|| imported_placed(record, arm_alt_amsl_m));
+                    let Some(seq) = seq else {
+                        continue;
+                    };
+                    if !laid.insert(seq) {
+                        continue;
                     }
+                    let alt_rel_m = channel.get(&seq).and_then(|shutter| shutter.alt_rel_m);
+                    let place = placed.entry(seq).or_insert(Placed {
+                        at_ns: None,
+                        pose: None,
+                        gnss: None,
+                    });
+                    lay_record(place, record, alt_rel_m);
                 }
             }
         }
@@ -683,24 +694,17 @@ fn own_placed(shutter: &PlacedShutter) -> Placed {
     }
 }
 
-/// A record's place. The record holds no height above home; it is the GNSS altitude above the
-/// arming one.
-fn imported_placed(record: &CaptureRecord, arm_alt_amsl_m: Option<f64>) -> Placed {
-    let pose = record.position.as_ref().and_then(|position| {
-        let alt_rel_m = arm_alt_amsl_m.map(|arm| position.alt_amsl_m - arm);
-        shutter_pose(position, alt_rel_m, record.attitude.as_ref())
-    });
-    Placed {
-        at_ns: record.time.map(|time| time.utc_ns),
-        pose,
-        gnss: record.position.as_ref().map(|position| GnssFix {
-            fix_type: record_fix(position.fix),
-            h_acc_m: None,
-            v_acc_m: None,
-            satellites: None,
-            hdop: None,
-        }),
+/// Lays a record over its shutter's channel placement. The record holds the time, position and
+/// attitude the exporter's join decided, but no height above home and no GNSS quality, so those
+/// stay the channels'.
+fn lay_record(place: &mut Placed, record: &CaptureRecord, alt_rel_m: Option<f64>) {
+    if let Some(time) = record.time {
+        place.at_ns = Some(time.utc_ns);
     }
+    place.pose = record
+        .position
+        .as_ref()
+        .and_then(|position| shutter_pose(position, alt_rel_m, record.attitude.as_ref()));
 }
 
 /// Every shutter of the log, in shutter number order, numbered from 1. A shutter no clock places
