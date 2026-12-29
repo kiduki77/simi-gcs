@@ -8,6 +8,10 @@ reports. The current item reaches 2 or more, and the reached item equals the las
 MISSION_ITEM_REACHED seq that the independent observer heard on its own mavp2p output, because
 ArduPilot numbers the record's items from seq 1. The vehicle returns, lands and disarms.
 
+On PX4 the same upload, never flown, rests on the record too: progress shows numbers only while
+MISSION_CURRENT.total equals the record's item count, so this checks the design's count premise
+for PX4, whose wire has no home item.
+
 Moved from the old GCS's tests/e2e/test_mission_flight_loop.py.
 """
 
@@ -22,6 +26,7 @@ from multi_vehicle_link import Gcs, _until
 from parity.sitl.cli import selected_stack_names
 
 STACKS = [n for n in selected_stack_names() if n == "ardupilot"]
+PX4 = [n for n in selected_stack_names() if n == "px4"]
 # Takeoff, a 100 m leg and the first waypoint, with room for CI load.
 PROGRESS_S = 240.0
 LANDED_S = 300.0
@@ -33,22 +38,29 @@ def _progress(gcs: Gcs, sysid: int) -> dict | None:
     return shown.get("value") if shown.get("state") == "fresh" else None
 
 
+def _uploaded_hop(gcs: Gcs, obs, sysid: int, items_of) -> tuple[dict, int]:
+    """Uploads a hop and waits until progress rests on its record. `items_of` gives the record's
+    item count from its wire."""
+    home = obs.position(sysid)
+    record = _upload_when_ready(gcs, sysid, _save(gcs, _hop("progress hop", home.lat, home.lon)))
+    assert record["outcome"] == {"state": "uploaded"}, record["outcome"]
+    items = items_of(record["wire"])
+    basis = {"kind": "upload", "upload_id": record["id"]}
+    _until(lambda: (_progress(gcs, sysid) or {}).get("basis") == basis, PROGRESS_S,
+           f"progress on upload {record['id']}: {_progress(gcs, sysid)}")
+    assert _progress(gcs, sysid)["total_items"] == items, _progress(gcs, sysid)
+    return basis, items
+
+
 @pytest.mark.parametrize("name", STACKS)
 def test_mission_progress_follows_the_upload_record(name, sitl, observer, gcs_exe, tmp_path):  # noqa: F811
     stack = sitl(name)
     obs = observer(stack)
     sysid = stack.sysids[0]
-    home = obs.position(sysid)
     gcs = Gcs(gcs_exe, tmp_path)
     try:
         assert _connect(gcs, stack) == sysid
-        record = _upload_when_ready(gcs, sysid, _save(gcs, _hop("progress hop", home.lat, home.lon)))
-        assert record["outcome"] == {"state": "uploaded"}, record["outcome"]
-        items = len(record["wire"]) - 1
-        basis = {"kind": "upload", "upload_id": record["id"]}
-        _until(lambda: (_progress(gcs, sysid) or {}).get("basis") == basis, PROGRESS_S,
-               f"progress on upload {record['id']}: {_progress(gcs, sysid)}")
-        assert _progress(gcs, sysid)["total_items"] == items, _progress(gcs, sysid)
+        basis, items = _uploaded_hop(gcs, obs, sysid, lambda wire: len(wire) - 1)
 
         reached_before = len(obs.items_reached(sysid))
         _arm(gcs, obs, sysid, ardupilot=True)
@@ -79,3 +91,17 @@ def test_mission_progress_follows_the_upload_record(name, sitl, observer, gcs_ex
             _land_and_disarm(gcs, obs, sysid)
         finally:
             gcs.stop()
+
+
+@pytest.mark.parametrize("name", PX4)
+def test_px4_count_matches_the_record(name, sitl, observer, gcs_exe, tmp_path):  # noqa: F811
+    stack = sitl(name)
+    obs = observer(stack)
+    sysid = stack.sysids[0]
+    gcs = Gcs(gcs_exe, tmp_path)
+    try:
+        assert _connect(gcs, stack) == sysid
+        _, items = _uploaded_hop(gcs, obs, sysid, len)
+        print(f"{name}: MISSION_CURRENT.total matches the record's {items} items")
+    finally:
+        gcs.stop()
