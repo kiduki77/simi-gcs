@@ -430,7 +430,18 @@ pub struct FakeAgent {
     hook: Mutex<Option<Hook>>,
     hold: Mutex<Option<Hold>>,
     send_hold: Mutex<Option<Hold>>,
+    /// While set and not yet open, every cancel waits after it was recorded.
+    cancel_gate: Mutex<Option<watch::Receiver<bool>>>,
     next_job: Mutex<u32>,
+}
+
+/// Cancels held at the agent until [`HeldCancels::release`].
+pub struct HeldCancels(watch::Sender<bool>);
+
+impl HeldCancels {
+    pub fn release(&self) {
+        let _ = self.0.send(true);
+    }
 }
 
 fn status(job: &AgentJob) -> DeployJobStatus {
@@ -561,6 +572,14 @@ impl FakeAgent {
             entered,
             release: Some(release),
         }
+    }
+
+    /// Holds every cancel at the agent, after it was recorded and before it is answered, until
+    /// released. Once released each is answered as the agent then stands.
+    pub fn hold_cancels(&self) -> HeldCancels {
+        let (open, gate) = watch::channel(false);
+        *self.cancel_gate.lock().unwrap() = Some(gate);
+        HeldCancels(open)
     }
 
     /// Holds the next submit or rollback to `id` at the agent, after it was recorded and
@@ -915,7 +934,18 @@ impl FakeAgent {
             sysid: id,
             job_id: job_id.to_owned(),
         });
-        let answer = self.with(id, |vehicle| {
+        let gate = self.cancel_gate.lock().unwrap().clone();
+        let job_id = job_id.to_owned();
+        Box::pin(async move {
+            if let Some(mut gate) = gate {
+                let _ = gate.wait_for(|open| *open).await;
+            }
+            self.cancel_now(id, &job_id)
+        })
+    }
+
+    fn cancel_now(&self, id: u8, job_id: &str) -> Result<(), AgentError> {
+        self.with(id, |vehicle| {
             match vehicle.cancel {
                 CancelAnswer::Agent => {}
                 CancelAnswer::Unreachable => return Err(AgentError::Unreachable),
@@ -938,8 +968,7 @@ impl FakeAgent {
             }
             job.state = "canceled".to_owned();
             Ok(())
-        });
-        Box::pin(async move { answer })
+        })
     }
 }
 
