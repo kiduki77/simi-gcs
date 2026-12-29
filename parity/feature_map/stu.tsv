@@ -1,36 +1,36 @@
-STU-01	GET	/api/v1/part-kinds
-STU-02	GET	/api/v1/parts
-STU-02	GET	/api/v1/parts/{part_id}
-STU-03	POST	/api/v1/parts
-STU-03	DELETE	/api/v1/parts/{part_id}
-STU-04	GET	/api/v1/parts/{part_id}/versions
-STU-04	POST	/api/v1/parts/{part_id}/versions
-STU-05	POST	/api/v1/parts/{part_id}/switch-to-catalog
-STU-06	GET	/api/v1/parts/{part_id}/photos
-STU-06	POST	/api/v1/parts/{part_id}/photos
-STU-06	PUT	/api/v1/parts/{part_id}/photos/{photo_id}
-STU-06	DELETE	/api/v1/parts/{part_id}/photos/{photo_id}
-STU-06	GET	/api/v1/parts/{part_id}/photos/{photo_id}/file
-STU-06	PUT	/api/v1/parts/{part_id}/photos/{photo_id}/primary
-STU-06	GET	/api/v1/parts/{part_id}/photos/{photo_id}/thumbnail
-STU-07	GET	/api/v1/parts/{part_id}/credibility-profile
-STU-11	GET	/api/v1/vehicle-specs
-STU-11	GET	/api/v1/vehicle-specs/{spec_id}
-STU-12	POST	/api/v1/vehicle-specs
-STU-12	GET	/api/v1/vehicle-specs/{spec_id}/versions
-STU-12	POST	/api/v1/vehicle-specs/{spec_id}/versions
-STU-13	POST	/api/v1/vehicle-spec-compositions/preview
-STU-14	POST	/api/v1/vehicle-specs/from-parts
-STU-14	POST	/api/v1/vehicle-specs/{spec_id}/versions/from-parts
-STU-15	GET	/api/v1/vehicle-specs/{spec_id}/credibility-profiles
-STU-21	PUT	/api/v1/sim/default-world
-STU-22	PUT	/api/v1/sim/worlds/{world_id}
-STU-22	DELETE	/api/v1/sim/worlds/{world_id}
-STU-23	PUT	/api/v1/sim/worlds/{world_id}/models
-STU-28	GET	/api/v1/sim/catalog
-STU-29	POST	/api/v1/vehicles/{vehicle_id}/sim/start
-STU-29	POST	/api/v1/vehicles/{vehicle_id}/sim/stop
-STU-30	GET	/api/v1/sim/instances
-STU-31	POST	/api/v1/vehicles/{vehicle_id}/sim/companion/pair
-STU-39	GET	/api/v1/vehicle-spec-versions/{version_id}/sim-flight-check
-STU-39	POST	/api/v1/vehicle-spec-versions/{version_id}/sim-flight-check
+STU-01	GET	/api/v1/part-kinds	studio	S0-06
+STU-02	GET	/api/v1/parts	studio	S0-11
+STU-02	GET	/api/v1/parts/{part_id}	studio	S0-11
+STU-03	POST	/api/v1/parts	studio	S0-11
+STU-03	DELETE	/api/v1/parts/{part_id}	studio	S0-11
+STU-04	GET	/api/v1/parts/{part_id}/versions	studio	S0-11
+STU-04	POST	/api/v1/parts/{part_id}/versions	studio	S0-11
+STU-05	POST	/api/v1/parts/{part_id}/switch-to-catalog	studio	S0-09
+STU-06	GET	/api/v1/parts/{part_id}/photos	studio	S0-08
+STU-06	POST	/api/v1/parts/{part_id}/photos	studio	S0-08
+STU-06	PUT	/api/v1/parts/{part_id}/photos/{photo_id}	studio	S0-08
+STU-06	DELETE	/api/v1/parts/{part_id}/photos/{photo_id}	studio	S0-08
+STU-06	GET	/api/v1/parts/{part_id}/photos/{photo_id}/file	studio	S0-08
+STU-06	PUT	/api/v1/parts/{part_id}/photos/{photo_id}/primary	studio	S0-08
+STU-06	GET	/api/v1/parts/{part_id}/photos/{photo_id}/thumbnail	studio	S0-08
+STU-07	GET	/api/v1/parts/{part_id}/credibility-profile	studio	S4-11
+STU-11	GET	/api/v1/vehicle-specs	studio	S0-18
+STU-11	GET	/api/v1/vehicle-specs/{spec_id}	studio	S0-18
+STU-12	POST	/api/v1/vehicle-specs	studio	S0-18
+STU-12	GET	/api/v1/vehicle-specs/{spec_id}/versions	studio	S0-18
+STU-12	POST	/api/v1/vehicle-specs/{spec_id}/versions	studio	S0-18
+STU-13	POST	/api/v1/vehicle-spec-compositions/preview	studio	S0-19
+STU-14	POST	/api/v1/vehicle-specs/from-parts	studio	S0-19
+STU-14	POST	/api/v1/vehicle-specs/{spec_id}/versions/from-parts	studio	S0-19
+STU-15	GET	/api/v1/vehicle-specs/{spec_id}/credibility-profiles	studio	S4-11
+STU-21	PUT	/api/v1/sim/default-world	studio	S2-13
+STU-22	PUT	/api/v1/sim/worlds/{world_id}	studio	S2-02
+STU-22	DELETE	/api/v1/sim/worlds/{world_id}	studio	S2-02
+STU-23	PUT	/api/v1/sim/worlds/{world_id}/models	studio	S2-02
+STU-28	GET	/api/v1/sim/catalog	studio	S1-17
+STU-29	POST	/api/v1/vehicles/{vehicle_id}/sim/start	studio	S1-08
+STU-29	POST	/api/v1/vehicles/{vehicle_id}/sim/stop	studio	S1-08
+STU-30	GET	/api/v1/sim/instances	studio	S1-17
+STU-31	POST	/api/v1/vehicles/{vehicle_id}/sim/companion/pair	studio	S1-09
+STU-39	GET	/api/v1/vehicle-spec-versions/{version_id}/sim-flight-check	studio	S4-04
+STU-39	POST	/api/v1/vehicle-spec-versions/{version_id}/sim-flight-check	studio	S4-04

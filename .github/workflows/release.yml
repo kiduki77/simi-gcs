@@ -1,0 +1,256 @@
+name: release
+
+on:
+  pull_request:
+    paths:
+      - "parity/e2e/scenarios/release_full.py"
+      - "parity/sitl/**"
+      - ".github/workflows/release.yml"
+  schedule:
+    - cron: "30 20 * * *" # 05:30 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TARGET_DIR: D:\target
+  SIMI_CACHE: D:\simi-cache
+  SIMI_VC: D:\simi-vc
+  SIMI_VERSION: "0.0.1"
+  SIMI_NATIVE_SITL_DIR: D:\native-sitl
+  # ArduPilot's own Cygwin packages from 2025-03 to 2026-03 (cygwin_build.yml), the Python that
+  # Copter-4.5.7's generators ran on under Cygwin. Under python312 the build stops in its generator step.
+  # The cache key covers them and NATIVE_SITL_RECIPE, which a change to the build steps below bumps.
+  CYGWIN_PACKAGES: cygwin64 gcc-g++=13.4.0-1 ccache python39 python39-pip python39-setuptools python39-wheel git procps gettext
+  NATIVE_SITL_RECIPE: "4"
+
+jobs:
+  # ArduCopter SITL for Windows, built under Cygwin from parity/pins.toml [native.ardupilot], with
+  # its Cygwin DLLs, copter.parm and the pinned mavp2p: the folder stack windows-ardupilot runs.
+  native_sitl:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: parity/requirements.txt
+      - name: native pins
+        id: pins
+        shell: python
+        run: |
+          import hashlib, os, tomllib
+          native = tomllib.load(open("parity/pins.toml", "rb"))["native"]
+          recipe = "\n".join([native["ardupilot"]["tag"], native["mavp2p"]["sha256"], os.environ["CYGWIN_PACKAGES"],
+                              os.environ["NATIVE_SITL_RECIPE"]])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"tag={native['ardupilot']['tag']}", file=out)
+              print(f"mavp2p_url={native['mavp2p']['url']}", file=out)
+              print(f"mavp2p_sha256={native['mavp2p']['sha256']}", file=out)
+              print(f"key=native-sitl-{native['ardupilot']['tag']}-{hashlib.sha256(recipe.encode()).hexdigest()[:16]}",
+                    file=out)
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: D:\native-sitl
+          key: ${{ steps.pins.outputs.key }}
+      - uses: actions/checkout@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: ArduPilot/ardupilot
+          ref: ${{ steps.pins.outputs.tag }}
+          path: ardupilot
+          submodules: recursive
+          persist-credentials: false
+      - uses: cygwin/cygwin-install-action@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          packages: ${{ env.CYGWIN_PACKAGES }}
+          add-to-path: false
+      # A cold build takes over an hour. ccache keeps what a cancelled or failed build compiled, so the
+      # next run resumes; the folder cache above still holds only a folder that passed the smoke step.
+      - uses: actions/cache/restore@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ccache
+          key: native-sitl-ccache-${{ steps.pins.outputs.tag }}-${{ github.run_id }}
+          restore-keys: native-sitl-ccache-${{ steps.pins.outputs.tag }}-
+      - name: Build ArduCopter SITL under Cygwin
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ardupilot
+        env:
+          PATH: /usr/bin:$(cygpath ${SYSTEMROOT})/system32
+        shell: C:\cygwin\bin\bash.exe --noprofile --norc -o igncr -eo pipefail '{0}'
+        timeout-minutes: 150
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:$(cygpath "$SYSTEMROOT")/system32
+          export CCACHE_DIR=$(cygpath -u "$GITHUB_WORKSPACE")/ccache CCACHE_BASEDIR=$(cygpath -u "$GITHUB_WORKSPACE")
+          export CCACHE_SLOPPINESS=file_stat_matches,include_file_ctime,include_file_mtime,time_macros
+          export CCACHE_COMPRESS=1 CCACHE_MAXSIZE=1G
+          mkdir -p /usr/local/bin "$CCACHE_DIR"
+          for cc in gcc g++ x86_64-pc-cygwin-gcc x86_64-pc-cygwin-g++; do ln -sf /usr/bin/ccache "/usr/local/bin/$cc"; done
+          git config --global --add safe.directory '*'
+          python3.9 --version
+          python3.9 -m pip install --progress-bar off empy==3.3.4 pexpect future dronecan
+          python3.9 ./waf configure --board sitl --toolchain x86_64-pc-cygwin --disable-scripting
+          python3.9 ./waf copter -j4
+          ccache -s
+          out=$(cygpath -u "$SIMI_NATIVE_SITL_DIR")
+          mkdir -p "$out"
+          cp -v build/sitl/bin/arducopter "$out/arducopter.exe"
+          cp -v Tools/autotest/default_params/copter.parm "$out/"
+          cygcheck "$out/arducopter.exe" | grep -oP 'cyg[^\s\\/]+\.dll' | sort -u | while read -r dll; do
+            cp -v "/usr/bin/$dll" "$out/"
+          done
+          git log -1 --format='%H %d' > "$out/ardupilot.txt"
+          ls -l "$out"
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ccache
+          key: native-sitl-ccache-${{ steps.pins.outputs.tag }}-${{ github.run_id }}
+      - name: Fetch the pinned mavp2p
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          URL: ${{ steps.pins.outputs.mavp2p_url }}
+          SHA256: ${{ steps.pins.outputs.mavp2p_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'mavp2p.zip'
+          Invoke-WebRequest $env:URL -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:SHA256) { throw "mavp2p archive sha256 $got, pinned $env:SHA256" }
+          Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'mavp2p')
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'mavp2p\mavp2p.exe') $env:SIMI_NATIVE_SITL_DIR
+      # The harness starts the stack and waits for sysid 1's HEARTBEAT on the observer port; on exit
+      # the Job Object closes and both programs end. A folder that cannot fly is never cached.
+      - run: pip install -r parity/requirements.txt
+      - name: Smoke the stack
+        run: python parity/sitl/cli.py up windows-ardupilot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-sitl
+          path: D:\native-sitl
+          if-no-files-found: error
+
+  # The fresh hosted runner is the GCS PC and, after a wipe and reinstall, the other PC (design G8-07 Q3).
+  release_full:
+    needs: native_sitl
+    runs-on: windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> D:\\target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the GCS web app
+        working-directory: web
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build the release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p simi-gcs -p simi-gcs-shell -p simi-predictor -p simi-installer
+          if ($LASTEXITCODE -ne 0) { throw "cargo build exited $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force D:\bins | Out-Null
+          Copy-Item D:\target\release\simi-gcs.exe, D:\target\release\simi-gcs-shell.exe, D:\target\release\simi-predictor.exe D:\bins
+      - name: Install WiX and its firewall and util extensions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content deploy/windows/installer/dotnet-tools.json | ConvertFrom-Json).tools.wix.version
+          dotnet tool install wix --version $version --tool-path D:\wix
+          "SIMI_WIX=D:\wix\wix.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($pair in @(@('WixToolset.Firewall.wixext', 'SIMI_WIX_FIREWALL'), @('WixToolset.Util.wixext', 'SIMI_WIX_UTIL'))) {
+            $id, $variable = $pair
+            D:\wix\wix.exe extension add -g "$id/$version"
+            if ($LASTEXITCODE -ne 0) { throw "wix extension add $id/$version exited $LASTEXITCODE" }
+            $extension = Get-ChildItem "$env:USERPROFILE\.wix\extensions\$id\$version" -Recurse -Filter "$id.dll" | Select-Object -First 1
+            if (-not $extension) { throw "the extension $id $version is not in the WiX cache" }
+            "$variable=$($extension.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+      - name: Copy the VC++ runtime and OpenMP DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          if (-not $redist) { throw "no VC++ redist under $vs" }
+          New-Item -ItemType Directory -Force $env:SIMI_VC | Out-Null
+          Copy-Item "$($redist.FullName)\x64\Microsoft.VC*.CRT\*.dll", "$($redist.FullName)\x64\Microsoft.VC*.OpenMP\*.dll" $env:SIMI_VC
+      - uses: actions/cache@v4
+        with:
+          path: D:\simi-cache
+          key: installer-payload-${{ hashFiles('deploy/windows/installer/payload.toml', 'deploy/windows/*.version') }}
+      - name: Fetch the pinned payload
+        run: D:\target\release\simi-installer.exe fetch --cache ${{ env.SIMI_CACHE }}
+      - name: Build the ci release
+        run: >-
+          D:\target\release\simi-installer.exe build --profile ci --version ${{ env.SIMI_VERSION }}
+          --bins D:\bins --web web\apps\gcs\dist --cache ${{ env.SIMI_CACHE }}
+          --vc-redist ${{ env.SIMI_VC }} --out D:\simi-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-sitl
+          path: D:\native-sitl
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: parity/requirements.txt
+      - run: pip install -r parity/requirements.txt
+      - name: Native stack tests on Windows
+        run: python -m pytest parity/e2e/tests/test_native_stack.py -p no:cacheprovider -rA
+      # The scenario polls without its own bound; a stuck step ends here, not at the job limit.
+      - name: Install, first run, operate, back up, restore on the other PC
+        timeout-minutes: 90
+        env:
+          SIMI_SITL_STACKS: windows-ardupilot
+          SIMI_RELEASE_FULL: "1"
+          SIMI_RELEASE_DIR: D:\simi-release\simi-gcs-${{ env.SIMI_VERSION }}-x64
+        run: python parity/e2e/runner.py release_full --junit D:\simi-logs\release-full-junit.xml
+      - name: Collect the install, service and SITL logs
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\simi-logs | Out-Null
+          Copy-Item "$env:TEMP\simi-rf*.log" D:\simi-logs -ErrorAction SilentlyContinue
+          Copy-Item "C:\Program Files\Simi GCS\logs\*" D:\simi-logs -ErrorAction SilentlyContinue
+          Copy-Item "C:\Program Files\Simi GCS\var\restore\last.json" D:\simi-logs -ErrorAction SilentlyContinue
+          Get-ChildItem $env:TEMP -Directory -Filter 'simi-sitl-windows-ardupilot-*' -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem $_.FullName -Filter *.log | ForEach-Object { Copy-Item $_.FullName (Join-Path D:\simi-logs ('sitl-' + $_.Name)) }
+          }
+          Get-ChildItem D:\simi-logs | ForEach-Object { $_.Name }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-full-logs
+          path: D:\simi-logs
+          if-no-files-found: ignore

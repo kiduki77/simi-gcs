@@ -1,42 +1,42 @@
-MIS-04	POST	/api/v1/missions/validate
-MIS-05	GET	/api/v1/missions/firmware-support
-MIS-05	GET	/api/v1/vehicles/{vehicle_id}/missions/capability
-MIS-09	POST	/api/v1/missions/plan
-MIS-10	POST	/api/v1/missions/plan/shares
-MIS-11	POST	/api/v1/missions/plan/separation
-MIS-12	POST	/api/v1/fleet-survey/runs
-MIS-12	GET	/api/v1/fleet-survey/runs/{run_id}
-MIS-12	POST	/api/v1/fleet-survey/runs/{run_id}/cancel
-MIS-13	POST	/api/v1/fleet-survey/road-zones
-MIS-14	POST	/api/v1/fleet-survey/assistant/turns
-MIS-14	POST	/api/v1/fleet-survey/assistant/summary
-MIS-14	POST	/api/v1/fleet-survey/assistant/revise
-MIS-15	POST	/api/v1/fleet-survey/assistant/region-proposals
-MIS-15	POST	/api/v1/fleet-survey/assistant/zone-proposals
-MIS-16	GET	/api/v1/fleet-survey/assistant/settings
-MIS-16	PUT	/api/v1/fleet-survey/assistant/settings
-MIS-17	GET	/api/v1/fleet-survey/assistant/status
-MIS-17	POST	/api/v1/fleet-survey/assistant/test
-MIS-17	POST	/api/v1/fleet-survey/assistant/login
-MIS-17	POST	/api/v1/fleet-survey/assistant/logout
-MIS-18	GET	/api/v1/mission-library
-MIS-18	POST	/api/v1/mission-library
-MIS-18	PUT	/api/v1/mission-library/{key}
-MIS-19	PATCH	/api/v1/mission-library/{key}
-MIS-19	DELETE	/api/v1/mission-library/{key}
-MIS-22	PUT	/api/v1/vehicles/{vehicle_id}/missions/upload
-MIS-23	GET	/api/v1/vehicles/{vehicle_id}/mission
-MIS-24	GET	/api/v1/vehicles/{vehicle_id}/missions/verify
-MIS-24	GET	/api/v1/vehicles/{vehicle_id}/missions/download
-MIS-25	DELETE	/api/v1/vehicles/{vehicle_id}/missions
-MIS-26	GET	/api/v1/vehicles/{vehicle_id}/mission/resume
-MIS-26	POST	/api/v1/vehicles/{vehicle_id}/mission/resume
-MIS-27	GET	/api/v1/terrain/elevation
-MIS-27	POST	/api/v1/terrain/elevations
-MIS-28	GET	/api/v1/terrain/grid
-MIS-30	GET	/api/v1/basemap
-MIS-30	GET	/api/v1/basemap/tiles/{z}/{x}/{y}
-MIS-31	POST	/api/v1/basemap/download
-MIS-31	GET	/api/v1/basemap/download
-MIS-32	GET	/api/v1/basemap/regions
-MIS-32	DELETE	/api/v1/basemap/regions/{region_id}
+MIS-04	POST	/api/v1/missions/validate	POST /api/ops/v1/missions/validate	G4-01
+MIS-05	GET	/api/v1/missions/firmware-support	GET /api/ops/v1/missions/firmware-support	G4-01
+MIS-05	GET	/api/v1/vehicles/{vehicle_id}/missions/capability	GET /api/ops/v1/missions/firmware-support	G4-01
+MIS-09	POST	/api/v1/missions/plan	POST /api/ops/v1/missions/survey/area	G4-03
+MIS-10	POST	/api/v1/missions/plan/shares	POST /api/ops/v1/missions/survey/split	G4-03
+MIS-11	POST	/api/v1/missions/plan/separation	POST /api/ops/v1/missions/separation	G4-03
+MIS-12	POST	/api/v1/fleet-survey/runs	POST /api/ops/v1/missions/survey/runs	G4-04
+MIS-12	GET	/api/v1/fleet-survey/runs/{run_id}	GET /api/ops/v1/missions/survey/runs/{id}	G4-04
+MIS-12	POST	/api/v1/fleet-survey/runs/{run_id}/cancel	DELETE /api/ops/v1/missions/survey/runs/{id}	G4-04
+MIS-13	POST	/api/v1/fleet-survey/road-zones	POST /api/ops/v1/missions/survey/road-zones	G4-04
+MIS-14	POST	/api/v1/fleet-survey/assistant/turns	POST /api/assistant/v1/turns	G7-07
+MIS-14	POST	/api/v1/fleet-survey/assistant/summary	POST /api/assistant/v1/turns	G7-07
+MIS-14	POST	/api/v1/fleet-survey/assistant/revise	POST /api/assistant/v1/turns	G7-07
+MIS-15	POST	/api/v1/fleet-survey/assistant/region-proposals	GET /api/ops/v1/basemap/search	G4-07
+MIS-15	POST	/api/v1/fleet-survey/assistant/zone-proposals	GET /api/ops/v1/basemap/search	G4-07
+MIS-16	GET	/api/v1/fleet-survey/assistant/settings	GET /api/assistant/v1/settings	G7-07
+MIS-16	PUT	/api/v1/fleet-survey/assistant/settings	PUT /api/assistant/v1/settings	G7-07
+MIS-17	GET	/api/v1/fleet-survey/assistant/status	폐기	폐기
+MIS-17	POST	/api/v1/fleet-survey/assistant/test	폐기	폐기
+MIS-17	POST	/api/v1/fleet-survey/assistant/login	폐기	폐기
+MIS-17	POST	/api/v1/fleet-survey/assistant/logout	폐기	폐기
+MIS-18	GET	/api/v1/mission-library	GET /api/ops/v1/missions	G4-02
+MIS-18	POST	/api/v1/mission-library	POST /api/ops/v1/missions	G4-02
+MIS-18	PUT	/api/v1/mission-library/{key}	PATCH /api/ops/v1/missions/{key}	G4-02
+MIS-19	PATCH	/api/v1/mission-library/{key}	POST /api/ops/v1/missions/{key}/move	G4-02
+MIS-19	DELETE	/api/v1/mission-library/{key}	DELETE /api/ops/v1/missions/{key}	G4-02
+MIS-22	PUT	/api/v1/vehicles/{vehicle_id}/missions/upload	POST /api/ops/v1/vehicles/{sysid}/mission	G4-09
+MIS-23	GET	/api/v1/vehicles/{vehicle_id}/mission	GET /api/ops/v1/vehicles/{sysid}/mission/uploads	G4-09
+MIS-24	GET	/api/v1/vehicles/{vehicle_id}/missions/verify	POST /api/ops/v1/vehicles/{sysid}/mission/verify	G4-10
+MIS-24	GET	/api/v1/vehicles/{vehicle_id}/missions/download	POST /api/ops/v1/vehicles/{sysid}/mission/verify	G4-10
+MIS-25	DELETE	/api/v1/vehicles/{vehicle_id}/missions	DELETE /api/ops/v1/vehicles/{sysid}/mission	G4-11
+MIS-26	GET	/api/v1/vehicles/{vehicle_id}/mission/resume	POST /api/ops/v1/vehicles/{sysid}/mission/resume	G4-12
+MIS-26	POST	/api/v1/vehicles/{vehicle_id}/mission/resume	POST /api/ops/v1/vehicles/{sysid}/mission/resume	G4-12
+MIS-27	GET	/api/v1/terrain/elevation	POST /api/ops/v1/terrain/elevations	G4-05
+MIS-27	POST	/api/v1/terrain/elevations	POST /api/ops/v1/terrain/elevations	G4-05
+MIS-28	GET	/api/v1/terrain/grid	POST /api/ops/v1/terrain/grid	G4-05
+MIS-30	GET	/api/v1/basemap	GET /api/ops/v1/basemap/regions	G4-07
+MIS-30	GET	/api/v1/basemap/tiles/{z}/{x}/{y}	GET /api/ops/v1/basemap/{layer}/{z}/{x}/{y}	G4-07
+MIS-31	POST	/api/v1/basemap/download	POST /api/ops/v1/basemap/downloads	G4-07
+MIS-31	GET	/api/v1/basemap/download	GET /api/gcs/v1/stream	G4-07
+MIS-32	GET	/api/v1/basemap/regions	GET /api/ops/v1/basemap/regions	G4-07
+MIS-32	DELETE	/api/v1/basemap/regions/{region_id}	DELETE /api/ops/v1/basemap/regions/{id}	G4-07

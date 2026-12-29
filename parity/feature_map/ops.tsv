@@ -1,29 +1,29 @@
-OPS-01	WS	/api/v1/vehicles/stream
-OPS-02	GET	/api/v1/vehicles
-OPS-02	GET	/api/v1/vehicles/{vehicle_id}
-OPS-04	GET	/api/v1/vehicles/{vehicle_id}/messages
-OPS-05	WS	/api/v1/vehicles/{vehicle_id}/channels/stream
-OPS-06	POST	/api/v1/vehicles/{vehicle_id}/commands
-OPS-10	GET	/api/v1/vehicles/{vehicle_id}/gimbal-pointing
-OPS-11	GET	/api/v1/alerts
-OPS-12	GET	/api/v1/vehicles/{sysid}/readiness
-OPS-13	GET	/api/v1/vehicles/{sysid}/diagnostics
-OPS-14	GET	/api/v1/vehicles/{sysid}/identity-alert
-OPS-14	POST	/api/v1/vehicles/{sysid}/identity-alert/acknowledge
-OPS-15	GET	/api/v1/fences
-OPS-15	PUT	/api/v1/fences/{name}
-OPS-15	DELETE	/api/v1/fences/{name}
-OPS-16	GET	/api/v1/breaches
-OPS-17	GET	/api/v1/vehicles/{vehicle_id}/fences/status
-OPS-17	PUT	/api/v1/vehicles/{vehicle_id}/fences/upload
-OPS-17	DELETE	/api/v1/vehicles/{vehicle_id}/fences
-OPS-18	GET	/api/v1/links
-OPS-18	POST	/api/v1/links
-OPS-18	DELETE	/api/v1/links/{name}
-OPS-18	GET	/api/v1/links/serial-ports
-OPS-19	GET	/api/v1/links/discovered
-OPS-20	GET	/api/v1/links/stream-rates
-OPS-20	PUT	/api/v1/links/stream-rates
-OPS-21	GET	/api/v1/video/streams
-OPS-22	HOOK	/api/v1/internal/media-server/auth
-OPS-23	WS	/api/v1/ai/detections/stream
+OPS-01	WS	/api/v1/vehicles/stream	GET /api/gcs/v1/stream	G2-13
+OPS-02	GET	/api/v1/vehicles	GET /api/ops/v1/vehicles	G2-13
+OPS-02	GET	/api/v1/vehicles/{vehicle_id}	GET /api/ops/v1/vehicles/{sysid}	G2-13
+OPS-04	GET	/api/v1/vehicles/{vehicle_id}/messages	GET /api/ops/v1/vehicles/{sysid}/messages	G2-12
+OPS-05	WS	/api/v1/vehicles/{vehicle_id}/channels/stream	GET /api/ops/v1/vehicles/{sysid}/channels/stream	G5-09
+OPS-06	POST	/api/v1/vehicles/{vehicle_id}/commands	POST /api/ops/v1/vehicles/{sysid}/commands	G2-15
+OPS-10	GET	/api/v1/vehicles/{vehicle_id}/gimbal-pointing	GET /api/ops/v1/vehicles/{sysid}	G2-15
+OPS-11	GET	/api/v1/alerts	GET /api/ops/v1/alerts	G2-19
+OPS-12	GET	/api/v1/vehicles/{sysid}/readiness	GET /api/ops/v1/vehicles/{sysid}/readiness	G2-19
+OPS-13	GET	/api/v1/vehicles/{sysid}/diagnostics	GET /api/ops/v1/vehicles/{sysid}/diagnostics	G5-03
+OPS-14	GET	/api/v1/vehicles/{sysid}/identity-alert	GET /api/ops/v1/vehicles/{sysid}/identity-alert	G5-05
+OPS-14	POST	/api/v1/vehicles/{sysid}/identity-alert/acknowledge	POST /api/ops/v1/vehicles/{sysid}/identity-alert/ack	G5-05
+OPS-15	GET	/api/v1/fences	GET /api/ops/v1/fences	G2-16
+OPS-15	PUT	/api/v1/fences/{name}	PUT /api/ops/v1/fences/{name}	G2-16
+OPS-15	DELETE	/api/v1/fences/{name}	DELETE /api/ops/v1/fences/{name}	G2-16
+OPS-16	GET	/api/v1/breaches	GET /api/ops/v1/vehicles	G2-16
+OPS-17	GET	/api/v1/vehicles/{vehicle_id}/fences/status	POST /api/ops/v1/vehicles/{sysid}/onboard-fence/verify	G2-17
+OPS-17	PUT	/api/v1/vehicles/{vehicle_id}/fences/upload	POST /api/ops/v1/vehicles/{sysid}/onboard-fence	G2-17
+OPS-17	DELETE	/api/v1/vehicles/{vehicle_id}/fences	DELETE /api/ops/v1/vehicles/{sysid}/onboard-fence	G2-17
+OPS-18	GET	/api/v1/links	GET /api/ops/v1/links	G2-09
+OPS-18	POST	/api/v1/links	POST /api/ops/v1/links	G2-09
+OPS-18	DELETE	/api/v1/links/{name}	DELETE /api/ops/v1/links/{id}	G2-09
+OPS-18	GET	/api/v1/links/serial-ports	GET /api/ops/v1/links/serial-ports	G2-09
+OPS-19	GET	/api/v1/links/discovered	폐기	폐기
+OPS-20	GET	/api/v1/links/stream-rates	GET /api/ops/v1/stream-rates	G2-09
+OPS-20	PUT	/api/v1/links/stream-rates	PUT /api/ops/v1/stream-rates	G2-09
+OPS-21	GET	/api/v1/video/streams	GET /api/ops/v1/vehicles/{sysid}/video	G6-13
+OPS-22	HOOK	/api/v1/internal/media-server/auth	POST /api/ops/v1/internal/media-auth	G6-13
+OPS-23	WS	/api/v1/ai/detections/stream	GET /api/ops/v1/vehicles/{sysid}/detections/stream	G5-28
