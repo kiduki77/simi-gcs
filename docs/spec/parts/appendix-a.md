@@ -369,6 +369,7 @@
   - 파라미터 읽기·쓰기의 키는 `(sysid, param_name)`이고 읽기와 쓰기가 같은 키를 쓴다. 중복은 `request_in_flight`다.
   - 파라미터 전체 받기는 sysid마다 하나다. 중복은 `param_list_busy`다.
   - 임무 올리기·받기·지우기는 임무 종류와 상관없이 sysid마다 한 자리다. 중복은 `mission_busy`다. set_current는 이 자리를 쓰지 않는다.
+    - 결정(2026-12-30, PR #248): PX4의 set_current는 이 자리를 쓴다. PX4에는 명령 224가 없어 MISSION_SET_CURRENT 메시지로 보내는데, PX4 `v1.18.0`은 임무 전송 중에 받은 이 메시지를 무시하고 statustext만 보낸다(`src/modules/mavlink/mavlink_mission.cpp:758-783`). 자리 없이 보내면 확인 대기 끝에 504가 나고, 자리를 쓰면 바로 `vehicle_busy`다. ArduPilot의 set_current는 명령 224라 이 자리를 쓰지 않는다.
   - 줄 세우지 않고 바로 거부한다. 대기 기한은 ACK·파라미터 3.0 s, 임무 15.0 s다. 끝난 요청의 늦은 정리가 다음 요청의 자리를 지우지 않는다.
 - 이유: MAVLink 응답에는 요청 id가 없다(`pymavlink_comms.py:159` 주석). 수동 임무와 스크립트가 겹쳐 PX4가 "WPM: IGN MISSION_COUNT: Busy"로 답했고, 업로드가 504로 실패했고, 첫 요청이 15 s 동안 고아로 남았다. QGC·Mission Planner처럼 줄 세우지 않고 거부한다. `mission_busy`는 `be7ba85d37`(2026-07-28), `request_in_flight`는 `36996d5231`(2026-08-28), `param_list_busy`는 `b0b766fd24`(2026-08-23)가 넣었다.
 - 출처: `pymavlink_comms.py:69-74`, `:109-116`, `:158-177`(`_register_pending_future`, `_discard_pending_future`). `pymavlink_command_transport.py:63-68`. `pymavlink_parameter_transport.py:33-36`, `:63-66`, `:91-98`. `pymavlink_mission_transport.py:22-33`.
