@@ -940,6 +940,58 @@ async fn a25_discovered_switch_needs_15s_silence_3_beacons() {
     );
 }
 
+/// Spec A-25 as decided 2026-12-08: a sysid seen for the first time gets a discovered link only
+/// after 3 consecutive beacons from one host. A beacon from another host restarts the run, and
+/// beacons closer together than `BEACON_MIN_GAP` count once.
+#[tokio::test(start_paused = true)]
+async fn a25_first_add_needs_3_beacons() {
+    let net = FakeNet::default();
+    let (beacons, beacon_rx) = mpsc::channel(16);
+    let manager = net.manager_with(Some(DiscoveryInput {
+        beacons: beacon_rx,
+        link_port: port(14550),
+    }));
+    let beacon = |host: [u8; 4]| Beacon {
+        sysid: sysid(11),
+        host: IpAddr::from(host),
+        signed: None,
+    };
+    let (first, other) = ([10, 0, 0, 1], [10, 0, 0, 2]);
+    let start = now();
+    let script = [
+        (0, first, "one beacon opens nothing"),
+        (1, first, "two beacons open nothing"),
+        (2, other, "another host restarts the run"),
+        (3, first, "the run starts again at one"),
+        (4, first, "two again"),
+    ];
+    for (second, host, why) in script {
+        run_until(start + secs_u(second)).await;
+        beacons.send(beacon(host)).await.unwrap();
+        settle_all().await;
+        assert!(manager.link_statuses().is_empty(), "{why}");
+    }
+    run_until(start + secs_u(4) + Duration::from_millis(200)).await;
+    beacons.send(beacon(first)).await.unwrap();
+    settle_all().await;
+    assert!(
+        manager.link_statuses().is_empty(),
+        "a beacon 200 ms after the last counts once"
+    );
+
+    run_until(start + secs_u(5)).await;
+    beacons.send(beacon(first)).await.unwrap();
+    settle_all().await;
+    let statuses = manager.link_statuses();
+    assert_eq!(
+        statuses.len(),
+        1,
+        "the third agreeing beacon opens the link"
+    );
+    assert_eq!(statuses[0].origin, LinkOrigin::Discovered);
+    assert_eq!(statuses[0].endpoint, endpoint("10.0.0.1", 14550));
+}
+
 /// Every socket stays on loopback, so a test run never asks the OS firewall for an inbound rule.
 /// The manager refuses a loopback beacon, which `beacons_from_unusable_addresses_open_nothing`
 /// pins with synthetic sources; here the real beacon port must still report the source and send

@@ -923,6 +923,7 @@ mod tests {
             config.mavlink_ports,
             Arc::new(|sysid: Sysid| sysid.get().to_string()),
             crate::assembly::ops::SigningStart::default(),
+            None,
         )
         .await
         .unwrap();
