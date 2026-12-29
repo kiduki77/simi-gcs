@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
-from _honesty import accepted, command
+from _honesty import accepted, arm, command
 from multi_vehicle_link import Gcs, _build_gcs, _free_port, _tcp_endpoint
 
 from parity.observer.observer import Observer, mavlink
@@ -231,6 +231,13 @@ def _shown(obs: Observer, sysid: int, mode: str, after: float, until: float) -> 
     return bool(before and before[-1] == mode) or any(m == mode for t, m in modes if after <= t <= until)
 
 
+def _armed_shown(obs: Observer, sysid: int, after: float, until: float) -> bool:
+    """Whether `obs` showed `sysid` armed at any moment from `after` to `until`."""
+    changes = obs.timeline(sysid).armed
+    before = [a for t, a in changes if t < after]
+    return bool(before and before[-1]) or any(a for t, a in changes if after <= t <= until)
+
+
 def _metres(a: tuple[float, float], b: tuple[float, float]) -> float:
     lat = math.radians((a[0] + b[0]) / 2)
     dy = (a[0] - b[0]) * 111_320.0
@@ -422,9 +429,12 @@ def test_two_boards_on_one_sysid_are_blocked_then_released(name, sitl, observer,
         _settle("S9 sysid 11 kept on L1 by the admin, L2 still hears it", lambda: _links(gcs),
                 lambda view: kept_on_l1(view) and SYSID in _link_vehicles(view, l2), kept_forbid)
         _settle("S9 identity alert for 11 cleared", lambda: _identity_alerts(gcs, SYSID), lambda alerts: not alerts)
-        loiter_sent = time.monotonic()
-        accepted(gcs, SYSID, {"verb": "set_mode", "mode": "LOITER"}, o1)
-        _settle("S9 swarm-1 in LOITER", lambda: o1.mode(SYSID), lambda m: m == "LOITER")
+        assert o1.mode(SYSID) == "GUIDED" and not o1.armed(SYSID), "S9: swarm-1 must be disarmed in GUIDED from S7"
+        arm_sent = time.monotonic()
+        arm(gcs, o1, SYSID, ardupilot=True)
+        status, body = command(gcs, SYSID, {"verb": "disarm"})
+        assert status == 200 or (status == 409 and body["code"] == "already_disarmed"), (status, body)
+        _settle("S9 swarm-1 disarmed again", lambda: o1.armed(SYSID), lambda armed: not armed)
         _settle("S9 telemetry of 11 after the trust", lambda: _position_at(_vehicle(gcs, SYSID)),
                 lambda at: at is not None and at > before_trust)
         shown = _vehicle(gcs, SYSID)["position"]["value"]
@@ -444,7 +454,7 @@ def test_two_boards_on_one_sysid_are_blocked_then_released(name, sitl, observer,
         assert newest["params"]["board"] == b1, newest
         _step(started, "S10")
 
-        assert not _shown(o2, SYSID, "LOITER", loiter_sent, time.monotonic()), "S9: the impostor went LOITER"
+        assert not _armed_shown(o2, SYSID, arm_sent, time.monotonic()), "S9: the impostor armed"
     finally:
         gcs.stop()
         if o2 is not None:
