@@ -11,8 +11,11 @@ on its own mavp2p output:
   vehicle enters AUTO or MISSION and climbs past 18 m before it leaves the takeoff item.
 - V4. In flight, an upload and a clear are both 409 `vehicle_airborne`, and nothing changed: the
   vehicle still holds V2's `wire`, the uploads list has no new row and V2's row is not cleared.
-- V5. Once `w0` is reached, `set_current` back to `w0` is 200, MISSION_CURRENT goes back to it
-  and `w0` is reached a second time. A dropped command shows neither, so it cannot pass.
+- V5. Once `w0` is reached and the vehicle is `REWIND_CLEAR_M` past it, `set_current` back to
+  `w0` is 200, MISSION_CURRENT goes back to it and `w0` is reached a second time. A dropped
+  command shows neither, so it cannot pass. Inside its acceptance radius (PX4 multicopter
+  NAV_ACC_RAD, 10 m by default) PX4 counts the rewound item reached at once and moves on before
+  the next 1 Hz MISSION_CURRENT, so the rewind waits until the vehicle is clear of `w0`.
 - V6. The mission flies to its RTL item, lands and disarms; a clear on the ground empties the
   vehicle's mission and marks V2's row cleared.
 - V7. A `mission_start` of the cleared vehicle after an arm is refused, and from the arm to the
@@ -26,6 +29,7 @@ PX4 in LOITER.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -52,6 +56,8 @@ STACKS = [n for n in selected_stack_names() if n in ("ardupilot", "px4")]
 HANG_GUARD_S = 300.0
 POLL_S = 0.2
 CLIMBED_M = 18.0
+# Three times PX4's default multicopter acceptance radius (NAV_ACC_RAD 10 m); w0 to w1 is 100 m.
+REWIND_CLEAR_M = 30.0
 AIRBORNE_M = 5.0
 LANDED_M = 1.0
 GROUND_M = 2.0
@@ -110,6 +116,15 @@ def _seqs(wire: list[dict]) -> tuple[int, int, int, int]:
     # ArduPilot item 0 is home, a NAV_WAYPOINT before the takeoff.
     w0, w1 = [seq for seq in waypoints if seq > takeoff[0]]
     return takeoff[0], w0, w1, rtl[0]
+
+
+def _from_item_m(obs, sysid: int, item: dict) -> float:
+    """Horizontal metres from the vehicle to the wire `item`."""
+    here = obs.position(sysid)
+    lat, lon = item["x"] / 1e7, item["y"] / 1e7
+    north = (lat - here.lat) * 111_320.0
+    east = (lon - here.lon) * 111_320.0 * math.cos(math.radians(here.lat))
+    return math.hypot(north, east)
 
 
 def _rtl_param(obs, sysid: int, name: str) -> str:
@@ -281,6 +296,10 @@ def test_mission_start_and_set_current(name, sitl, observer, virtual_rc, gcs_exe
               lambda: _flight_fault(obs, sysid, flying))
         _wait(obs, sysid, f"MISSION_CURRENT past w0 ({w0})",
               lambda: bool(obs.mission_current(sysid)) and obs.mission_current(sysid)[-1][1] > w0,
+              lambda: _flight_fault(obs, sysid, flying))
+        w0_item = next(item for item in record["wire"] if item["seq"] == w0)
+        _wait(obs, sysid, f"{REWIND_CLEAR_M:.0f} m past w0 ({w0})",
+              lambda: _from_item_m(obs, sysid, w0_item) > REWIND_CLEAR_M,
               lambda: _flight_fault(obs, sysid, flying))
         sent = time.monotonic()
         status, answer = _command(gcs, sysid, {"verb": "set_current", "item": w0})
