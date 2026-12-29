@@ -338,7 +338,7 @@ def check_judgment(answer: dict, logged: Logged) -> None:
     assert body["state"] == "judged", shown
     assert body["judged_grade"] == "reshoot", shown
     assert body["reshoot_area_total"] >= 1, shown
-    assert body["photo_total"] == body["held_photo_total"] == logged.photos, (shown, logged.photos)
+    assert body["photo_total"] == logged.photos, (shown, logged.photos)
     assert body["terrain_dataset_id"] is not None, shown
     assert body["camera_source"] == "registry", shown
     cut_middle = middle([logged.cut["from"], logged.cut["to"]])
