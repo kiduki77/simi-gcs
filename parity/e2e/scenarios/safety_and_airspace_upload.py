@@ -91,6 +91,7 @@ mavlink = mavutil.mavlink
 
 STACKS = [n for n in selected_stack_names() if n in ("ardupilot", "px4")]
 OPERATOR = "operator-g4-17"
+OPERATOR_ACTOR = f"user:{OPERATOR}"
 RETRY_S = 2.0
 AIRSPACE_OVERRIDE = "ops.mission.airspace_override"
 ALTITUDE_OVERRIDE = "ops.mission.altitude_override"
@@ -323,7 +324,7 @@ def test_airspace_and_safety_hold_on_upload(name, sitl, observer, gcs_exe, tmp_p
         unverified = record["airspace"]["unverified"]
         assert unverified, record["airspace"]
         [row] = _new_rows(gcs, AIRSPACE_OVERRIDE, audited)
-        assert row["actor"] == OPERATOR, row
+        assert row["actor"] == OPERATOR_ACTOR, row
         assert row["params"]["sysid"] == sysid and row["params"]["unverified"] == unverified, row
         _check_held(name, obs, sysid, record)
         print(f"A2 {name}: upload {record['id']} with unverified {unverified}, audit row {row['id']}")
@@ -359,7 +360,7 @@ def test_airspace_and_safety_hold_on_upload(name, sitl, observer, gcs_exe, tmp_p
         assert record["airspace"]["permit"]["number"] == AIRSPACE_PERMIT["number"], record["airspace"]
         assert [z["feature_id"] for z in record["airspace"]["zones"]] == [ZONE_ID], record["airspace"]
         [row] = _new_rows(gcs, AIRSPACE_OVERRIDE, audited)
-        assert row["actor"] == OPERATOR and row["params"]["sysid"] == sysid, row
+        assert row["actor"] == OPERATOR_ACTOR and row["params"]["sysid"] == sysid, row
         assert row["params"]["permit"]["number"] == AIRSPACE_PERMIT["number"], row
         assert [z["feature_id"] for z in row["params"]["zones"]] == [ZONE_ID], row
         _check_held(name, obs, sysid, record)
@@ -383,7 +384,7 @@ def test_airspace_and_safety_hold_on_upload(name, sitl, observer, gcs_exe, tmp_p
         for kept in (record["altitude"], row["params"]):
             assert kept["sysid"] == sysid and kept["permit"]["number"] == ALTITUDE_PERMIT["number"], kept
             assert kept["max_agl_m"] > LIMIT_M and kept["limit_m"] == LIMIT_M, kept
-        assert row["actor"] == OPERATOR, row
+        assert row["actor"] == OPERATOR_ACTOR, row
         _check_held(name, obs, sysid, record)
         print(f"A6 {name}: {answer['code']} at {answer['params']['agl_m']:.0f} m, then upload {record['id']} "
               f"with permit, audit row {row['id']}")
