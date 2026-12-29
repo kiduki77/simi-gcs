@@ -8,6 +8,10 @@ reports. The current item reaches 2 or more, and the reached item equals the las
 MISSION_ITEM_REACHED seq that the independent observer heard on its own mavp2p output, because
 ArduPilot numbers the record's items from seq 1. The vehicle returns, lands and disarms.
 
+The scenarios share one SITL vehicle and its battery, and ArduCopter refuses to arm below the
+reserve the safety push sets. The flight starts from a full battery and leaves the charge it found,
+as `mission_start_first_item.py` does.
+
 On PX4 the same upload, never flown, rests on the record too: progress shows numbers only while
 MISSION_CURRENT.total equals the record's item count, so this checks the design's count premise
 for PX4, whose wire has no home item.
@@ -21,6 +25,7 @@ import pytest
 from command_basics import _accepted, _arm, _vehicle, gcs_exe  # noqa: F401
 from mission_roundtrip import _connect, _hop, _save, _upload_when_ready
 from mission_safety_push import _land_and_disarm
+from mission_start_first_item import _battery_percent, _set_battery
 from multi_vehicle_link import Gcs, _until
 
 from parity.sitl.cli import selected_stack_names
@@ -57,6 +62,8 @@ def test_mission_progress_follows_the_upload_record(name, sitl, observer, gcs_ex
     stack = sitl(name)
     obs = observer(stack)
     sysid = stack.sysids[0]
+    charge = _battery_percent(stack.observer, sysid)
+    _set_battery(stack.observer, sysid, 100)
     gcs = Gcs(gcs_exe, tmp_path)
     try:
         assert _connect(gcs, stack) == sysid
@@ -91,6 +98,7 @@ def test_mission_progress_follows_the_upload_record(name, sitl, observer, gcs_ex
             _land_and_disarm(gcs, obs, sysid)
         finally:
             gcs.stop()
+            _set_battery(stack.observer, sysid, charge)
 
 
 @pytest.mark.parametrize("name", PX4)
