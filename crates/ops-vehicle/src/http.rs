@@ -131,6 +131,9 @@ impl Reader {
                     seq: mission.seq,
                     total: mission.total,
                 }),
+            mission_progress: self
+                .observed(snapshot.mission_progress.as_of(now))
+                .map(MissionProgress::from),
             status: VehicleStatus::from(snapshot.status),
             pending: self.pending(&snapshot.pending),
             breaches: snapshot
@@ -262,6 +265,11 @@ pub struct Vehicle {
     /// fixtures carry it.
     #[schema(required = false)]
     pub mission: Observed<MissionCurrent>,
+    /// The mission in the item numbers of the upload record it rests on (spec OPS-27), observed
+    /// with the MISSION_CURRENT it reads. Always sent; optional in the schema only until the web
+    /// fixtures carry it.
+    #[schema(required = false)]
+    pub mission_progress: Observed<MissionProgress>,
     pub status: VehicleStatus,
     /// What the server's land_here and pad order sequencers wait to do for this vehicle. Always
     /// sent; optional in the schema only until the web fixtures carry it.
@@ -285,6 +293,116 @@ pub struct MissionCurrent {
     pub seq: u16,
     /// Items on the vehicle; `null` when it did not say.
     pub total: Option<u16>,
+}
+
+/// Item numbers are 1-based in the upload record's item order, the same on every firmware. They
+/// are `null` unless `basis` is `upload`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct MissionProgress {
+    pub state: MissionProgressState,
+    /// `null` also while the vehicle is at home, before the first item.
+    pub current_item: Option<u16>,
+    pub total_items: Option<u16>,
+    /// The item the vehicle last reached in this mission, never one ahead of `current_item`.
+    pub reached_item: Option<u16>,
+    pub basis: MissionProgressBasis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionProgressState {
+    Unknown,
+    NoMission,
+    NotStarted,
+    Active,
+    Paused,
+    Complete,
+}
+
+/// The upload record the numbers rest on, or why there are none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MissionProgressBasis {
+    /// The `mission_uploads` record `upload_id`, which the vehicle's own count agrees with.
+    Upload {
+        upload_id: i64,
+    },
+    Unknown {
+        reason: MissionProgressUnknown,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionProgressUnknown {
+    /// The vehicle's firmware is not known yet, or not one Simi flies missions on.
+    FirmwareUnknown,
+    /// This GCS has no upload on the vehicle, or cleared it.
+    NoRecord,
+    /// An upload is in progress or ended without knowing what the vehicle holds, or the record
+    /// changed and no MISSION_CURRENT arrived since.
+    RecordUnknown,
+    /// The record was uploaded to another firmware.
+    FirmwareMismatch,
+    /// The vehicle does not report its item count.
+    CountUnreported,
+    /// The vehicle's count or item is not the record's.
+    CountMismatch,
+}
+
+impl From<api::MissionProgress> for MissionProgress {
+    fn from(progress: api::MissionProgress) -> Self {
+        let state = match progress.state {
+            api::MissionState::Unknown => MissionProgressState::Unknown,
+            api::MissionState::NoMission => MissionProgressState::NoMission,
+            api::MissionState::NotStarted => MissionProgressState::NotStarted,
+            api::MissionState::Active => MissionProgressState::Active,
+            api::MissionState::Paused => MissionProgressState::Paused,
+            api::MissionState::Complete => MissionProgressState::Complete,
+        };
+        match progress.basis {
+            api::ProgressBasis::Upload {
+                upload,
+                total_items,
+                current_item,
+                reached_item,
+            } => Self {
+                state,
+                current_item: current_item.map(api::ItemNumber::get),
+                total_items: Some(total_items),
+                reached_item: reached_item.map(api::ItemNumber::get),
+                basis: MissionProgressBasis::Upload {
+                    upload_id: upload.0,
+                },
+            },
+            api::ProgressBasis::Unknown(reason) => Self {
+                state,
+                current_item: None,
+                total_items: None,
+                reached_item: None,
+                basis: MissionProgressBasis::Unknown {
+                    reason: match reason {
+                        api::ProgressUnknown::FirmwareUnknown => {
+                            MissionProgressUnknown::FirmwareUnknown
+                        }
+                        api::ProgressUnknown::NoRecord => MissionProgressUnknown::NoRecord,
+                        api::ProgressUnknown::RecordUnknown => {
+                            MissionProgressUnknown::RecordUnknown
+                        }
+                        api::ProgressUnknown::FirmwareMismatch => {
+                            MissionProgressUnknown::FirmwareMismatch
+                        }
+                        api::ProgressUnknown::CountUnreported => {
+                            MissionProgressUnknown::CountUnreported
+                        }
+                        api::ProgressUnknown::CountMismatch => {
+                            MissionProgressUnknown::CountMismatch
+                        }
+                    },
+                },
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]

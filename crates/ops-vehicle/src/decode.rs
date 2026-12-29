@@ -44,6 +44,10 @@ pub enum DecodedTelemetry {
     Sensors(SensorHealth),
     Home(Home),
     Mission(MissionCurrent),
+    /// From MISSION_ITEM_REACHED only: the wire seq of the item the vehicle last reached.
+    MissionItemReached {
+        seq: u16,
+    },
 }
 
 /// Observations that arrived together, with where and when they were received.
@@ -141,6 +145,9 @@ pub fn decode(frame: &MavlinkFrame) -> Option<Tagged> {
             total: (current.total != 0 && current.total != u16::MAX).then_some(current.total),
             state: mission_state(current.mission_state),
         })],
+        MavMessage::MISSION_ITEM_REACHED(reached) => {
+            vec![DecodedTelemetry::MissionItemReached { seq: reached.seq }]
+        }
         _ => return None,
     };
     Some(Tagged {
@@ -237,6 +244,9 @@ pub fn companion_mode(name: &str, profile: Profile) -> Mode {
 
 #[cfg(test)]
 mod tests {
+    use simi_mavlink::mavlink::MavHeader;
+    use simi_mavlink::mavlink::dialects::ardupilotmega::MISSION_ITEM_REACHED_DATA;
+
     use super::*;
 
     const COPTER: Profile = Profile::Resolved {
@@ -289,5 +299,25 @@ mod tests {
             MissionState::Unknown,
             "a MAVLink 1 frame or a vehicle that leaves it 0"
         );
+    }
+
+    #[test]
+    fn item_reached_comes_from_the_autopilot_only() {
+        let reached = |component_id| MavlinkFrame {
+            link: LinkId::new(1),
+            header: MavHeader {
+                system_id: 3,
+                component_id,
+                sequence: 0,
+            },
+            message: MavMessage::MISSION_ITEM_REACHED(MISSION_ITEM_REACHED_DATA { seq: 4 }),
+            signed: false,
+            received: Stamp::now(),
+        };
+        assert_eq!(
+            decode(&reached(AUTOPILOT_COMPONENT)).map(|tagged| tagged.telemetry),
+            Some(vec![DecodedTelemetry::MissionItemReached { seq: 4 }])
+        );
+        assert_eq!(decode(&reached(154)), None, "a companion's frame");
     }
 }

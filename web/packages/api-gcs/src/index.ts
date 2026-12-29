@@ -925,6 +925,21 @@ export interface components {
         };
         /** @enum {string} */
         MemberStatus: "ready" | "not_ready" | "unknown";
+        /** @description The upload record the numbers rest on, or why there are none. */
+        MissionProgressBasis: {
+            /** @enum {string} */
+            kind: "upload";
+            /** Format: int64 */
+            upload_id: number;
+        } | {
+            /** @enum {string} */
+            kind: "unknown";
+            reason: components["schemas"]["MissionProgressUnknown"];
+        };
+        /** @enum {string} */
+        MissionProgressState: "unknown" | "no_mission" | "not_started" | "active" | "paused" | "complete";
+        /** @enum {string} */
+        MissionProgressUnknown: "firmware_unknown" | "no_record" | "record_unknown" | "firmware_mismatch" | "count_unreported" | "count_mismatch";
         /** @enum {string} */
         ModeCategory: "manual" | "altitude_hold" | "position_hold" | "guided" | "auto_mission" | "takeoff" | "return" | "landing" | "other";
         /** @description One instant on both server clocks. */
@@ -1194,6 +1209,59 @@ export interface components {
                  * @description Items on the vehicle; `null` when it did not say.
                  */
                 total?: number | null;
+            };
+        };
+        /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
+        Observed_MissionProgress: {
+            /** @enum {string} */
+            state: "unknown";
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "fresh";
+            /**
+             * @description Item numbers are 1-based in the upload record's item order, the same on every firmware. They
+             *     are `null` unless `basis` is `upload`.
+             */
+            value: {
+                basis: components["schemas"]["MissionProgressBasis"];
+                /**
+                 * Format: int32
+                 * @description `null` also while the vehicle is at home, before the first item.
+                 */
+                current_item?: number | null;
+                /**
+                 * Format: int32
+                 * @description The item the vehicle last reached in this mission, never one ahead of `current_item`.
+                 */
+                reached_item?: number | null;
+                state: components["schemas"]["MissionProgressState"];
+                /** Format: int32 */
+                total_items?: number | null;
+            };
+        } | {
+            at: components["schemas"]["Moment"];
+            /** @enum {string} */
+            state: "stale";
+            /**
+             * @description Item numbers are 1-based in the upload record's item order, the same on every firmware. They
+             *     are `null` unless `basis` is `upload`.
+             */
+            value: {
+                basis: components["schemas"]["MissionProgressBasis"];
+                /**
+                 * Format: int32
+                 * @description `null` also while the vehicle is at home, before the first item.
+                 */
+                current_item?: number | null;
+                /**
+                 * Format: int32
+                 * @description The item the vehicle last reached in this mission, never one ahead of `current_item`.
+                 */
+                reached_item?: number | null;
+                state: components["schemas"]["MissionProgressState"];
+                /** Format: int32 */
+                total_items?: number | null;
             };
         };
         /** @description One observed field. Stale from 3 s after `at` (spec A-2). */
@@ -1976,6 +2044,12 @@ export interface components {
              *     fixtures carry it.
              */
             mission?: components["schemas"]["Observed_MissionCurrent"];
+            /**
+             * @description The mission in the item numbers of the upload record it rests on (spec OPS-27), observed
+             *     with the MISSION_CURRENT it reads. Always sent; optional in the schema only until the web
+             *     fixtures carry it.
+             */
+            mission_progress?: components["schemas"]["Observed_MissionProgress"];
             mode: components["schemas"]["Observed_FlightMode"];
             origin: components["schemas"]["VehicleOrigin"];
             /**

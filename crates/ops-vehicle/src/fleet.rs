@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::actor::{self, Input, Outputs, VehicleEvent, VehicleEvents};
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged};
 use crate::fence::Fences;
+use crate::mission_progress::{HeldMission, HeldMissions};
 
 const VEHICLE_QUEUE: usize = 1_024;
 const INPUT_QUEUE: usize = 1_024;
@@ -70,6 +71,7 @@ pub struct Fleet {
     snapshots: watch::Receiver<FleetSnapshot>,
     events: broadcast::Sender<VehicleEvent>,
     runs: Arc<watch::Sender<SimRuns>>,
+    book: Arc<watch::Sender<HeldMissions>>,
 }
 
 impl Fleet {
@@ -91,10 +93,12 @@ impl Fleet {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (views, _) = watch::channel(Arc::new(LinkViews::new()));
         let runs = Arc::new(watch::Sender::new(SimRuns::new()));
+        let book = Arc::new(watch::Sender::new(HeldMissions::new()));
         let router = Router {
             actors: BTreeMap::new(),
             views,
             runs: runs.subscribe(),
+            book: book.subscribe(),
             fleet: Arc::new(snapshots_tx),
             events: events.clone(),
             fences,
@@ -105,6 +109,7 @@ impl Fleet {
             snapshots,
             events,
             runs,
+            book,
         }
     }
 
@@ -139,6 +144,17 @@ impl Fleet {
             Some(run) => runs.insert(sysid, run.clone()).as_ref() != Some(&run),
             None => runs.remove(&sysid).is_some(),
         });
+    }
+
+    /// Sets what the upload records say `sysid` holds now.
+    pub fn hold_mission(&self, sysid: Sysid, held: HeldMission) {
+        self.book
+            .send_if_modified(|book| book.insert(sysid, held) != Some(held));
+    }
+
+    /// The book [`Fleet::hold_mission`] writes.
+    pub fn held_missions(&self) -> watch::Receiver<HeldMissions> {
+        self.book.subscribe()
     }
 
     /// Drops the vehicle from the fleet. Only for a vehicle the link manager no longer lists, such
@@ -187,6 +203,7 @@ struct Router {
     actors: BTreeMap<Sysid, mpsc::Sender<Input>>,
     views: watch::Sender<Arc<LinkViews>>,
     runs: watch::Receiver<SimRuns>,
+    book: watch::Receiver<HeldMissions>,
     fleet: Arc<watch::Sender<FleetSnapshot>>,
     events: broadcast::Sender<VehicleEvent>,
     fences: watch::Receiver<Fences>,
@@ -282,6 +299,7 @@ impl Router {
                 rx,
                 self.views.subscribe(),
                 self.runs.clone(),
+                self.book.clone(),
                 self.fences.clone(),
                 outputs,
             ));
@@ -303,6 +321,7 @@ impl Fleet {
             snapshots: self.snapshots.clone(),
             events: self.events.clone(),
             runs: Arc::clone(&self.runs),
+            book: Arc::clone(&self.book),
         };
         (fleet, StalledInputs(queued))
     }
