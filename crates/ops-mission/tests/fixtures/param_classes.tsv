@@ -115,7 +115,8 @@ copter-4.5,copter-4.6,copter-4.7	SCR_*	exempt	Lua scripting. A running script ca
 copter-4.5,copter-4.6,copter-4.7	LAND_*	exempt	Landing descent speeds, low-altitude switch point and pilot reposition. The descent still ends on the ground at the same spot.
 copter-4.5,copter-4.6,copter-4.7	PLND_*	exempt	Precision landing. Moves the final descent toward a target seen under the vehicle. The judged return line and altitude are unchanged. PLND_ALT_CUTOFF is a plane_precland.lua name under the same prefix.
 copter-4.5,copter-4.6,copter-4.7	PLDP_*	exempt	Payload place mission item only. Simi plans carry none.
-copter-4.5,copter-4.6,copter-4.7	MIS_*	exempt	Mission storage and restart options. The mission is G4-09's judgement; Land is a mission end (plan.rs:388-391).
+copter-4.5,copter-4.6,copter-4.7	MIS_OPTIONS	exempt	Mission option bits. The mission is G4-09's judgement; Land is a mission end (plan.rs:388-391).
+copter-4.5,copter-4.6,copter-4.7	MIS_TOTAL	exempt	Mission storage item count, read-only on the vehicle. The mission is G4-09's judgement.
 copter-4.5,copter-4.6	SYSID_THISMAV	exempt	Vehicle identity. A change makes it another fleet member (V6a).
 copter-4.7	MAV_SYSID	exempt	4.7 spelling of SYSID_THISMAV. Same reason.
 copter-4.5,copter-4.6,copter-4.7	RCMAP_ROLL	exempt	Pilot stick map. RC loss compares the throttle channel only (RCMAP_THROTTLE premise).

@@ -25,7 +25,7 @@ use utoipa::ToSchema;
 
 use crate::command::issue::{
     AckGap, AfterItem, CommandOutcome, CommandSource, Commander, Confirmation, IssueError, Issued,
-    StartStage,
+    MissionItemFault, StartStage,
 };
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
@@ -487,7 +487,12 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Repeat) => "request_in_flight",
             Self::Issue(IssueError::Busy) => "vehicle_busy",
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).code(),
-            Self::Issue(IssueError::MissionItem(_)) => todo!("#136: mission item codes"),
+            Self::Issue(IssueError::MissionItem(MissionItemFault::Restarted { .. })) => {
+                "mission_restarted"
+            }
+            Self::Issue(IssueError::MissionItem(MissionItemFault::Unconfirmed { .. })) => {
+                "mission_item_unconfirmed"
+            }
         }
     }
 
@@ -516,9 +521,11 @@ impl DomainError for CommandError {
                 // Sent, and the vehicle may or may not have acted.
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
-            Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            // Sent and taken, and the vehicle may fly an item other than the one it stopped at.
+            Self::Issue(IssueError::OtherMode { .. } | IssueError::MissionItem(_)) => {
+                StatusCode::GATEWAY_TIMEOUT
+            }
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).status(),
-            Self::Issue(IssueError::MissionItem(_)) => todo!("#136: mission item status"),
         }
     }
 
@@ -550,6 +557,15 @@ impl DomainError for CommandError {
                     params.insert("custom_mode".to_owned(), (*custom_mode).into());
                 }
             }
+            Self::Issue(IssueError::MissionItem(fault)) => match fault {
+                MissionItemFault::Restarted { expected, shown } => {
+                    params.insert("expected_item".to_owned(), (*expected).into());
+                    params.insert("item".to_owned(), (*shown).into());
+                }
+                MissionItemFault::Unconfirmed { expected } => {
+                    params.insert("expected_item".to_owned(), (*expected).into());
+                }
+            },
             _ => {}
         }
         params

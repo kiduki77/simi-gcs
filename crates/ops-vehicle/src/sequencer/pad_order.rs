@@ -536,8 +536,10 @@ impl PadOrders {
                 }
             }
             Step::Pause => {}
+            // #136. A resume answered by its mission item went out and was taken: sending it
+            // again would not change the item the vehicle flies.
             Step::Resume(decision) => match result {
-                Ok(()) => member.resume(decision),
+                Ok(()) | Err(IssueError::MissionItem(_)) => member.resume(decision),
                 Err(error) => member.resume_refused = ResumeRefusal::after(error, now),
             },
         }

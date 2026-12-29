@@ -21,10 +21,10 @@ use std::time::Instant;
 
 use ops_api::link::CommandAnswer;
 use ops_api::{
-    AltitudeLimit, Armed, EarlierCopies, Firmware, GimbalPointing, LimitUnreadable, LinkControl,
-    LinkUnavailable, MissionError, MissionTransfer, Onboard, PadOrderId, QueuedBy, RejectReason,
-    SafetyVerify, SendError, Sysid, TargetComponent, VehicleSnapshot, VehicleStates, Verb,
-    VerifyReuse,
+    AltitudeLimit, Armed, EarlierCopies, Firmware, FleetSnapshot, GimbalPointing, IdentityState,
+    LimitUnreadable, LinkControl, LinkEpoch, LinkUnavailable, MissionError, MissionState,
+    MissionTransfer, Onboard, PadOrderId, QueuedBy, RejectReason, SafetyVerify, SendError, Sysid,
+    TargetComponent, VehicleSnapshot, VehicleStates, Verb, VerifyReuse,
 };
 use simi_mavlink::{
     CommandAltitude, CommandInt, CommandLong, GlobalPoint, MavCommand, Mode, ModeCategory,
@@ -243,12 +243,105 @@ impl Outgoing {
     }
 }
 
-/// A command that went out with no clean ACK.
-enum Unconfirmed {
-    /// Telemetry decided.
-    Witnessed(Result<Confirmation, IssueError>),
-    /// Telemetry cannot tell, or the link refused it.
-    Plain(SendError),
+/// #136. What an ArduPilot resume of a vehicle not seen disarmed is judged by once answered.
+enum ItemCheck {
+    /// No fresh item from a trusted identity showed when the frame went out.
+    Unknown,
+    Expected(ItemWatch),
+}
+
+/// The item the vehicle showed when the frame went out, and whose reports may judge it.
+struct ItemWatch {
+    expected: u16,
+    identity: IdentityState,
+    epoch: LinkEpoch,
+    sent_at: Instant,
+}
+
+impl ItemCheck {
+    /// `None` when `command` is no ArduPilot resume into the mission, or the vehicle shows itself
+    /// disarmed: a disarmed vehicle flies the mission again from its start.
+    fn before_send(vehicle: &VehicleSnapshot, command: &Command, sent_at: Instant) -> Option<Self> {
+        match firmware(vehicle).ok()? {
+            Firmware::ArduPilot => {}
+            Firmware::Px4 => return None,
+        }
+        let resumes = match command {
+            Command::Continue => true,
+            Command::SetMode { mode } => enters_mission(vehicle, mode.as_str()),
+            _ => false,
+        };
+        let disarmed = fresh_value(&vehicle.armed, sent_at)
+            .is_some_and(|(armed, _)| *armed == Armed::Disarmed);
+        if !resumes || disarmed {
+            return None;
+        }
+        let shown = fresh_value(&vehicle.mission, sent_at)
+            .filter(|_| vehicle.identity.observations_trusted());
+        Some(match shown {
+            Some(mission) => Self::Expected(ItemWatch {
+                expected: mission.seq,
+                identity: vehicle.identity.clone(),
+                epoch: vehicle.link_epoch,
+                sent_at,
+            }),
+            None => Self::Unknown,
+        })
+    }
+
+    /// Spec A-11. Reads the vehicle's reports from the answer on, without its turn, for at most
+    /// [`resume::SET_CURRENT_CONFIRM`]. The first running MISSION_CURRENT after the send decides:
+    /// the expected item or a later one passes. Reports of another identity or link epoch never
+    /// decide.
+    async fn judge(
+        self,
+        mut fleet: watch::Receiver<FleetSnapshot>,
+        sysid: Sysid,
+    ) -> Result<(), MissionItemFault> {
+        let watch = match self {
+            Self::Unknown => return Err(MissionItemFault::Unconfirmed { expected: None }),
+            Self::Expected(watch) => watch,
+        };
+        let deadline = tokio::time::Instant::now() + resume::SET_CURRENT_CONFIRM;
+        let mut trusted = true;
+        loop {
+            {
+                let fleet = fleet.borrow_and_update();
+                let vehicle = fleet.get(&sysid);
+                trusted &= vehicle.is_some_and(|vehicle| {
+                    vehicle.identity == watch.identity && vehicle.link_epoch == watch.epoch
+                });
+                if let Some(shown) = vehicle.filter(|_| trusted).and_then(|v| watch.running(v)) {
+                    return if shown >= watch.expected {
+                        Ok(())
+                    } else {
+                        Err(MissionItemFault::Restarted {
+                            expected: watch.expected,
+                            shown,
+                        })
+                    };
+                }
+            }
+            match tokio::time::timeout_at(deadline, fleet.changed()).await {
+                Ok(Ok(())) => {}
+                Err(_) | Ok(Err(_)) => {
+                    return Err(MissionItemFault::Unconfirmed {
+                        expected: Some(watch.expected),
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl ItemWatch {
+    /// The item of `vehicle`'s latest MISSION_CURRENT, when it came after the send and shows the
+    /// mission running.
+    fn running(&self, vehicle: &VehicleSnapshot) -> Option<u16> {
+        let mission = vehicle.mission.value()?;
+        let after_send = vehicle.mission.at()?.mono >= self.sent_at;
+        (after_send && mission.state == MissionState::Active).then_some(mission.seq)
+    }
 }
 
 /// Runs `request` to its end on a task of its own and waits for its result. A caller that goes
@@ -543,22 +636,17 @@ impl Commander {
                 EarlierCopies::Keep
             }
         };
-        let sent = self
+        let confirmed_by = self
             .send(turn, sysid, &command, outgoing, QueuedBy::Operator, earlier)
-            .await;
-        let confirmed_by = match sent {
-            Ok(()) => {
-                self.accepted(sysid, &command).await;
-                if let Command::LandHere { .. } = command {
-                    let target = fenced_point(&command, validated.adjusted());
-                    let from = vehicle.position.value().copied();
-                    self.land_here.start(self, sysid, inputs, from, target);
-                }
-                Confirmation::Ack
+            .await?;
+        if confirmed_by == Confirmation::Ack {
+            self.accepted(sysid, &command).await;
+            if let Command::LandHere { .. } = command {
+                let target = fenced_point(&command, validated.adjusted());
+                let from = vehicle.position.value().copied();
+                self.land_here.start(self, sysid, inputs, from, target);
             }
-            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
-            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
-        };
+        }
         Ok(CommandOutcome {
             confirmed_by,
             adjusted: validated.adjusted().cloned(),
@@ -621,14 +709,9 @@ impl Commander {
                 QueuedBy::Operator
             }
         };
-        let confirmed_by = match self
+        let confirmed_by = self
             .send(turn, sysid, &command, outgoing, by, EarlierCopies::Keep)
-            .await
-        {
-            Ok(()) => Confirmation::Ack,
-            Err(Unconfirmed::Witnessed(verdict)) => verdict?,
-            Err(Unconfirmed::Plain(error)) => return Err(IssueError::Send(error)),
-        };
+            .await?;
         Ok(CommandOutcome {
             confirmed_by,
             adjusted: validated.adjusted().cloned(),
@@ -780,7 +863,8 @@ impl Commander {
     }
 
     /// Queues `outgoing` in the vehicle's turn and waits for its answer outside it. The telemetry
-    /// witness starts as the command is queued, from the vehicle's state then.
+    /// witness and an ArduPilot resume's expected item (#136) are taken as the command is queued,
+    /// from the vehicle's state then. A resume the vehicle took is then judged by its item.
     async fn send(
         &self,
         turn: Turn,
@@ -789,9 +873,14 @@ impl Commander {
         outgoing: Outgoing,
         by: QueuedBy,
         earlier: EarlierCopies,
-    ) -> Result<(), Unconfirmed> {
+    ) -> Result<Confirmation, IssueError> {
         let sent_at = now().mono;
-        let mut witness = self.fleet.snapshot(sysid).and_then(|before| {
+        let before = self.fleet.snapshot(sysid);
+        let check = before
+            .as_deref()
+            .and_then(|before| ItemCheck::before_send(before, command, sent_at));
+        let reports = self.fleet.subscribe();
+        let mut witness = before.and_then(|before| {
             Witness::before_send(self.fleet.subscribe(), &before, command, sent_at)
         });
         let answer = self.queue(turn, sysid, &outgoing, by, earlier).await;
@@ -799,22 +888,29 @@ impl Commander {
             Some(witness) => witness.during(answer).await,
             None => answer.await,
         };
-        let Err(error) = sent else {
-            return Ok(());
-        };
-        // A pad order sends a failed pause again at its next judgment while the vehicle climbs
-        // toward the layer above, so waiting out the window only delays the retry. A resume
-        // waits: the vehicle holds meanwhile.
-        let wait = match (by, command) {
-            (QueuedBy::PadOrder, Command::Pause) => VerdictWait::AtAnswer,
-            _ => VerdictWait::Window,
-        };
-        match (AckGap::of(error), witness) {
-            (Some(gap), Some(witness)) => {
-                Err(Unconfirmed::Witnessed(witness.verdict(gap, wait).await))
+        let confirmed = match sent {
+            Ok(()) => Confirmation::Ack,
+            Err(error) => {
+                // A pad order sends a failed pause again at its next judgment while the vehicle
+                // climbs toward the layer above, so waiting out the window only delays the retry.
+                // A resume waits: the vehicle holds meanwhile.
+                let wait = match (by, command) {
+                    (QueuedBy::PadOrder, Command::Pause) => VerdictWait::AtAnswer,
+                    _ => VerdictWait::Window,
+                };
+                match (AckGap::of(error), witness) {
+                    (Some(gap), Some(witness)) => witness.verdict(gap, wait).await?,
+                    _ => return Err(IssueError::Send(error)),
+                }
             }
-            _ => Err(Unconfirmed::Plain(error)),
+        };
+        if let Some(check) = check {
+            check
+                .judge(reports, sysid)
+                .await
+                .map_err(IssueError::MissionItem)?;
         }
+        Ok(confirmed)
     }
 
     /// A fenced command's clamp may take tens of milliseconds, so it runs off the async threads.
@@ -920,10 +1016,7 @@ fn point(lat: f64, lon: f64) -> Result<GlobalPoint, RejectReason> {
 fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> bool {
     match command {
         Command::MissionStart { .. } | Command::Continue => true,
-        Command::SetMode { mode } => mode_table(vehicle)
-            .ok()
-            .and_then(|table| table.settable(mode.as_str()))
-            .is_some_and(|settable| settable.mode().category() == Some(ModeCategory::AutoMission)),
+        Command::SetMode { mode } => enters_mission(vehicle, mode.as_str()),
         Command::Arm => fresh_value(&vehicle.mode, now)
             .and_then(|mode| mode.category())
             .is_none_or(|category| category == ModeCategory::AutoMission),
@@ -947,6 +1040,14 @@ fn needs_verify(vehicle: &VehicleSnapshot, command: &Command, now: Instant) -> b
         | Command::MotorTest { .. }
         | Command::MotorStop { .. } => false,
     }
+}
+
+/// Whether the mode named `mode` is the vehicle's mission mode.
+fn enters_mission(vehicle: &VehicleSnapshot, mode: &str) -> bool {
+    mode_table(vehicle)
+        .ok()
+        .and_then(|table| table.settable(mode))
+        .is_some_and(|settable| settable.mode().category() == Some(ModeCategory::AutoMission))
 }
 
 /// G4-22 V21. Only a pad order's resume and a mission resume's start of a vehicle seen armed just
