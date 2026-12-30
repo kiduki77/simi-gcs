@@ -326,6 +326,27 @@ async fn a24_an_unverified_px4_never_receives_an_upload() {
     }
 }
 
+/// issue-122 K1. PX4 reads a waypoint at 0,0 as 0°N 0°E, ArduPilot as "here".
+#[tokio::test(start_paused = true)]
+async fn a24_px4_link_never_sends_a_zero_position() {
+    let (manager, mut vehicle) = vehicle(MavAutopilot::MAV_AUTOPILOT_PX4, PX4_1_18).await;
+    let zero = WireItem {
+        x: 0,
+        y: 0,
+        ..waypoint(0)
+    };
+    let task = upload(&manager, vec![waypoint(345_611_195), zero]);
+    settle_all().await;
+    assert!(
+        vehicle.sent().is_empty(),
+        "no MISSION_COUNT reached the vehicle"
+    );
+    assert_eq!(
+        finished(task).await,
+        Err(MissionError::Codec(CodecError::ZeroPosition { at: 1 }))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_verified_px4_takes_its_canonical_items_without_home() {
     let (manager, mut vehicle) = vehicle(MavAutopilot::MAV_AUTOPILOT_PX4, PX4_1_18).await;

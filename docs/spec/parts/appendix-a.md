@@ -583,10 +583,10 @@
 
 - 규칙
   - 코덱을 고르기 전. 텔레메트리가 없으면 `unknown_vehicle`, autopilot이나 기체 종류를 모르면 `profile_unresolved`, ArduPilot·PX4가 아니면 `codec_unknown_firmware`다.
-  - PX4. `verified`가 거짓이면 인코딩·디코딩 모두 `codec_unverified`다. 인코딩은 프레임 3→6, 0→5로 바꾸고 NAV_TAKEOFF param1을 0으로 둔다. 디코딩은 current를 0으로 두고 seq를 0..N-1로 다시 매긴다. seq 빈틈과 홈 검사는 없다.
+  - PX4. `verified`가 거짓이면 인코딩·디코딩 모두 `codec_unverified`다. 인코딩은 프레임 3→6, 0→5로 바꾸고 NAV_TAKEOFF param1을 0으로 둔다. 위도와 경도가 모두 0인 이동 항목(NAV_TAKEOFF, NAV_WAYPOINT, NAV_LOITER 넷, NAV_LAND)은 `codec_zero_position { at }`으로 거부한다. `at`은 첫 그런 항목의 논리 번호다. ArduPilot은 0,0을 기체 자리로 읽지만 PX4는 북위 0° 동경 0°로 읽는다(이슈 #122). 디코딩은 current를 0으로 두고 seq를 0..N-1로 다시 매긴다. seq 빈틈과 홈 검사는 없다.
   - ArduPilot 인코딩. 합성 홈 항목(NAV_WAYPOINT, GLOBAL)을 앞에 붙이고 DO_JUMP 대상을 1 더한다. 대상이 [0, 길이) 밖이면 `codec_bad_jump`다.
   - ArduPilot 디코딩. 비어 있으면 빈 목록이다. seq가 정확히 0..N-1이 아니면 `codec_bad_wire_seq`다. 첫 항목이 NAV_WAYPOINT가 아니거나 프레임이 0(GLOBAL)·5(GLOBAL_INT)가 아니면 `codec_bad_home`이다. DO_JUMP 대상에서 1을 뺀 값이 본문 밖이면 `codec_bad_jump`다.
-  - 업로드 인코딩 오류는 409다. 받기 디코딩 오류는 요청을 실패시키지 않고 원 항목을 `decoded=false`와 오류 코드와 함께 돌려준다.
+  - 업로드 인코딩 오류 가운데 `codec_unverified`(기체 펌웨어 탓)는 409다. 계획 내용 탓인 `codec_bad_jump`, `codec_too_many_items`, `codec_zero_position`은 422다. 받기 디코딩 오류는 요청을 실패시키지 않고 원 항목을 `decoded=false`와 오류 코드와 함께 돌려준다.
 - 이유: ArduPilot은 wire seq 0을 홈에 쓴다. 코덱이 없을 때 첫 웨이포인트가 사라지고 DO_JUMP 대상이 하나씩 밀렸다(이슈 #44, `ac13886cdf` 2026-07-28). 코덱과 fail closed 검사는 `aa3dc254c5`(2026-07-22)가 넣었다.
 - 출처: `backend/comms/mission_protocol/mavlink_mission_codec.py:33`, `:104-132`(PX4), `:135-218`(ArduPilot), `:221-228`(`codec_for_firmware`). `backend/api/routers/vehicle_missions.py:87-104`, `:204-206`, `:251-260`.
 - 옛 시험: `tests/missions/test_mission_codec.py`의 `test_px4_unverified_fails_closed`, `test_codec_factory_unknown_firmware_fails_closed`, `test_ardupilot_decode_rejects_noncontiguous_wire_seq`, `test_ardupilot_decode_rejects_unexpected_seq0`, `test_ardupilot_encode_rejects_out_of_range_jump`.

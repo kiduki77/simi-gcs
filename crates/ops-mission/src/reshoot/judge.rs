@@ -414,11 +414,7 @@ impl Judge<'_> {
         &self,
         items: &[Expanded],
     ) -> Result<Result<Vec<UnverifiedReason>, Refusal>, Unplannable> {
-        let path = ExpandedPath {
-            start: None,
-            items,
-            default_loiter_radius_m: None,
-        };
+        let path = ExpandedPath { start: None, items };
         let verdict = airspace::judge(&path, &self.inputs.spatial, self.max_age_days, self.now)
             .await
             .map_err(|error| {

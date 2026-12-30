@@ -880,6 +880,10 @@ impl DomainError for UploadError {
             Self::Codec(CodecError::Unverified { version }) => {
                 put("version", json!(version.map(version_text)));
             }
+            Self::Codec(CodecError::ZeroPosition { at })
+            | Self::Transfer(MissionError::Codec(CodecError::ZeroPosition { at })) => {
+                put("at", json!(at));
+            }
             Self::Transfer(error) => {
                 if let MissionError::Rejected { result, .. } = error {
                     put("result", json!(format!("{result:?}")));
@@ -1194,7 +1198,6 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
     let path = ExpandedPath {
         start: Some(home.position),
         items: &followed.items,
-        default_loiter_radius_m: None,
     };
     let max_age_days = api.spatial_host.max_age_days().await;
     let verdict = airspace::judge(&path, &api.spatial, max_age_days, now_ms())
@@ -1235,7 +1238,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         .map_err(|_| UploadError::LimitUnknown)?;
     let policy = AltitudePolicy { limit };
     let altitude_verdict = policy
-        .judge(&followed, &safety.effective, None, &api.terrain)
+        .judge(&followed, &safety.effective, &api.terrain)
         .await?;
     let altitude = policy.decide(
         &altitude_verdict,

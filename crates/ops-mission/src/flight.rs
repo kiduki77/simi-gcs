@@ -1,6 +1,6 @@
 //! Where a mission can take the vehicle: what each item does to its position, and every stretch
-//! it may fly from one place to another. The airspace check (MIS-37) and terrain following
-//! (MIS-35) judge the same stretches.
+//! it may fly from one place to another. The airspace check (MIS-37), terrain following (MIS-35),
+//! the return checks and the altitude limit judge the same stretches.
 //!
 //! Every item goes on to the next. A jump also goes to its target, whatever its repeat count:
 //! ArduPilot skips a jump of count 0 and PX4 counts differently, so both ways stay open. A return
@@ -124,6 +124,7 @@ impl Flight {
 
 fn step(item: &WireItem, count: usize) -> Step {
     use MavCmd::*;
+    // 0,0 is the vehicle's own position on ArduPilot; the PX4 codec refuses such nav items.
     let placed = (item.x, item.y) != (0, 0);
     match item.command {
         MAV_CMD_NAV_TAKEOFF if placed => Step::Takeoff,

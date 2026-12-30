@@ -248,7 +248,6 @@ fn first_miss(
         let path = ExpandedPath {
             start: home_known.then_some(HOME),
             items: &items,
-            default_loiter_radius_m: Some(20.0),
         };
         let route = judge(&path);
         let wire: Vec<WireItem> = items.iter().map(|expanded| expanded.item).collect();
