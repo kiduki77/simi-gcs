@@ -2,6 +2,7 @@
 //! status, publish the snapshot on the fleet `watch`, then broadcast what changed. The actor does
 //! no I/O and never waits on anyone but its inputs and its own deadline.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -501,6 +502,7 @@ const NEVER_SEEN: LinkView = LinkView {
     link: LinkState::NeverSeen,
     identity: IdentityState::Ok,
     sim: false,
+    sole_boards: BTreeMap::new(),
 };
 
 impl From<BreachEvent> for VehicleEventKind {

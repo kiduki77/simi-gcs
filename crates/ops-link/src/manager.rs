@@ -95,6 +95,9 @@ pub struct VehicleLink {
     /// Only sim links ever heard it: a vehicle a Studio simulates. False from the moment any
     /// other link hears the sysid, for good.
     pub sim: bool,
+    /// During an identity conflict, each link only one of the two boards was heard on, and that
+    /// board. Empty outside a conflict.
+    pub sole_boards: BTreeMap<LinkId, BoardId>,
 }
 
 pub type VehicleLinks = Arc<BTreeMap<Sysid, VehicleLink>>;
@@ -1950,6 +1953,7 @@ where
                     identity: self.identities.state(sysid),
                     boards: self.identities.boards(sysid),
                     sim: !self.heard_real.contains(&sysid),
+                    sole_boards: self.identities.sole_boards(sysid),
                 };
                 (sysid, link)
             })

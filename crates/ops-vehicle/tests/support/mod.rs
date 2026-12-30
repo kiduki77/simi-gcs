@@ -1,13 +1,13 @@
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use ops_api::link::{BoxFuture, CommandAnswer};
 use ops_api::{
-    AglLimit, AltitudeLimit, Downloaded, EarlierCopies, IdentityState, LimitUnreadable,
+    AglLimit, AltitudeLimit, BoardId, Downloaded, EarlierCopies, IdentityState, LimitUnreadable,
     LinkAdminError, LinkControl, LinkId, LinkSpec, LinkState, LinkStatus, MavlinkFrame,
     MissionError, MissionTransfer, ParamError, ParamName, ParamReading, Priority, QueuedBy,
     RouteSummary, SafetyVerify, SendError, Stamp, Sysid, TargetComponent, UnverifiedCause,
@@ -25,6 +25,7 @@ use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 pub const L1: LinkId = LinkId::new(1);
 pub const L2: LinkId = LinkId::new(2);
+pub const L3: LinkId = LinkId::new(3);
 pub const GUIDED: u32 = 4;
 
 pub fn sysid(value: u8) -> Sysid {
@@ -73,6 +74,23 @@ impl Rig {
                     link: alive(),
                     identity,
                     sim,
+                    sole_boards: BTreeMap::new(),
+                },
+            );
+        });
+    }
+
+    /// The link manager lists `id` alive with `identity`, and names the board each link in
+    /// `sole_boards` alone heard as `id` (spec A-15, issue #130).
+    pub fn attributed(&self, id: u8, identity: IdentityState, sole_boards: &[(LinkId, BoardId)]) {
+        self.links.send_modify(|views| {
+            views.insert(
+                sysid(id),
+                LinkView {
+                    link: alive(),
+                    identity,
+                    sim: false,
+                    sole_boards: sole_boards.iter().copied().collect(),
                 },
             );
         });
@@ -93,6 +111,7 @@ impl Rig {
                     },
                     identity: IdentityState::Ok,
                     sim: false,
+                    sole_boards: BTreeMap::new(),
                 },
             );
         });

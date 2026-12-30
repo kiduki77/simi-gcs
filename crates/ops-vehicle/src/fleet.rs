@@ -4,20 +4,23 @@
 //! A frame feeds a vehicle only when it arrived on a link the identity rules trust for that
 //! vehicle (spec A-15). Before routing a frame the router takes any identity change the link
 //! manager published, and the manager publishes a change before it forwards the frames that
-//! follow it, so no frame is judged by an allow-list older than the frame.
+//! follow it, so no frame is judged by an allow-list older than the frame. Every listed vehicle's
+//! autopilot HEARTBEAT also goes to the per-link record telemetry confirmation reads
+//! ([`crate::heard`]), counted or not.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ops_api::{
-    FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, TargetIntel,
-    VehicleSnapshot, VehicleStates,
+    BoardId, FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid,
+    TargetIntel, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::actor::{self, Input, Outputs, VehicleEvent, VehicleEvents};
 use crate::decode::{DecodedTelemetry, SourceTag, Tagged};
 use crate::fence::Fences;
+use crate::heard::{Beat, Heard, HeardVehicle};
 use crate::mission_progress::{HeldMission, HeldMissions};
 
 const VEHICLE_QUEUE: usize = 1_024;
@@ -31,6 +34,9 @@ pub struct LinkView {
     pub identity: IdentityState,
     /// Only sim links ever heard it. The vehicle shows as a sim vehicle exactly while this holds.
     pub sim: bool,
+    /// During an identity conflict, each link only one of the two boards was heard on, and that
+    /// board. Empty outside a conflict.
+    pub sole_boards: BTreeMap<LinkId, BoardId>,
 }
 
 pub type LinkViews = BTreeMap<Sysid, LinkView>;
@@ -72,6 +78,7 @@ pub struct Fleet {
     events: broadcast::Sender<VehicleEvent>,
     runs: Arc<watch::Sender<SimRuns>>,
     book: Arc<watch::Sender<HeldMissions>>,
+    heard: watch::Receiver<Heard>,
 }
 
 impl Fleet {
@@ -94,6 +101,7 @@ impl Fleet {
         let (views, _) = watch::channel(Arc::new(LinkViews::new()));
         let runs = Arc::new(watch::Sender::new(SimRuns::new()));
         let book = Arc::new(watch::Sender::new(HeldMissions::new()));
+        let (heard_tx, heard) = watch::channel(Heard::default());
         let router = Router {
             actors: BTreeMap::new(),
             views,
@@ -102,6 +110,7 @@ impl Fleet {
             fleet: Arc::new(snapshots_tx),
             events: events.clone(),
             fences,
+            heard: heard_tx,
         };
         tokio::spawn(router.run(frames, links, view, inputs_rx));
         Self {
@@ -110,6 +119,7 @@ impl Fleet {
             events,
             runs,
             book,
+            heard,
         }
     }
 
@@ -187,6 +197,11 @@ impl Fleet {
     pub fn events(&self) -> VehicleEvents {
         VehicleEvents(self.events.subscribe())
     }
+
+    /// Each listed vehicle's autopilot HEARTBEATs per link, with the identity they were judged by.
+    pub(crate) fn heard(&self) -> watch::Receiver<Heard> {
+        self.heard.clone()
+    }
 }
 
 impl VehicleStates for Fleet {
@@ -207,6 +222,7 @@ struct Router {
     fleet: Arc<watch::Sender<FleetSnapshot>>,
     events: broadcast::Sender<VehicleEvent>,
     fences: watch::Receiver<Fences>,
+    heard: watch::Sender<Heard>,
 }
 
 impl Router {
@@ -244,17 +260,41 @@ impl Router {
                 input = inputs.recv() => match input {
                     None => return,
                     Some(RouterInput::Vehicle(sysid, input)) => self.deliver(sysid, input),
-                    // The actor drops its snapshot once its queue closes.
-                    Some(RouterInput::Forget(sysid)) => {
-                        self.actors.remove(&sysid);
-                    }
+                    Some(RouterInput::Forget(sysid)) => self.forget(sysid),
                 },
             }
         }
     }
 
+    fn forget(&mut self, sysid: Sysid) {
+        // The actor drops its snapshot once its queue closes.
+        self.actors.remove(&sysid);
+        self.heard.send_if_modified(|heard| {
+            heard.contains_key(&sysid) && Arc::make_mut(heard).remove(&sysid).is_some()
+        });
+    }
+
     fn refresh(&mut self, views: LinkViews) {
         let sysids: Vec<Sysid> = views.keys().copied().collect();
+        self.heard.send_if_modified(|heard| {
+            let before = heard.len();
+            let heard = Arc::make_mut(heard);
+            heard.retain(|sysid, _| views.contains_key(sysid));
+            let mut changed = heard.len() != before;
+            for (sysid, view) in &views {
+                let vehicle = heard.entry(*sysid).or_insert_with(|| {
+                    changed = true;
+                    Arc::new(HeardVehicle::listed(view))
+                });
+                if vehicle.identity != view.identity || vehicle.sole_boards != view.sole_boards {
+                    let vehicle = Arc::make_mut(vehicle);
+                    vehicle.identity = view.identity.clone();
+                    vehicle.sole_boards = view.sole_boards.clone();
+                    changed = true;
+                }
+            }
+            changed
+        });
         self.views.send_replace(Arc::new(views));
         for sysid in sysids {
             self.actor(sysid);
@@ -268,11 +308,20 @@ impl Router {
         else {
             return;
         };
-        let counts = self
-            .views
-            .borrow()
-            .get(&sysid)
-            .is_some_and(|view| telemetry_counts(&view.identity, frame.link));
+        let views = self.views.borrow();
+        let Some(view) = views.get(&sysid) else {
+            return;
+        };
+        let counts = telemetry_counts(&view.identity, frame.link);
+        if let Some(beat) = Beat::of(&frame) {
+            self.heard.send_modify(|heard| {
+                let vehicle = Arc::make_mut(heard)
+                    .entry(sysid)
+                    .or_insert_with(|| Arc::new(HeardVehicle::listed(view)));
+                Arc::make_mut(vehicle).heard(frame.link, beat);
+            });
+        }
+        drop(views);
         if counts {
             self.deliver(sysid, Input::Frame(Box::new(frame)));
         }
@@ -322,6 +371,7 @@ impl Fleet {
             events: self.events.clone(),
             runs: Arc::clone(&self.runs),
             book: Arc::clone(&self.book),
+            heard: self.heard.clone(),
         };
         (fleet, StalledInputs(queued))
     }

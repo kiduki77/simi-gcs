@@ -21,6 +21,7 @@ fn views(links: &VehicleLinks) -> LinkViews {
                 link: vehicle.link,
                 identity: vehicle.identity.clone(),
                 sim: vehicle.sim,
+                sole_boards: vehicle.sole_boards.clone(),
             };
             (*sysid, view)
         })
