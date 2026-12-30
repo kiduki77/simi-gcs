@@ -309,7 +309,9 @@
   - 비컨의 호스트 충돌(`backend/comms/vehicle_beacon_listener.py:300-320`)은 경고와 준비 상태만 남기고 송신을 막지 않는다. 이 결정은 비컨 충돌에 닿지 않는다.
 - **결정(2026-12-08, 재검토 반영)**: 위 결정을 고친다. 같은 sysid를 쓰는 가짜 보드 하나가 비행 중인 기체의 RTL을 끝없이 막을 수 있었기 때문이다.
   - 충돌 중에도 비상 명령(A-26의 set_mode, rtl, land, change_speed와 이를 쓰는 pause, continue)은 막지 않는다. 비상 명령은 그 sysid의 후보 링크 모두로 나간다. 어느 보드가 받았는지 모르므로 ACK는 `SendError::AckAmbiguous`로 끝난다. 그 밖의 프레임은 위 결정대로 막는다.
-  - (2026-12-11, #129) 충돌 중 비상 명령의 결과는 텔레메트리로 확인하지 않는다. 기체 상태는 모든 링크의 보고를 합친 하나라서 어느 보드의 보고인지 모른다. 답은 504 `ack_ambiguous`이고, 운용자는 링크별 보기로 결과를 본다. 앞 문장은 "결과는 텔레메트리로 확인한다(G2-15)"였지만 코드는 그렇게 한 적이 없다. 링크별 확인은 #130이 맡는다. 시험은 `crates/ops-vehicle/tests/issue.rs`의 `a15_a_conflict_at_the_send_confirms_nothing`이다.
+  - (2026-12-30, #130) 충돌 중 rtl과 land는 링크별 autopilot HEARTBEAT로 확인한다(A-19 결정(2026-12-30, #119 #130)). 링크 관리자는 충돌 중 두 보드 가운데 하나만 들린 링크와 그 보드를 `VehicleLink.sole_boards`로 내보낸다(`crates/ops-link/src/identity.rs`의 `sole_boards`). 송신 때 신선한 링크가 모두 이 목록에 들고 그 링크들에 두 보드가 다 매여 있어야 확인을 시작한다. 그 링크 모두가 창 안에서 요청한 모드 범주를 두 번 잇달아 보이면 200 `confirmed_by: telemetry`다. 그래서 200은 두 보드 모두 돌아온다는 뜻이다(조정자 결정 Q1). 충돌 중에는 창이 끝나도 조용한 링크를 빼지 않는다. 매임이나 신원이 기다리는 동안 바뀌면 확인하지 않는다. 그 밖에는 504 `ack_ambiguous`다. change_speed는 확인하지 않는다. 두 보드가 다 들리는 링크 하나만 있는 충돌(두 기체가 한 라디오망)도 504다. 앞 결정(2026-12-11, #129)은 충돌 중에는 확인하지 않는다였다. 기체 상태가 모든 링크의 보고를 합친 하나라서 어느 보드의 보고인지 몰랐기 때문이다. 충돌 중에도 합친 상태에는 어느 링크의 보고도 닿지 않는다(위 규칙 그대로). 시험은 `crates/ops-vehicle/tests/confirm_links.rs`의 `a15_*`, `crates/ops-link/tests/sole_boards.rs`, `crates/ops-vehicle/tests/issue.rs`의 `a15_a_conflict_at_the_send_confirms_nothing`, SITL `parity/e2e/scenarios/sysid_collision.py` S6이다.
+    - 남는 한계: 충돌 중에는 둘째 잇단 보고가 창 안에 닿아야 한다. 마지막 사본(2 s)이 닿은 뒤 HEARTBEAT 하나를 잃으면 둘째 보고가 창 밖(약 5.3 s)이라 504 `ack_ambiguous`다. 정상 경로의 "HEARTBEAT 하나를 잃어도 창 안"은 충돌 중에는 없다.
+    - 남는 위험: 두 보드가 섞인 링크에서 다른 보드의 AUTOPILOT_VERSION 답을 모두 잃으면 그 링크가 한 보드에 매인 채 남는다. 충돌 중 10 s마다 다시 묻고, 두 번 잇달아 규칙이 막는다. 다른 보드의 HEARTBEAT까지 하나 잃어야 거짓 200이 된다.
   - 충돌 중에는 AUTOPILOT_VERSION을 10 s마다 후보 링크 모두에 다시 묻는다. 충돌 차단을 넘는 주기 요청은 이것 하나다.
   - 한 보드가 30 s 동안 답했고 다른 보드가 그동안 답하지 않았으면 답하지 않은 보드를 잊고 충돌을 푼다. 두 보드가 다 답하거나 다 조용하면 충돌은 이어진다. 위 규칙의 경로 만료, 재연결, 링크 제거도 그대로 충돌을 푼다.
   - (2026-12-08, 마지막 검토 반영) 30 s는 보드의 마지막 답과 충돌 시작 중 늦은 쪽부터 잰다. 첫 보드가 답한 지 30 s가 지나 충돌이 시작되어도 두 보드 모두 탐침에 답할 시간을 온전히 받는다.
@@ -428,7 +430,7 @@
   - ACK가 한 키의 두 명령 중 어느 것의 것인지 모르면 뒤 명령을 깨끗한 수락으로 끝내지 않는다. 결과는 `SendError::AckAmbiguous`다.
   - 3.0 s 안에 ACK가 없으면 `ack_timeout`으로 끝내고 그 명령을 3.0 s 더 격리한다. 격리 중에 온 ACK는 아무것도 풀지 않는다.
   - 바이트가 같은 명령(command와 param 일곱 개가 같다)은 격리 중이거나 IN_PROGRESS를 받은 항목을 대신한다. 어느 사본의 ACK든 뜻이 같으므로 보통대로 푼다. 같은 명령이 아직 첫 ACK를 기다리면 다시 보낸 것은 `request_in_flight`다.
-  - 비상 명령(A-26의 set_mode, rtl, land, change_speed)은 격리 중이거나 진행 중인 다른 명령에 막히지 않는다. 앞 명령을 대신하고, 아직 기다리던 앞 명령은 `SendError::Superseded`로 끝난다. ACK가 앞 명령의 것일 수 있으면 비상 명령은 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(아래 결정(2026-12-10, #111 텔레메트리 확인)). 신원 충돌 중에는 확인하지 않는다(A-15).
+  - 비상 명령(A-26의 set_mode, rtl, land, change_speed)은 격리 중이거나 진행 중인 다른 명령에 막히지 않는다. 앞 명령을 대신하고, 아직 기다리던 앞 명령은 `SendError::Superseded`로 끝난다. ACK가 앞 명령의 것일 수 있으면 비상 명령은 `SendError::AckAmbiguous`로 끝난다. 결과는 텔레메트리로 확인한다(아래 결정(2026-12-10, #111 텔레메트리 확인)). 신원 충돌 중에는 rtl과 land만 두 보드 모두의 보고로 확인한다(A-15, 아래 결정(2026-12-30, #119 #130)).
   - IN_PROGRESS는 호출자에게 수락으로 끝내고 자리를 푼다. 그 명령은 마지막 IN_PROGRESS 뒤 6.0 s(ACK 기한과 격리) 동안 답을 받을 수 있는 것으로 남는다. 그동안 다른 명령에 온 최종 ACK는 위 모호성 규칙을 따른다.
   - 비상 명령이 아니고 바이트도 다른 명령은 격리 중 `request_in_flight`로 거부한다.
   - (2026-12-08, 마지막 검토 반영) IN_PROGRESS를 받은 명령은 다른 명령이 대신하거나 ACK가 모호해도 진행 중으로 남고, 그 키에 오는 IN_PROGRESS마다 6.0 s를 다시 받는다. 그래서 그 명령이 계속 보내는 IN_PROGRESS는 뒤 명령을 수락으로 끝내지 않는다. 시험은 `final_review.rs`의 `a_stale_in_progress_never_accepts_a_later_command`다.
@@ -488,13 +490,13 @@
   - 대상은 모드 전환(set_mode, rtl, land, pause, continue)과 arm, disarm, PX4 takeoff다(2026-12-11, #129). 동사마다 무엇으로 확인하는지는 `crates/ops-vehicle/src/command/confirm.rs`의 `Proof::of` 한 곳에서 정한다. 와일드카드가 없어 새 동사는 정하기 전에는 빌드되지 않는다.
   - 확인하지 않는 동사와 이유. change_speed, goto, land_here, change_altitude, set_yaw, hold_yaw는 결과가 창보다 오래 걸려 쌓인다. 탑재물 명령은 기체 상태에 결과가 없다. motor_test, motor_stop은 추론으로 끝냈다고 보고하지 않는다. set_current는 임무가 날며 MISSION_CURRENT를 스스로 올린다.
   - mission_start는 확인하지 않는다(2026-12-11, #129). ArduCopter의 MISSION_START 처리(`Copter-4.5.7` `GCS_Mavlink.cpp:956-966`)는 4.5.7에서 `first_item`을 읽지 않고, 4.6.3과 4.7.3에서는 0이 아니면 거부한다. 어느 판이든 AUTO로 바꾼 뒤 `MIS_RESTART`에 따라 이어서 시작한다(#125). PX4 `v1.18.0`은 시작 항목을 MISSION_CURRENT로만 보이고, continue도 같은 MISSION 모드와 현재 항목을 보인다. 어느 쪽도 모드만으로 이 명령이 `first_item`에서 임무를 시작했다는 것을 보이지 못한다. 잘못된 200보다 정직한 504를 고른다. #125 뒤 ArduPilot은 항목 프레임으로 첫 항목을 먼저 둔다. 그래도 모드만으로는 이 명령이 시작했음을 보이지 못하므로 확인하지 않는다.
-  - 송신 직전 상태가 믿는 신원의 신선한 값이어야 한다. 그 값이 요청한 상태가 아니어야 한다. 송신 전부터 요청한 상태였으면 확인하지 않고 링크 결과 그대로 끝난다. 그 보고는 명령이 한 일을 보이지 않는다.
-  - 보고는 송신 뒤에 받은 것이어야 하고, 송신 시각부터 4.5 s 안에 받은 것이어야 한다(양 끝 포함). 4.5 s는 ACK 기한 3.0 s에 HEARTBEAT 주기 1.0 s와 지연 0.5 s를 더한 값이다. 2 s에 나간 마지막 사본의 결과가 HEARTBEAT 하나를 잃어도 창 안에 닿는다(2026-12-11, #129. 앞은 3.0 s). 그동안 신원 상태와 `link_epoch`가 송신 때와 같아야 하고, 기체가 함대에 남아 있어야 한다. 하나라도 바뀌면 확인하지 않는다. 다른 보드의 보고일 수 있어서다.
+  - 송신 직전 상태가 믿는 신원의 신선한 값이어야 한다. 그 값이 요청한 상태가 아니어야 한다. 송신 전부터 요청한 상태였으면 확인하지 않고 링크 결과 그대로 끝난다. 그 보고는 명령이 한 일을 보이지 않는다. (2026-12-30, #119) 송신 직전 상태는 링크마다 따로 본다. 신원 규칙이 세는 링크 가운데 송신 때 HEARTBEAT가 신선한 링크 모두가 요청한 상태가 아니어야 한다.
+  - 보고는 송신 뒤에 받은 것이어야 하고, 송신 시각부터 4.5 s 안에 받은 것이어야 한다(양 끝 포함). 4.5 s는 ACK 기한 3.0 s에 HEARTBEAT 주기 1.0 s와 지연 0.5 s를 더한 값이다. 2 s에 나간 마지막 사본의 결과가 HEARTBEAT 하나를 잃어도 창 안에 닿는다(2026-12-11, #129. 앞은 3.0 s). 그동안 신원 상태와 `link_epoch`가 송신 때와 같아야 하고, 기체가 함대에 남아 있어야 한다. (2026-12-30, #130) 충돌 중 링크의 보드 매임(`sole_boards`)도 같아야 한다. 신원과 매임은 그 HEARTBEAT를 기록한 값에서 읽는다. 하나라도 바뀌면 확인하지 않는다. 다른 보드의 보고일 수 있어서다.
   - 운용자 명령의 요청한 상태가 보이지 않으면 답은 송신 뒤 4.5 s에 온다(앞은 3 s). 확인하지 않는 동사는 링크의 답(3 s) 그대로다. 그래서 앞 요청의 답이 뒤 요청의 답보다 늦게 올 수 있다. 클라이언트는 답마다 그 요청의 결과로 읽고, 기체의 현재 상태로 읽지 않는다.
-  - 판단은 창 안에서 받은 마지막 보고로 한다. 링크가 답하기를 기다리는 동안에도 보고를 읽는다. 그래서 링크가 창이 끝난 뒤에 답해도 창 안의 보고가 센다.
-  - 마지막 보고가 요청한 모드(rtl, land는 같은 범주)나 armed 비트를 보이면 수락이다. HTTP는 `confirmed_by: telemetry`로 200이다. armed는 텔레메트리에서 온 값만 센다. ACK로 적은 값은 세지 않는다.
-  - 마지막 보고가 송신 전과 같으면 링크 결과 그대로다.
-  - 요청한 모드도 송신 전 모드도 아닌 모드(failsafe RTL 따위)면 성공이 아니다. 504 `vehicle_in_other_mode`로 그 모드(`mode`, 이름을 모르면 `custom_mode`)와 링크 결과(`ack`)를 함께 알린다. 기체가 명령을 따른 뒤에 바뀌었는지는 알 수 없다.
+  - 판단은 링크마다 창 안에서 받은 마지막 보고로 한다(2026-12-30, #119. 앞은 모든 링크를 합친 마지막 보고). 링크가 답하기를 기다리는 동안에도 보고를 읽는다. 그래서 링크가 창이 끝난 뒤에 답해도 창 안의 보고가 센다.
+  - 송신 때 신선했던 링크가 모두 창 안에서 보고했고 보고한 링크의 마지막 보고가 모두 요청한 모드(rtl, land는 같은 범주)나 armed 비트를 보이면 수락이다. HTTP는 `confirmed_by: telemetry`로 200이다. 창이 끝나면 송신 뒤 조용한 링크를 빼고 보고한 링크로 판단한다. 한 링크의 늦은 보고는 혼자 확인하지 못한다. 그래서 링크가 여럿이면 답은 가장 느린 링크의 첫 창 안 보고까지 늦어질 수 있다. 확인은 autopilot HEARTBEAT만 읽는다. companion이 이끄는 동안에도 그렇다(조정자 결정 Q2). armed는 텔레메트리에서 온 값만 센다. ACK로 적은 값은 세지 않는다. 송신 직전 상태로는 ACK로 적은 값이 그 링크의 HEARTBEAT보다 새로우면 그 값을 쓴다.
+  - 마지막 보고가 송신 전과 같거나 링크마다 다르면 링크 결과 그대로다.
+  - 보고한 링크가 모두 요청한 모드도 송신 전 모드도 아닌 같은 모드(failsafe RTL 따위)를 보이면 성공이 아니다. 504 `vehicle_in_other_mode`로 그 모드(`mode`, 이름을 모르면 `custom_mode`)와 링크 결과(`ack`)를 함께 알린다. 기체가 명령을 따른 뒤에 바뀌었는지는 알 수 없다.
   - 확인 출처는 명령 결과와 감사 행에 남는다. 감사 행의 `params.outcome`은 `{"confirmed_by":"ack"}`나 `{"confirmed_by":"telemetry","ack":"ack_timeout"}`다. 실패면 `{"code":"ack_timeout"}`처럼 오류 코드와 params를 적는다(`simi_http::AuditOutcome`).
   - 다시 보내기(위 결정)는 그대로 둔다. 둘은 서로 다른 손실을 지킨다. 명령 프레임을 잃으면 기체는 바뀌지 않아 텔레메트리가 확인할 것이 없다. 이때 HEARTBEAT는 송신 전 상태를 보이므로 사본이 안전하게 나간다. ACK만 잃으면 HEARTBEAT가 바뀐 상태를 보여 사본은 멈추고 텔레메트리가 확인한다.
   - PX4 takeoff는 TAKEOFF 모드로 확인한다(2026-12-11, #129). PX4 commander는 NAV_TAKEOFF를 받으면 AUTO_TAKEOFF로 바꾸고(`Commander.cpp:1210-1219`), 공중에서 이륙을 마치면 AUTO_LOITER로 바꾼다(`:2212-2220`). 그래서 창 안에서 TAKEOFF를 본 뒤의 hold 모드(LOITER)는 계속 확인으로 친다. 그 밖의 뒤 모드는 그 모드로 알린다(504 `vehicle_in_other_mode`). TAKEOFF를 본 뒤에는 송신 전 모드도 그 밖의 모드다.
@@ -509,13 +511,18 @@
     - 착륙 뒤 자동 disarm(ArduCopter `DISARM_DELAY`, PX4 `COM_DISARM_LAND`)이 창 안에 일어난 경우. disarm은 수락이다.
     - 다른 GCS나 조종사의 RC 스위치가 같은 4.5 s 안에 같은 모드나 armed 상태를 고른 경우. 창이 3 s에서 4.5 s로 늘어 이 노출도 절반 늘었다.
     - 기체가 4.5 s 안에 재부팅해 기본 모드로 올라왔고 그 모드가 요청한 모드인 경우. 재부팅은 disarm도 만든다. 링크는 5 s 동안 조용해야 죽으므로(A-20) 창 안에서는 `link_epoch`가 그대로다.
-    - 느린 둘째 링크가 늦게 전한 옛 HEARTBEAT가 송신 직전 상태로 잡힌 경우. 기체는 이미 요청한 상태였는데 옛 보고 때문에 바뀐 것으로 보인다.
     - 다른 동사가 같은 상태를 요청한 경우. continue와 set_mode AUTO, pause와 set_mode BRAKE, rtl과 set_mode RTL, land와 land_here의 LAND가 그렇다. 모드 동사는 같은 DO_SET_MODE를 보내므로 그 상태가 결과 전부다. 200은 거짓을 말하지 않는다.
     - PX4에서 takeoff의 ACK를 잃은 뒤 운용자의 set_mode TAKEOFF, 다른 GCS나 RC 스위치가 TAKEOFF를 고른 경우. 기체는 이륙하지만 `alt_m`이 아니라 `MIS_TAKEOFF_ALT`까지 오른다. 남는 위험으로 받아들인다(조정자 결정 Q11).
-  - 송신 직전 상태를 링크별 도착 순서로 고르는 방법은 넣지 않았다. 기체 상태는 모든 링크의 보고를 합친 하나라서 링크별 값을 따로 들어야 한다. 값싸지 않아 #119로 남긴다.
+  - (2026-12-30, #119) 앞에는 송신 직전 상태를 합친 기체 상태에서 골랐다. 느린 둘째 링크가 늦게 전한 옛 HEARTBEAT가 송신 직전 상태로 잡히면, 이미 요청한 상태였던 기체가 바뀐 것으로 보였다. 이제 확인은 링크별 기록(`crates/ops-vehicle/src/heard.rs`)을 읽는다. 아래 결정(2026-12-30, #119 #130)이다.
   - 이유: pad_order_swarm 간헐 실패에서 기체는 GUIDED로 바뀌었거나 arm했는데 mavp2p가 ACK를 버려 504가 났다. 다시 보내기만으로는 고칠 수 없었다. 기체가 바뀌면 그것을 보이는 HEARTBEAT가 다음 사본보다 먼저 닿아 사본이 나가지 않는다.
   - 시험은 `crates/ops-vehicle/tests/issue.rs`의 `a19_a_lost_ack_is_confirmed_by_the_mode_change_telemetry_shows`, `a19_a_failsafe_after_the_change_is_not_success`, `a19_a_report_inside_the_window_counts_however_late_the_link_answers`, `a19_a_new_link_epoch_during_the_wait_confirms_nothing`, `a19_arm_and_disarm_are_confirmed_by_the_armed_bit`, `a19_an_ambiguous_disarm_is_confirmed_by_the_armed_bit`와 `crates/ops-vehicle/tests/command_http.rs`의 `a19_the_audit_row_says_how_the_command_was_confirmed`다.
   - #129의 시험은 `crates/ops-vehicle/src/command/confirm_tests.rs`(`every_verb_has_a_decided_proof`, `the_window_bound_is_inclusive`, `only_a_lost_or_ambiguous_ack_is_witnessed`), `crates/ops-vehicle/tests/issue.rs`의 `a19_every_mode_verb_is_confirmed_by_the_mode_it_asks_for`, `a19_a_lost_arducopter_takeoff_ack_keeps_the_link_answer`, `a19_a_lost_px4_takeoff_ack_is_confirmed_by_the_takeoff_mode`, `a19_a_verb_without_a_proof_keeps_the_link_answer`, `a19_a_report_after_the_last_copy_still_confirms`, `a19_an_unconfirmed_command_answers_when_the_window_ends`, `a19_a_vehicle_forgotten_during_the_window_confirms_nothing`, `a19_an_earlier_request_can_answer_after_a_later_one`, `crates/ops-vehicle/tests/order.rs`의 `a26_an_emergency_command_never_waits_for_an_earlier_verdict`, `crates/ops-vehicle/src/command/order_tests.rs`의 `a22_a_pad_pause_with_no_answer_is_retried_when_the_link_gives_up`, `crates/ops-vehicle/tests/command_http.rs`의 `a19_a_takeoff_confirmed_by_telemetry_says_so`, `crates/simi-mavlink/src/modes.rs`의 `takeoff_mode_follows_firmware`다. SITL은 `parity/e2e/scenarios/ack_loss.py`다. ACK를 모두 버리는 프록시(`_ack_drop.py`)를 거쳐 ArduPilot과 PX4에서 arm, disarm, 모드 전환, RTL, land, PX4 takeoff가 `confirmed_by: telemetry`로 끝나는지 본다.
+- **결정(2026-12-30, #119 #130 링크별 확인)**: 텔레메트리 확인은 링크마다 따로 들은 autopilot HEARTBEAT로 한다. 설계는 orchestrate 저장소의 `designs/issue-119-130.md`다.
+  - 함대 라우터가 목록에 든 sysid의 autopilot HEARTBEAT를 링크마다 최근 둘씩 기록한다(`crates/ops-vehicle/src/heard.rs`). 신원 규칙이 세지 않는 링크의 것도 기록하지만 합친 기체 상태에는 그대로 닿지 않는다(A-15). 한 링크 안에서 먼저 받은 프레임이 늦게 오면 새 기록을 대신하지 않는다. 신원과 충돌 중 보드 매임은 링크 관리자의 값이 바뀔 때 같은 기록에 넣는다. 목록에서 빠진 sysid와 잊은 기체의 기록은 지운다.
+  - 링크를 세는 규칙은 송신 때 신원으로 정한다. 열림은 모든 링크, 제한은 `routable`, 충돌은 `sole_boards`에 든 링크다. 세지 않는 링크의 보고는 송신 직전 상태도, 보고한 링크도 되지 않는다. 송신 뒤 처음 들린 링크는 세면 보고한 링크에 든다.
+  - 판정은 순수 함수 하나다(`crates/ops-vehicle/src/command/confirm.rs`의 `decide`). 창이 끝나기 전, 패드 순서 pause의 `NoAck`, 함대가 멈췄을 때, 충돌 중에는 송신 때 신선했던 링크가 모두 보고하고 보고한 링크가 모두 요청한 상태여야 한다. 창이 끝나면 보고한 링크가 하나 이상이고 모두 요청한 상태거나 모두 같은 다른 모드여야 한다. 그 밖에는 링크 결과다.
+  - 남는 위험: 송신 때 신선했던 링크가 창 내내 조용하고 남은 링크가 4.5 s보다 늦게 옛 상태를 전하면 창 끝 판정이 틀릴 수 있다. 4.5 s 넘는 지연은 신선도 3 s보다 길어 실제로는 신선한 링크가 아니다.
+  - 시험은 `crates/ops-vehicle/tests/confirm_links.rs`(`a19_*`, `a22_a_pad_pause_needs_every_link_at_the_answer`), `crates/ops-vehicle/src/command/confirm_tests.rs`의 `a19_a_vehicle_no_longer_listed_during_the_wait_confirms_nothing`이다.
 
 ### A-20 링크 죽음은 침묵으로만
 

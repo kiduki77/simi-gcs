@@ -15,6 +15,7 @@ pub mod decode;
 pub mod fence;
 mod fleet;
 pub mod fresh;
+mod heard;
 pub mod http;
 pub mod mission_progress;
 pub mod readiness;

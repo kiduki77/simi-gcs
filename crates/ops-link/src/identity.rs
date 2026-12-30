@@ -403,6 +403,25 @@ impl Identities {
         })
     }
 
+    /// During a conflict, each link that still hears the sysid and was heard naming only one of
+    /// the two boards, with that board. Empty outside a conflict (issue #130).
+    pub fn sole_boards(&self, sysid: Sysid) -> BTreeMap<LinkId, BoardId> {
+        let Some(Phase::Conflict { boards: [a, b], .. }) =
+            self.vehicles.get(&sysid).map(|record| &record.phase)
+        else {
+            return BTreeMap::new();
+        };
+        fn only<'a>(
+            seen: &'a Seen,
+            other: &'a Seen,
+        ) -> impl Iterator<Item = (LinkId, BoardId)> + 'a {
+            seen.links
+                .difference(&other.links)
+                .map(|link| (*link, seen.board))
+        }
+        only(a, b).chain(only(b, a)).collect()
+    }
+
     pub fn conflicted(&self) -> BTreeSet<Sysid> {
         self.vehicles
             .iter()

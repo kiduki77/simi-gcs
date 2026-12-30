@@ -1953,7 +1953,7 @@ where
                     identity: self.identities.state(sysid),
                     boards: self.identities.boards(sysid),
                     sim: !self.heard_real.contains(&sysid),
-                    sole_boards: BTreeMap::new(),
+                    sole_boards: self.identities.sole_boards(sysid),
                 };
                 (sysid, link)
             })

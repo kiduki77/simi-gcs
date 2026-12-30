@@ -742,7 +742,7 @@ impl Commander {
             self.fleet
                 .snapshot(sysid)
                 .is_none_or(|before| Witness::before_send(
-                    self.fleet.subscribe(),
+                    &self.fleet,
                     &before,
                     command,
                     now().mono
@@ -880,9 +880,8 @@ impl Commander {
             .as_deref()
             .and_then(|before| ItemCheck::before_send(before, command, sent_at));
         let reports = self.fleet.subscribe();
-        let mut witness = before.and_then(|before| {
-            Witness::before_send(self.fleet.subscribe(), &before, command, sent_at)
-        });
+        let mut witness =
+            before.and_then(|before| Witness::before_send(&self.fleet, &before, command, sent_at));
         let answer = self.queue(turn, sysid, &outgoing, by, earlier).await;
         let sent = match witness.as_mut() {
             Some(witness) => witness.during(answer).await,

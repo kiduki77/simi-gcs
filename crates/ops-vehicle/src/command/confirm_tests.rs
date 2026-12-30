@@ -3,9 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use ops_api::{
-    IdentityState, LinkUnavailable, QueuedBy, SendError, VehicleResult, VehicleStates, Verb,
-};
+use ops_api::{IdentityState, LinkUnavailable, QueuedBy, SendError, VehicleResult, Verb};
 use simi_mavlink::Firmware;
 use simi_mavlink::mavlink::dialects::ardupilotmega::{GLOBAL_POSITION_INT_DATA, MavMessage};
 
@@ -101,8 +99,7 @@ async fn every_verb_has_a_decided_proof() {
             let verb = command.verb();
             let rig = before(firmware, verb).await;
             let vehicle = rig.vehicle(1);
-            let witness =
-                Witness::before_send(rig.fleet.subscribe(), &vehicle, &command, now().mono);
+            let witness = Witness::before_send(&rig.fleet, &vehicle, &command, now().mono);
             assert_eq!(
                 witness.is_some(),
                 has_proof(verb, firmware),
@@ -202,4 +199,44 @@ async fn only_a_lost_or_ambiguous_ack_is_witnessed() {
             "{answer:?}"
         );
     }
+}
+
+/// Issue #119. The link manager stops listing the vehicle after GUIDED showed, and the fleet keeps
+/// its actor. The router forgets its HEARTBEATs, so whose report GUIDED was cannot be told.
+#[tokio::test(start_paused = true)]
+async fn a19_a_vehicle_no_longer_listed_during_the_wait_confirms_nothing() {
+    let rig = Rig::new();
+    rig.identity(1, IdentityState::Ok);
+    rig.send(L1, 1, home(375_000_000));
+    rig.send(L1, 1, altitude(20.0));
+    rig.send(L1, 1, heartbeat(LOITER, true));
+    settle().await;
+    run_for(Duration::from_millis(100)).await;
+    let link = FakeControl::default();
+    link.delay(Duration::from_millis(3_010));
+    link.answer(Some(Err(SendError::NoAck)));
+    let task = tokio::spawn({
+        let commander = commander(&rig, &link, None);
+        async move {
+            let guided = Command::SetMode {
+                mode: ModeName::new("GUIDED").unwrap(),
+            };
+            commander
+                .issue(sysid(1), guided, CommandSource::Operator)
+                .await
+        }
+    });
+    settle().await;
+    run_for(Duration::from_millis(300)).await;
+    rig.send(L1, 1, heartbeat(GUIDED, true));
+    run_for(Duration::from_millis(200)).await;
+    rig.links.send_modify(|views| {
+        views.remove(&sysid(1));
+    });
+    run_for(CONFIRM_WINDOW).await;
+    assert!(rig.snapshot(1).is_some(), "the fleet keeps the vehicle");
+    assert_eq!(
+        task.await.unwrap().map(|outcome| outcome.confirmed_by),
+        Err(IssueError::Send(SendError::NoAck))
+    );
 }

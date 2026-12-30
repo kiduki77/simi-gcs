@@ -3,24 +3,35 @@
 //! nothing, but the vehicle's own reports still show what it did.
 //!
 //! [`Proof::of`] decides per verb what a report can show: a mode, the armed bit, or PX4's
-//! TAKEOFF mode for a takeoff. The requested state confirms the command when the latest report
-//! inside [`CONFIRM_WINDOW`] shows it, that report came after the send, the identity, link epoch
-//! and fleet membership are still those of the send, and the vehicle showed another, fresh,
-//! trusted state just before the send. A vehicle already in the requested state proves nothing.
-//! A report of a third mode, such as a failsafe RTL, is reported as that mode. Anything else
-//! leaves the link's own result.
+//! TAKEOFF mode for a takeoff. The witness reads each link's own autopilot HEARTBEATs
+//! ([`crate::heard`]), never the merged snapshot, so a slow link's old report neither hides a
+//! state the vehicle already held nor confirms alone (issue #119). Every counted link fresh at the
+//! send must show another state than the requested one. The command is confirmed when every one
+//! of those links reported inside [`CONFIRM_WINDOW`] and every counted link that reported shows
+//! the requested state, or when the window ends and the links that reported agree on it. Links
+//! that agree on a third mode, such as a failsafe RTL, report that mode. The identity, sole
+//! boards, link epoch and fleet membership must stay those of the send. During an identity
+//! conflict rtl and land are confirmed only when both boards, each on a link only it was heard
+//! on, show the requested mode twice in a row, and no link heard at the send is left out (issue
+//! #130). Anything else leaves the link's own result.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
-use ops_api::{Armed, ArmedBasis, FleetSnapshot, IdentityState, LinkEpoch, Sysid, VehicleSnapshot};
+use ops_api::{
+    Armed, ArmedBasis, BoardId, FleetSnapshot, IdentityState, LinkEpoch, LinkId, Sysid,
+    VehicleSnapshot, VehicleStates,
+};
 use simi_mavlink::{FlightMode, Mode, ModeCategory, ModeTable, SettableMode};
 use tokio::sync::watch;
 
 use crate::command::issue::{AckGap, Confirmation, IssueError};
 use crate::command::types::Command;
-use crate::fresh::fresh_value;
+use crate::fleet::{Fleet, telemetry_counts};
+use crate::fresh::{STALE_AFTER, fresh_value};
+use crate::heard::{Beat, Heard, LinkBeats};
 use crate::status::AIRBORNE_ALT_M;
 
 /// How long after the send a report may confirm a command: the link's 3 s ACK deadline, one
@@ -106,18 +117,18 @@ impl Proof {
     }
 }
 
-/// The proof anchored to the state the vehicle showed just before the send.
-#[derive(Debug, Clone, Copy)]
+/// The proof anchored to the states the links heard at the send showed just before it.
+#[derive(Debug, Clone)]
 enum Anchored {
     Mode {
         target: Target,
-        before: Mode,
+        before: Vec<Mode>,
     },
     Armed(Armed),
     TakeoffMode {
         takeoff: &'static FlightMode,
         hold: &'static FlightMode,
-        before: Mode,
+        before: Vec<Mode>,
     },
 }
 
@@ -142,68 +153,148 @@ fn is(mode: Mode, flight_mode: &FlightMode) -> bool {
     mode.name() == Some(flight_mode.name())
 }
 
-/// What a report inside the window showed.
+/// What one link's latest report inside the window showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Requested,
-    /// What the vehicle showed before the send.
+    /// A state the links heard at the send showed before it, or in a conflict the requested mode
+    /// shown once only.
     Unchanged,
     /// A mode neither requested nor shown before the send.
     Other(Mode),
 }
 
-/// Reads the vehicle's reports while a command is out and after the link gave up on its ACK.
+#[derive(Debug, Clone, Copy)]
+struct LinkShown {
+    shown: Shown,
+    /// A report on this link inside the window showed the requested state, whatever came after.
+    ever_requested: bool,
+}
+
+/// When the links' reports are judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Judged {
+    /// Before the window ends, at a lost ACK's answer, once the fleet stops, and always during
+    /// an identity conflict.
+    Strict,
+    /// When the window ends. A link heard at the send that stayed silent is left out.
+    WindowEnd,
+}
+
+/// What the counted links that reported inside the window say about the command. `None` leaves
+/// the link's own answer. Strict: every link heard at the send reported, and every link that
+/// reported shows the requested state. At the window's end: the links that reported agree on the
+/// requested state or on one other mode.
+fn decide(
+    shown: &BTreeMap<LinkId, Shown>,
+    at_send: &BTreeSet<LinkId>,
+    judged: Judged,
+) -> Option<Shown> {
+    match judged {
+        Judged::Strict => {
+            let all_reported = at_send.iter().all(|link| shown.contains_key(link));
+            (all_reported && shown.values().all(|shown| *shown == Shown::Requested))
+                .then_some(Shown::Requested)
+        }
+        Judged::WindowEnd => {
+            let mut values = shown.values().copied();
+            let first = values.next()?;
+            (first != Shown::Unchanged && values.all(|shown| shown == first)).then_some(first)
+        }
+    }
+}
+
+/// Whether a HEARTBEAT received at `at` still told the state at `sent_at`.
+fn fresh_at(at: Instant, sent_at: Instant) -> bool {
+    sent_at
+        .checked_duration_since(at)
+        .is_some_and(|age| age < STALE_AFTER)
+}
+
+/// Reads each link's autopilot HEARTBEATs while a command is out and after the link gave up on
+/// its ACK (issues #119, #130).
 pub(crate) struct Witness {
     sysid: Sysid,
     anchored: Anchored,
+    /// The identity and sole boards the router judged the links by at the send.
     identity: IdentityState,
+    sole_boards: BTreeMap<LinkId, BoardId>,
+    /// The links heard at the send, fresh and counted by the identity rule.
+    at_send: BTreeSet<LinkId>,
     epoch: LinkEpoch,
     sent_at: Instant,
     fleet: watch::Receiver<FleetSnapshot>,
-    /// The latest report inside the window, from the identity and epoch of the send.
-    shown: Option<Shown>,
-    /// A report inside the window showed the requested state, whatever came after it.
-    ever_requested: bool,
-    /// The identity or link epoch changed, or the vehicle left the fleet, so whose reports these
-    /// are cannot be told.
+    heard: watch::Receiver<Heard>,
+    /// The latest report inside the window of each counted link that sent one.
+    shown: BTreeMap<LinkId, LinkShown>,
+    /// The identity, sole boards or link epoch changed, or the vehicle left the fleet, so whose
+    /// reports these are cannot be told.
     untrusted: bool,
     fleet_open: bool,
+    heard_open: bool,
 }
 
 impl Witness {
-    /// `None` when telemetry cannot confirm `command`: its verb has no proof, the identity is not
-    /// trusted, the state before the send is unknown or stale, or the vehicle is already in the
-    /// requested state. A takeoff also needs the vehicle armed on the ground.
+    /// `None` when telemetry cannot confirm `command`: its verb has no proof, no counted link is
+    /// fresh at the send, or one of them already shows the requested state. A takeoff also needs
+    /// the vehicle armed on the ground. During an identity conflict only rtl and land have a
+    /// witness, and only when every link heard at the send carries one of the two boards alone.
     pub(crate) fn before_send(
-        fleet: watch::Receiver<FleetSnapshot>,
+        fleet: &Fleet,
         before: &VehicleSnapshot,
         command: &Command,
         sent_at: Instant,
     ) -> Option<Self> {
-        if !before.identity.observations_trusted() {
+        let mut heard = fleet.heard();
+        let vehicle = heard.borrow_and_update().get(&before.sysid).cloned()?;
+        let conflict = matches!(vehicle.identity, IdentityState::Conflict { .. });
+        let counts = |link: LinkId| conflict || telemetry_counts(&vehicle.identity, link);
+        let at_send: BTreeMap<LinkId, Beat> = vehicle
+            .links
+            .iter()
+            .filter(|(link, beats)| counts(**link) && fresh_at(beats.latest.at.mono, sent_at))
+            .map(|(link, beats)| (*link, beats.latest))
+            .collect();
+        if at_send.is_empty() {
             return None;
         }
         let table = before.profile.mode_table()?;
-        let mode = || fresh_value(&before.mode, sent_at).copied();
+        let modes = || at_send.values().map(|beat| beat.mode).collect::<Vec<_>>();
+        // An accepted arm or disarm newer than a link's HEARTBEAT tells the state at the send.
+        let ack = match (before.armed.value(), before.armed.at()) {
+            (Some(&(armed, ArmedBasis::CommandAck)), Some(at)) => Some((armed, at.mono)),
+            _ => None,
+        };
+        let mut armed = at_send.values().map(|beat| match ack {
+            Some((armed, at)) if at > beat.at.mono => armed,
+            _ => beat.armed,
+        });
         let anchored = match Proof::of(command, table)? {
             Proof::Mode(target) => {
-                let before = mode().filter(|&mode| !target.matches(mode))?;
+                let before = modes();
+                if before.iter().any(|&mode| target.matches(mode)) {
+                    return None;
+                }
                 Anchored::Mode { target, before }
             }
-            Proof::Armed(target) => {
-                let (armed, _) = fresh_value(&before.armed, sent_at)?;
-                (*armed != target).then_some(Anchored::Armed(target))?
-            }
+            Proof::Armed(target) => armed
+                .all(|armed| armed != target)
+                .then_some(Anchored::Armed(target))?,
             Proof::Takeoff(takeoff) => {
-                let (armed, _) = fresh_value(&before.armed, sent_at)?;
                 let altitude = fresh_value(&before.altitude, sent_at)?;
-                if *armed != Armed::Armed || altitude.above_home_m > AIRBORNE_ALT_M {
+                if !armed.all(|armed| armed == Armed::Armed)
+                    || altitude.above_home_m > AIRBORNE_ALT_M
+                {
+                    return None;
+                }
+                let before = modes();
+                if before.iter().any(|&mode| is(mode, takeoff)) {
                     return None;
                 }
                 Anchored::TakeoffMode {
                     takeoff,
                     hold: table.hold()?.mode(),
-                    before: mode().filter(|&mode| !is(mode, takeoff))?,
+                    before,
                 }
             }
             Proof::None(reason) => {
@@ -211,18 +302,51 @@ impl Witness {
                 return None;
             }
         };
+        if conflict && !Self::both_boards_alone(&anchored, &at_send, &vehicle.sole_boards) {
+            return None;
+        }
         Some(Self {
             sysid: before.sysid,
             anchored,
-            identity: before.identity.clone(),
+            identity: vehicle.identity.clone(),
+            sole_boards: vehicle.sole_boards.clone(),
+            at_send: at_send.into_keys().collect(),
             epoch: before.link_epoch,
             sent_at,
-            fleet,
-            shown: None,
-            ever_requested: false,
+            fleet: fleet.subscribe(),
+            heard,
+            shown: BTreeMap::new(),
             untrusted: false,
             fleet_open: true,
+            heard_open: true,
         })
+    }
+
+    /// Spec A-15, issue #130. In a conflict the mode table may be either board's, so only a mode
+    /// category proves anything, and each link heard at the send must carry one board alone, the
+    /// two boards both heard.
+    fn both_boards_alone(
+        anchored: &Anchored,
+        at_send: &BTreeMap<LinkId, Beat>,
+        sole_boards: &BTreeMap<LinkId, BoardId>,
+    ) -> bool {
+        let category = matches!(
+            anchored,
+            Anchored::Mode {
+                target: Target::Category(_),
+                ..
+            }
+        );
+        let mut boards: Vec<BoardId> = Vec::new();
+        for link in at_send.keys() {
+            let Some(board) = sole_boards.get(link) else {
+                return false;
+            };
+            if !boards.contains(board) {
+                boards.push(*board);
+            }
+        }
+        category && boards.len() == 2
     }
 
     /// Runs `send`, reading each report that arrives meanwhile, so a report inside the window
@@ -237,13 +361,17 @@ impl Witness {
                     Ok(()) => self.look(),
                     Err(_) => self.fleet_open = false,
                 },
+                changed = self.heard.changed(), if self.heard_open => match changed {
+                    Ok(()) => self.look(),
+                    Err(_) => self.heard_open = false,
+                },
             }
         }
     }
 
     /// How a command the link answered with `gap` ends. Reads reports until the window ends,
-    /// unless the requested state or a changed identity decides it first, or `wait` decides at
-    /// the answer. A closed fleet ends the wait with what it last showed.
+    /// unless the links or a changed identity decide it first, or `wait` decides at the answer.
+    /// A stopped fleet ends the wait with what it last showed.
     pub(crate) async fn verdict(
         mut self,
         gap: AckGap,
@@ -252,59 +380,124 @@ impl Witness {
         self.look();
         let waits = !(wait == VerdictWait::AtAnswer && gap == AckGap::NoAck);
         let deadline = tokio::time::Instant::from_std(self.sent_at + CONFIRM_WINDOW);
-        while waits && !self.untrusted && self.shown != Some(Shown::Requested) && self.fleet_open {
-            match tokio::time::timeout_at(deadline, self.fleet.changed()).await {
-                Err(_) => break,
-                Ok(Ok(())) => self.look(),
-                Ok(Err(_)) => self.fleet_open = false,
+        let mut judged = Judged::Strict;
+        while waits
+            && !self.untrusted
+            && self.fleet_open
+            && self.heard_open
+            && self.decided(Judged::Strict).is_none()
+        {
+            tokio::select! {
+                biased;
+                changed = self.fleet.changed() => match changed {
+                    Ok(()) => self.look(),
+                    Err(_) => self.fleet_open = false,
+                },
+                changed = self.heard.changed() => match changed {
+                    Ok(()) => self.look(),
+                    Err(_) => self.heard_open = false,
+                },
+                () = tokio::time::sleep_until(deadline) => {
+                    judged = Judged::WindowEnd;
+                    break;
+                }
             }
         }
-        match self.shown.filter(|_| !self.untrusted) {
+        // Decision Q1: in a conflict a link silent after the send is never left out.
+        if self.conflict() {
+            judged = Judged::Strict;
+        }
+        match self.decided(judged).filter(|_| !self.untrusted) {
             Some(Shown::Requested) => Ok(Confirmation::Telemetry { ack: gap }),
             Some(Shown::Other(mode)) => Err(IssueError::OtherMode { ack: gap, mode }),
             Some(Shown::Unchanged) | None => Err(IssueError::Send(gap.error())),
         }
     }
 
-    fn look(&mut self) {
-        let fleet = self.fleet.borrow_and_update().clone();
-        let Some(vehicle) = fleet.get(&self.sysid) else {
-            self.untrusted = true;
-            return;
-        };
-        if vehicle.identity != self.identity || vehicle.link_epoch != self.epoch {
-            self.untrusted = true;
-        }
-        if let Some(shown) = self.shown_by(vehicle) {
-            self.ever_requested |= shown == Shown::Requested;
-            self.shown = Some(shown);
+    fn conflict(&self) -> bool {
+        matches!(self.identity, IdentityState::Conflict { .. })
+    }
+
+    /// Whether the identity rule of the send counts reports from `link`.
+    fn counts(&self, link: LinkId) -> bool {
+        if self.conflict() {
+            self.sole_boards.contains_key(&link)
+        } else {
+            telemetry_counts(&self.identity, link)
         }
     }
 
-    /// What `vehicle`'s latest report shows, if it came inside the window.
-    fn shown_by(&self, vehicle: &VehicleSnapshot) -> Option<Shown> {
-        let in_window = |at: Instant| in_window(self.sent_at, at);
-        let mode = || {
-            let mode = *vehicle.mode.value()?;
-            in_window(vehicle.mode.at()?.mono).then_some(mode)
+    fn decided(&self, judged: Judged) -> Option<Shown> {
+        let shown = self
+            .shown
+            .iter()
+            .map(|(link, shown)| (*link, shown.shown))
+            .collect();
+        decide(&shown, &self.at_send, judged)
+    }
+
+    fn look(&mut self) {
+        let member = self
+            .fleet
+            .borrow_and_update()
+            .get(&self.sysid)
+            .is_some_and(|vehicle| vehicle.link_epoch == self.epoch);
+        let vehicle = self.heard.borrow_and_update().get(&self.sysid).cloned();
+        let Some(vehicle) = vehicle.filter(|_| member) else {
+            self.untrusted = true;
+            return;
         };
-        Some(match self.anchored {
+        if vehicle.identity != self.identity || vehicle.sole_boards != self.sole_boards {
+            self.untrusted = true;
+        }
+        for (link, beats) in &vehicle.links {
+            if self.counts(*link) {
+                self.read(*link, beats);
+            }
+        }
+    }
+
+    /// Takes `link`'s latest report, if it came inside the window.
+    fn read(&mut self, link: LinkId, beats: &LinkBeats) {
+        let in_window = |beat: &Beat| in_window(self.sent_at, beat.at.mono);
+        if !in_window(&beats.latest) {
+            return;
+        }
+        let prior = self.shown.get(&link).copied();
+        let mut shown = self.shown_by(beats.latest, prior);
+        // Spec A-15. Two boards' HEARTBEATs may interleave on a link one board's answer was lost
+        // on, so in a conflict a link shows the requested mode only twice in a row.
+        let twice = beats.previous.is_some_and(|previous| {
+            in_window(&previous) && self.shown_by(previous, None) == Shown::Requested
+        });
+        if self.conflict() && shown == Shown::Requested && !twice {
+            shown = Shown::Unchanged;
+        }
+        let ever_requested =
+            prior.is_some_and(|prior| prior.ever_requested) || shown == Shown::Requested;
+        self.shown.insert(
+            link,
+            LinkShown {
+                shown,
+                ever_requested,
+            },
+        );
+    }
+
+    /// What `beat` shows, after `prior` on the same link.
+    fn shown_by(&self, beat: Beat, prior: Option<LinkShown>) -> Shown {
+        match &self.anchored {
             Anchored::Mode { target, before } => {
-                let mode = mode()?;
-                if target.matches(mode) {
+                if target.matches(beat.mode) {
                     Shown::Requested
-                } else if mode == before {
+                } else if before.contains(&beat.mode) {
                     Shown::Unchanged
                 } else {
-                    Shown::Other(mode)
+                    Shown::Other(beat.mode)
                 }
             }
             Anchored::Armed(target) => {
-                let (armed, basis) = *vehicle.armed.value()?;
-                if basis != ArmedBasis::Telemetry || !in_window(vehicle.armed.at()?.mono) {
-                    return None;
-                }
-                if armed == target {
+                if beat.armed == *target {
                     Shown::Requested
                 } else {
                     Shown::Unchanged
@@ -318,15 +511,17 @@ impl Witness {
                 hold,
                 before,
             } => {
-                let mode = mode()?;
-                if is(mode, takeoff) || (is(mode, hold) && self.shown == Some(Shown::Requested)) {
+                let mode = beat.mode;
+                let was_requested = prior.is_some_and(|prior| prior.shown == Shown::Requested);
+                let ever_requested = prior.is_some_and(|prior| prior.ever_requested);
+                if is(mode, takeoff) || (is(mode, hold) && was_requested) {
                     Shown::Requested
-                } else if mode == before && !self.ever_requested {
+                } else if before.contains(&mode) && !ever_requested {
                     Shown::Unchanged
                 } else {
                     Shown::Other(mode)
                 }
             }
-        })
+        }
     }
 }
