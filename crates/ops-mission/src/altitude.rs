@@ -98,13 +98,11 @@ struct Probe {
 }
 
 impl AltitudePolicy {
-    /// Judges `followed` and every straight return `effective` allows. `default_loiter_radius_m`
-    /// is the radius a loiter of radius 0 circles at, `None` when not read.
+    /// Judges `followed` and every straight return `effective` allows.
     pub async fn judge(
         &self,
         followed: &Followed,
         effective: &EffectiveSafety,
-        default_loiter_radius_m: Option<f64>,
         terrain: &Terrain,
     ) -> Result<AltitudeVerdict, AltitudeRefusal> {
         let home = &followed.home;
@@ -129,7 +127,7 @@ impl AltitudePolicy {
                 target: None,
             })
             .collect();
-        probes.extend(circles(followed, default_loiter_radius_m, resolution_m)?);
+        probes.extend(circles(followed, None, resolution_m)?);
         unknown_steps(followed)?;
         if probes.len() > MAX_PATH_CHECK_SAMPLES {
             return Err(too_large(

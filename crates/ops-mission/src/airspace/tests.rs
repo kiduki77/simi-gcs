@@ -107,21 +107,16 @@ impl Kept {
             lon_deg: first.lon,
             lat_deg: first.lat,
         };
-        self.judge_path(Some(home), items, None, now).await
+        self.judge_path(Some(home), items, now).await
     }
 
     async fn judge_path(
         &self,
         start: Option<PlanPoint>,
         items: &[Expanded],
-        default_loiter_radius_m: Option<f64>,
         now: Option<i64>,
     ) -> AirspaceVerdict {
-        let path = ExpandedPath {
-            start,
-            items,
-            default_loiter_radius_m,
-        };
+        let path = ExpandedPath { start, items };
         judge(&path, &self.spatial, MAX_AGE_DAYS, now)
             .await
             .unwrap()
@@ -667,7 +662,7 @@ async fn rtl_leg_through_zone_is_found() {
     let kept = kept().await;
     kept.checked_region(&[(PROHIBITED, p73a())]).await;
     let verdict = kept
-        .judge_path(Some(HOME), &returning_path(), None, Some(NOW))
+        .judge_path(Some(HOME), &returning_path(), Some(NOW))
         .await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
@@ -681,9 +676,7 @@ async fn rtl_leg_through_zone_is_found() {
 async fn rtl_without_home_is_unverified() {
     let kept = kept().await;
     kept.checked_region(&[(PROHIBITED, p73a())]).await;
-    let verdict = kept
-        .judge_path(None, &returning_path(), None, Some(NOW))
-        .await;
+    let verdict = kept.judge_path(None, &returning_path(), Some(NOW)).await;
     assert!(verdict.hits.is_empty());
     assert_eq!(
         unverified_reasons(&verdict),
@@ -742,48 +735,96 @@ async fn loiter_disc_through_zone_is_found() {
     assert!(verdict.hits.is_empty(), "{verdict:?}");
 }
 
+/// issue-122 L1. A circle of radius 0 flies whatever radius the vehicle last kept, which no
+/// parameter shows.
 #[tokio::test]
-async fn loiter_without_radius_uses_the_vehicle_radius_or_is_unverified() {
+async fn a_radius_zero_circle_is_never_verified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    let items = vec![
+        waypoint(0, 127.01, 37.015),
+        loiter_turns(1, 127.015, 37.015, 100.0),
+        loiter_turns(2, 127.01, 37.01, 0.0),
+    ];
+    let verdict = kept.judge(&items, Some(NOW)).await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::LoiterRadiusUnknown { point_index: 2 }]
+    );
+    assert!(matches!(
+        decide(&verdict, None, false, &operator(), SYSID),
+        Err(AirspaceRefusal::Unverified { .. })
+    ));
+}
+
+/// issue-122 L2. ArduCopter keeps a loiter's radius in whole metres, so under 1 m it has none of
+/// its own, whichever way it turns.
+#[tokio::test]
+async fn a_sub_metre_circle_is_unverified() {
     let kept = kept().await;
     kept.checked_region(&[(PROHIBITED, p73a())]).await;
-    let items = vec![loiter_turns(0, 127.015, 37.015, 0.0)];
-    let centre = Some(PlanPoint {
-        lon_deg: 127.015,
+    for radius_m in [0.6, -0.5] {
+        let items = vec![
+            waypoint(0, 127.01, 37.015),
+            loiter_turns(1, 127.015, 37.015, radius_m),
+        ];
+        let verdict = kept.judge(&items, Some(NOW)).await;
+        assert!(verdict.hits.is_empty(), "{radius_m} m: {verdict:?}");
+        assert_eq!(
+            unverified_reasons(&verdict),
+            [UnverifiedReason::LoiterRadiusUnknown { point_index: 1 }],
+            "{radius_m} m"
+        );
+    }
+}
+
+/// issue-122 L3. Its centre inside RK P73A, with no other loiter in the mission.
+#[tokio::test]
+async fn a_radius_zero_circle_still_reports_its_hit() {
+    let kept = kept().await;
+    kept.checked_region(&[(PROHIBITED, p73a())]).await;
+    let west = PlanPoint {
+        lon_deg: 127.005,
         lat_deg: 37.015,
-    });
-
-    let verdict = kept.judge_path(centre, &items, None, Some(NOW)).await;
-    assert!(verdict.hits.is_empty());
-    assert_eq!(
-        unverified_reasons(&verdict),
-        [UnverifiedReason::LoiterRadiusUnknown { point_index: 0 }]
-    );
-
-    let verdict = kept
-        .judge_path(centre, &items, Some(600.0), Some(NOW))
-        .await;
-    assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))]);
-    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
-
-    let verdict = kept
-        .judge_path(centre, &items, Some(100.0), Some(NOW))
-        .await;
-    assert!(verdict.hits.is_empty());
-    assert_eq!(verified_at(&verdict), NOW - DAY_MS);
-
-    // ArduCopter keeps a loiter's radius in whole metres, so under 1 m it has none of its own.
-    let under_a_metre = vec![loiter_turns(0, 127.015, 37.015, -0.5)];
-    let verdict = kept
-        .judge_path(centre, &under_a_metre, Some(600.0), Some(NOW))
-        .await;
+    };
+    let items = vec![loiter_turns(0, 127.025, 37.015, 0.0)];
+    let verdict = kept.judge_path(Some(west), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(0))], "{verdict:?}");
-    let verdict = kept
-        .judge_path(centre, &under_a_metre, None, Some(NOW))
-        .await;
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::LoiterRadiusUnknown { point_index: 0 }]
     );
+    assert!(
+        matches!(
+            decide(&verdict, None, true, &operator(), SYSID),
+            Err(AirspaceRefusal::Prohibited { .. })
+        ),
+        "an acknowledgement does not pass a prohibited zone"
+    );
+}
+
+/// issue-122 L5. The radius a QGC import leaves at 0 in each loiter that has one.
+#[tokio::test]
+async fn every_loiter_without_its_own_radius_is_unverified() {
+    let kept = kept().await;
+    kept.checked_region(&[]).await;
+    for (command, params) in [
+        (MavCmd::MAV_CMD_NAV_LOITER_TIME, [30.0, 0.0, 0.0, 0.0]),
+        (MavCmd::MAV_CMD_NAV_LOITER_UNLIM, [0.0; 4]),
+        (MavCmd::MAV_CMD_NAV_LOITER_TO_ALT, [0.0; 4]),
+    ] {
+        let items = vec![
+            waypoint(0, 127.01, 37.015),
+            item(1, command, 127.015, 37.015, params),
+        ];
+        let verdict = kept.judge(&items, Some(NOW)).await;
+        assert_eq!(
+            unverified_reasons(&verdict),
+            [UnverifiedReason::LoiterRadiusUnknown { point_index: 1 }],
+            "{command:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -838,7 +879,7 @@ async fn every_cause_of_unverified_is_reported() {
     .await;
     let mut items = returning_path();
     items.insert(2, loiter_turns(2, 127.04, 37.025, 0.0));
-    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &items, Some(NOW)).await;
     let reasons = unverified_reasons(&verdict);
     assert_eq!(
         reasons,
@@ -880,7 +921,7 @@ async fn jump_to_takeoff_flies_last_to_first() {
         item(4, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [0.0, 2.0, 0.0, 0.0]),
         item(5, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
     ];
-    let verdict = kept.judge_path(Some(home), &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(Some(home), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(3))], "{verdict:?}");
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
@@ -889,7 +930,7 @@ async fn jump_to_takeoff_flies_last_to_first() {
 async fn leaving_an_unknown_home_is_unverified() {
     let kept = kept().await;
     kept.checked_region(&[]).await;
-    let verdict = kept.judge_path(None, &clear_path(), None, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &clear_path(), Some(NOW)).await;
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::HomeUnknown],
@@ -898,7 +939,7 @@ async fn leaving_an_unknown_home_is_unverified() {
 
     let mut unplaced = clear_path();
     unplaced.insert(0, item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 0.0, 0.0, [0.0; 4]));
-    let verdict = kept.judge_path(None, &unplaced, None, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &unplaced, Some(NOW)).await;
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::HomeUnknown]
@@ -909,7 +950,7 @@ async fn leaving_an_unknown_home_is_unverified() {
         0,
         item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.005, 37.004, [0.0; 4]),
     );
-    let verdict = kept.judge_path(None, &placed, None, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &placed, Some(NOW)).await;
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::HomeUnknown],
@@ -945,14 +986,12 @@ async fn leaving_an_unknown_home_is_unverified() {
             [10.0, 0.0, 20.0, 0.0],
         ),
     ];
-    let verdict = kept.judge_path(None, &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(None, &items, Some(NOW)).await;
     assert_eq!(
         unverified_reasons(&verdict),
         [UnverifiedReason::HomeUnknown]
     );
-    let verdict = kept
-        .judge_path(Some(takeoff), &items, None, Some(NOW))
-        .await;
+    let verdict = kept.judge_path(Some(takeoff), &items, Some(NOW)).await;
     assert_eq!(
         verified_at(&verdict),
         NOW - DAY_MS,
@@ -1013,7 +1052,7 @@ async fn jump_to_rtl_flies_home_from_before_the_jump() {
         waypoint(4, 127.015, 37.025),
         item(5, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
     ];
-    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(Some(HOME), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(2))], "{verdict:?}");
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
@@ -1034,7 +1073,7 @@ async fn chained_jumps_follow_the_chain() {
         item(7, MavCmd::MAV_CMD_DO_JUMP, 0.0, 0.0, [2.0, 1.0, 0.0, 0.0]),
         item(8, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, [0.0; 4]),
     ];
-    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(Some(HOME), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(6))], "{verdict:?}");
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
@@ -1049,7 +1088,7 @@ async fn takeoff_away_from_home_checks_home_to_wp1() {
         item(0, MavCmd::MAV_CMD_NAV_TAKEOFF, 127.035, 37.005, [0.0; 4]),
         waypoint(1, 127.035, 37.025),
     ];
-    let verdict = kept.judge_path(Some(HOME), &items, None, Some(NOW)).await;
+    let verdict = kept.judge_path(Some(HOME), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, None)], "{verdict:?}");
     assert_eq!(verified_at(&verdict), NOW - DAY_MS);
 }
@@ -1159,26 +1198,42 @@ async fn a_landing_sequence_with_a_return_leaves_home_unknown() {
     );
 }
 
+/// issue-122 L4. ArduCopter flies a circle of radius 0 at the radius of the last circle it flew,
+/// so it keeps the reach of the mission's largest circle. The 0 m circle is about 445 m west of
+/// RK P73A; an earlier 600 m circle 440 m further west sets the radius.
 #[tokio::test]
-async fn a_loiter_of_radius_zero_may_reuse_a_larger_radius_of_the_mission() {
+async fn a_radius_zero_circle_keeps_the_missions_largest_reach() {
     let kept = kept().await;
     kept.checked_region(&[(PROHIBITED, p73a())]).await;
-    // The 0 m circle is about 445 m west of RK P73A. An earlier 600 m circle far west sets the
-    // radius ArduCopter keeps.
     let items = vec![
-        loiter_turns(0, 127.005, 37.015, 0.0),
+        loiter_turns(0, 127.01, 37.015, 600.0),
         loiter_turns(1, 127.015, 37.015, 0.0),
     ];
-    let verdict = kept
-        .judge_path(Some(HOME), &items, Some(100.0), Some(NOW))
-        .await;
-    assert!(verdict.hits.is_empty(), "{verdict:?}");
-    let mut wide = items.clone();
-    wide[0].item.params[2] = 600.0;
-    let verdict = kept
-        .judge_path(Some(HOME), &wide, Some(100.0), Some(NOW))
-        .await;
+    let verdict = kept.judge_path(Some(HOME), &items, Some(NOW)).await;
     assert_eq!(hits_at(&verdict), [(PROHIBITED, Some(1))], "{verdict:?}");
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [UnverifiedReason::LoiterRadiusUnknown { point_index: 1 }]
+    );
+    assert!(
+        matches!(
+            decide(&verdict, None, true, &operator(), SYSID),
+            Err(AirspaceRefusal::Prohibited { .. })
+        ),
+        "the zone needs a permit whatever the acknowledgement"
+    );
+
+    let mut both_zero = items.clone();
+    both_zero[0].item.params[2] = 0.0;
+    let verdict = kept.judge_path(Some(HOME), &both_zero, Some(NOW)).await;
+    assert!(verdict.hits.is_empty(), "{verdict:?}");
+    assert_eq!(
+        unverified_reasons(&verdict),
+        [
+            UnverifiedReason::LoiterRadiusUnknown { point_index: 0 },
+            UnverifiedReason::LoiterRadiusUnknown { point_index: 1 },
+        ]
+    );
 }
 
 /// #137: a stale refresh or delete for a deleted region cannot reach a newer one.

@@ -143,7 +143,7 @@ async fn judged(
     limit_m: u32,
 ) -> Result<AltitudeVerdict, AltitudeRefusal> {
     policy(limit_m)
-        .judge(followed, effective, None, &world.terrain)
+        .judge(followed, effective, &world.terrain)
         .await
 }
 
@@ -709,23 +709,52 @@ async fn loiter_circle_judged() {
         .position(|expanded| expanded.item.command == MavCmd::MAV_CMD_NAV_LOITER_TURNS)
         .expect("the loiter");
     followed.items[circle].item.params[2] = 0.0;
-    let refusal = policy(150)
-        .judge(&followed, &effective, None, &world.terrain)
+    let refusal = judged(&world, &followed, &effective, 150)
         .await
         .expect_err("a circle of unknown radius refuses");
     let (status, code, params) = answered(&refusal);
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(code, "terrain_unknown");
     assert_eq!(params["reason"], "loiter_radius_unknown", "{params}");
+}
 
-    let verdict = policy(150)
-        .judge(&followed, &effective, Some(250.0), &world.terrain)
-        .await
-        .unwrap();
+/// issue-122 A2. ArduCopter keeps a loiter's radius in whole metres, so a circle under 1 m flies
+/// the radius the vehicle last kept, which no parameter shows.
+#[tokio::test]
+async fn a_sub_metre_circle_has_no_known_radius() {
+    let world = world(PPD, flat);
+    let head = [
+        takeoff(30.0),
+        step(
+            "circle",
+            json!({ "kind": "loiter_turns", "at": { "lat_deg": 37.55, "lon_deg": 127.55 },
+                    "alt": { "m": 60.0, "frame": "relative" }, "turns": 1, "radius_m": 250 }),
+        ),
+    ];
+    let mut followed = ardupilot_path(&world, &head).await;
+    let effective = returns(ardupilot(30.0), 30.0, &[]);
     assert!(
-        over_cliff(&verdict),
-        "judged at the vehicle's radius: {verdict:?}"
+        judged(&world, &followed, &effective, 150).await.is_ok(),
+        "a 250 m circle 60 m above flat ground is judged"
     );
+    let circle = followed
+        .items
+        .iter()
+        .position(|expanded| expanded.item.command == MavCmd::MAV_CMD_NAV_LOITER_TURNS)
+        .expect("the loiter");
+    for radius_m in [0.5, -0.5] {
+        followed.items[circle].item.params[2] = radius_m;
+        let refusal = judged(&world, &followed, &effective, 150)
+            .await
+            .expect_err("a circle under 1 m has no radius of its own");
+        let (status, code, params) = answered(&refusal);
+        assert_eq!(status, StatusCode::CONFLICT, "{radius_m} m");
+        assert_eq!(code, "terrain_unknown", "{radius_m} m");
+        assert_eq!(
+            params["reason"], "loiter_radius_unknown",
+            "{radius_m} m: {params}"
+        );
+    }
 }
 
 /// The path of `waypoints` 100 m above home, as expanded, never read against the ground. A path

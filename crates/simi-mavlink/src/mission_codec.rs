@@ -92,6 +92,9 @@ pub enum CodecError {
     Unverified { version: Option<FirmwareVersion> },
     /// The DO_JUMP at logical index `at` targets an item outside the mission.
     BadJump { at: usize },
+    /// The nav item at logical index `at` is at latitude and longitude 0. ArduPilot reads that as
+    /// the vehicle's own position, PX4 as 0°N 0°E.
+    ZeroPosition { at: usize },
     /// Wire sequence numbers are not exactly 0..N-1.
     BadWireSeq,
     /// ArduPilot's item 0 is not a home waypoint.
@@ -115,6 +118,7 @@ impl CodecError {
             Self::VehicleUnsupported { .. } => "vehicle_unsupported",
             Self::Unverified { .. } => "codec_unverified",
             Self::BadJump { .. } => "codec_bad_jump",
+            Self::ZeroPosition { .. } => "codec_zero_position",
             Self::BadWireSeq => "codec_bad_wire_seq",
             Self::BadHome => "codec_bad_home",
             Self::TooManyItems => "codec_too_many_items",
