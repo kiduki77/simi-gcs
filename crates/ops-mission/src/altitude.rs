@@ -20,6 +20,7 @@ use simi_http::{Actor, DomainError, EventKind, Params, record_audit};
 use simi_mavlink::mavlink::dialects::ardupilotmega::MavCmd;
 use simi_store::rusqlite::{self, Transaction};
 
+use crate::airspace::own_loiter_radius;
 use crate::flight::{Flight, Step};
 use crate::plan::{AltitudeFrame, PlanPoint, StepRef};
 use crate::safety::rtl::{
@@ -127,7 +128,7 @@ impl AltitudePolicy {
                 target: None,
             })
             .collect();
-        probes.extend(circles(followed, None, resolution_m)?);
+        probes.extend(circles(followed, resolution_m)?);
         unknown_steps(followed)?;
         if probes.len() > MAX_PATH_CHECK_SAMPLES {
             return Err(too_large(
@@ -368,11 +369,7 @@ fn too_large(point: PlanPoint, what: &str, count: usize, max: usize) -> Altitude
 
 /// Samples around every placed `LOITER_TURNS`, at its altitude: the vehicle circles out over
 /// ground its centre does not show. A radius of 0 circles at the vehicle's default radius.
-fn circles(
-    followed: &Followed,
-    default_radius_m: Option<f64>,
-    resolution_m: f64,
-) -> Result<Vec<Probe>, AltitudeRefusal> {
+fn circles(followed: &Followed, resolution_m: f64) -> Result<Vec<Probe>, AltitudeRefusal> {
     let home_amsl = followed.home.amsl_m();
     let mut probes = Vec::new();
     for expanded in &followed.items {
@@ -381,11 +378,8 @@ fn circles(
             continue;
         }
         let centre = item_lonlat(item);
-        let radius_m = match f64::from(item.params[2]).abs() {
-            radius_m if radius_m > 0.0 => radius_m,
-            _ => default_radius_m
-                .ok_or_else(|| unknown("loiter_radius_unknown", plan_point(centre), None))?,
-        };
+        let radius_m = own_loiter_radius(item)
+            .ok_or_else(|| unknown("loiter_radius_unknown", plan_point(centre), None))?;
         let spacing_m = spacing_m(centre, centre, resolution_m);
         let count = ((TAU * radius_m / spacing_m).ceil() as usize).max(MIN_CIRCLE_SAMPLES);
         let north_deg = (radius_m / EARTH_RADIUS_M).to_degrees();

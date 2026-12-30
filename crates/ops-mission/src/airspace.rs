@@ -71,6 +71,8 @@ pub struct ExpandedPath<'a> {
     /// `RTL_TYPE` and a `DO_SET_HOME` can send it elsewhere (issue #109). `None` when unknown:
     /// every stretch from it or back to it is then unchecked, a takeoff point included, because
     /// ArduCopter climbs wherever it stands. A plan check that assumes a launch passes it here.
+    /// The path is taken to start on the ground: upload refuses a vehicle that is or may be
+    /// airborne, and arming sets the home where the vehicle stands.
     pub start: Option<PlanPoint>,
     pub items: &'a [Expanded],
 }
@@ -141,8 +143,9 @@ pub enum UnverifiedReason {
     /// checked. Also when a `DO_SET_HOME` moves the home a return to launch flies to, or a
     /// `DO_LAND_START` may turn the return into a landing sequence.
     HomeUnknown,
-    /// A loiter has no radius of its own and the vehicle's default radius is unknown. Only its
-    /// centre is checked.
+    /// A loiter has no radius of its own of 1 m or more. ArduCopter 4.x then circles at the
+    /// radius of a circle it flew before, which no parameter shows. Its centre is checked at the
+    /// largest own radius of the mission's loiters, the likeliest radius kept.
     LoiterRadiusUnknown {
         point_index: usize,
     },
@@ -352,10 +355,7 @@ impl Route {
                 MavCmd::MAV_CMD_DO_SET_HOME | MavCmd::MAV_CMD_DO_LAND_START
             )
         });
-        let touches_home = flight
-            .legs
-            .iter()
-            .any(|leg| leg.from == Place::Home || leg.to == Place::Home);
+        let touches_home = flight.legs.iter().any(|leg| leg.from == Place::Home);
         if path.start.is_none() && touches_home || returns && moves_home {
             unknowns.push(UnverifiedReason::HomeUnknown);
         }
@@ -588,7 +588,7 @@ fn is_loiter(command: MavCmd) -> bool {
 
 /// The radius a loiter gives itself, when it gives one of 1 m or more. A negative radius only
 /// turns the other way. ArduCopter keeps the radius in whole metres, so under 1 m it is 0.
-fn own_loiter_radius(item: &WireItem) -> Option<f64> {
+pub(crate) fn own_loiter_radius(item: &WireItem) -> Option<f64> {
     use MavCmd::*;
     let own = match item.command {
         MAV_CMD_NAV_LOITER_TIME | MAV_CMD_NAV_LOITER_TURNS | MAV_CMD_NAV_LOITER_UNLIM => {

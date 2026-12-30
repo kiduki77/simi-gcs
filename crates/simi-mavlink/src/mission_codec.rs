@@ -177,7 +177,12 @@ impl MissionCodec {
                 }
                 wire
             }
-            Self::Px4 => logical.iter().map(px4_canonical).collect(),
+            Self::Px4 => {
+                if let Some(at) = logical.iter().position(px4_reads_zero_literally) {
+                    return Err(CodecError::ZeroPosition { at });
+                }
+                logical.iter().map(px4_canonical).collect()
+            }
         };
         if wire.len() > usize::from(u16::MAX) {
             return Err(CodecError::TooManyItems);
@@ -258,6 +263,21 @@ pub(crate) fn check_seq(wire: &[MISSION_ITEM_INT_DATA]) -> Result<(), CodecError
     } else {
         Err(CodecError::BadWireSeq)
     }
+}
+
+/// A nav item at 0,0, which PX4 flies to 0°N 0°E where ArduPilot stays in place.
+fn px4_reads_zero_literally(item: &WireItem) -> bool {
+    matches!(
+        item.command,
+        MavCmd::MAV_CMD_NAV_TAKEOFF
+            | MavCmd::MAV_CMD_NAV_WAYPOINT
+            | MavCmd::MAV_CMD_NAV_LOITER_TIME
+            | MavCmd::MAV_CMD_NAV_LOITER_TURNS
+            | MavCmd::MAV_CMD_NAV_LOITER_UNLIM
+            | MavCmd::MAV_CMD_NAV_LOITER_TO_ALT
+            | MavCmd::MAV_CMD_NAV_LAND
+    ) && item.x == 0
+        && item.y == 0
 }
 
 /// What PX4 hands back for an item it stored (measured on PX4 1.15.4 SITL by the old GCS).
@@ -433,5 +453,19 @@ mod tests {
             Err(CodecError::TooManyItems)
         );
         assert!(MissionCodec::Px4.encode(&items).is_ok());
+    }
+
+    #[test]
+    fn px4_names_a_zero_waypoint_by_its_logical_index_past_commands() {
+        let zero = WireItem {
+            x: 0,
+            y: 0,
+            ..waypoint(0)
+        };
+        let items = [waypoint(1), jump(0.0), waypoint(2), jump(2.0), zero];
+        assert_eq!(
+            MissionCodec::Px4.encode(&items),
+            Err(CodecError::ZeroPosition { at: 4 })
+        );
     }
 }

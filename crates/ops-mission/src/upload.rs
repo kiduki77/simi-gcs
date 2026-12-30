@@ -880,6 +880,10 @@ impl DomainError for UploadError {
             Self::Codec(CodecError::Unverified { version }) => {
                 put("version", json!(version.map(version_text)));
             }
+            Self::Codec(CodecError::ZeroPosition { at })
+            | Self::Transfer(MissionError::Codec(CodecError::ZeroPosition { at })) => {
+                put("at", json!(at));
+            }
             Self::Transfer(error) => {
                 if let MissionError::Rejected { result, .. } = error {
                     put("result", json!(format!("{result:?}")));
