@@ -65,7 +65,9 @@ pub enum ParamFault {
     /// PX4 has no command that stops every motor at once, so motor_stop needs a motor number.
     MotorRequired,
     /// ArduCopter enters its mission at the first item whatever MIS_RESTART says, but at any later
-    /// item only while MIS_RESTART is 0, which the GCS does not know (spec A-11, #125).
+    /// item only while MIS_RESTART is 0. The safety check reads it as 0 before the start, but a
+    /// change between that read and the send still sends the vehicle to the first item (spec A-11,
+    /// #125, #136).
     FirstItemUnsupported,
 }
 

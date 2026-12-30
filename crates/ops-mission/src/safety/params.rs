@@ -488,6 +488,7 @@ fn field_of(name: &str) -> &'static str {
             "gcs_link_loss"
         }
         "FS_OPTIONS" => "failsafe_options",
+        "MIS_RESTART" => "mission_restart",
         _ => "battery",
     }
 }

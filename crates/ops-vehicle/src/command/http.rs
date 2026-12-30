@@ -25,7 +25,7 @@ use utoipa::ToSchema;
 
 use crate::command::issue::{
     AckGap, AfterItem, CommandOutcome, CommandSource, Commander, Confirmation, IssueError, Issued,
-    StartStage,
+    MissionItemFault, StartStage,
 };
 use crate::command::types::{
     AltM, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo, Mps,
@@ -487,6 +487,12 @@ impl DomainError for CommandError {
             Self::Issue(IssueError::Repeat) => "request_in_flight",
             Self::Issue(IssueError::Busy) => "vehicle_busy",
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).code(),
+            Self::Issue(IssueError::MissionItem(MissionItemFault::Restarted { .. })) => {
+                "mission_restarted"
+            }
+            Self::Issue(IssueError::MissionItem(MissionItemFault::Unconfirmed { .. })) => {
+                "mission_item_unconfirmed"
+            }
         }
     }
 
@@ -515,7 +521,10 @@ impl DomainError for CommandError {
                 // Sent, and the vehicle may or may not have acted.
                 SendError::NoAck | SendError::AckAmbiguous => StatusCode::GATEWAY_TIMEOUT,
             },
-            Self::Issue(IssueError::OtherMode { .. }) => StatusCode::GATEWAY_TIMEOUT,
+            // Sent and taken, and the vehicle may fly an item other than the one it stopped at.
+            Self::Issue(IssueError::OtherMode { .. } | IssueError::MissionItem(_)) => {
+                StatusCode::GATEWAY_TIMEOUT
+            }
             Self::Issue(IssueError::PartlySent { cause, .. }) => alone(cause).status(),
         }
     }
@@ -548,6 +557,15 @@ impl DomainError for CommandError {
                     params.insert("custom_mode".to_owned(), (*custom_mode).into());
                 }
             }
+            Self::Issue(IssueError::MissionItem(fault)) => match fault {
+                MissionItemFault::Restarted { expected, shown } => {
+                    params.insert("expected_item".to_owned(), (*expected).into());
+                    params.insert("item".to_owned(), (*shown).into());
+                }
+                MissionItemFault::Unconfirmed { expected } => {
+                    params.insert("expected_item".to_owned(), (*expected).into());
+                }
+            },
             _ => {}
         }
         params
@@ -626,7 +644,12 @@ pub fn routes(commander: Commander) -> Routes {
 /// MISSION_START. PX4 sends MISSION_SET_CURRENT, waits up to 3 s for MISSION_CURRENT to show the
 /// item, then enters the MISSION mode, which does not arm. An error after the first step may have
 /// reached the vehicle carries `params.stage` (`set_current`, `start`); without `stage` nothing
-/// went out (A-11).
+/// went out (A-11). An ArduPilot continue, or a mode change into its mission mode, of a vehicle not
+/// seen disarmed then waits up to 3 s for MISSION_CURRENT to show the mission running. An item
+/// before the one it showed at the send answers `mission_restarted` (`params.expected_item`,
+/// `params.item`). No running report, or no fresh item at the send, answers
+/// `mission_item_unconfirmed` (`params.expected_item`, null when unknown). Both mean the vehicle
+/// took the command (A-11).
 #[utoipa::path(
     post,
     path = "/vehicles/{sysid}/commands",

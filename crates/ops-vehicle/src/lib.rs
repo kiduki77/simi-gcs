@@ -27,7 +27,7 @@ pub use command::arm_yield::{LOG_YIELD_WAIT, LogYield};
 pub use command::availability::availability;
 pub use command::issue::{
     AckGap, AfterItem, CONFIRM_WINDOW, CommandOutcome, CommandSource, Commander, Confirmation,
-    Internal, IssueError, Issued, StartStage,
+    Internal, IssueError, Issued, MissionItemFault, StartStage,
 };
 pub use command::types::{
     AltM, Clamp, Command, GimbalPitch, GimbalYaw, HeadingDeg, ItemNo, Lat, Lon, ModeName, MotorNo,

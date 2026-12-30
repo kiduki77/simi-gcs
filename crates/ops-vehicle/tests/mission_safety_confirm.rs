@@ -39,6 +39,8 @@ async fn mission_entry_window_starts_at_send() {
     );
     settle().await;
     let link = FakeControl::default();
+    let _mission = rig.mission_reports(&link, 1, 5);
+    settle().await;
     let safety = FakeSafety::default();
     let release = safety.hold();
     let commander = commander_safety(&rig, &link, None, &safety);

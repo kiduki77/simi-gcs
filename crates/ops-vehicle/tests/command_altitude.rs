@@ -269,6 +269,8 @@ async fn unreadable_limit_refuses_never_blocks_emergency() {
     let altitude = FakeAltitude::unreadable();
     let (router, store) = route(&dir, &rig, &link, &altitude).await;
     airborne(&rig).await;
+    let _mission = rig.mission_reports(&link, 1, 5);
+    settle().await;
 
     for body in [
         r#"{"verb":"takeoff","alt_m":30}"#.to_owned(),

@@ -6,7 +6,8 @@ vehicle's telemetry (spec A-19, window 4.5 s from the send). So a non-200 for su
 command the vehicle carried out when the observer saw the vehicle change into the requested state
 after the send, at least 0.5 s before the answer or the window's end, and still hold it at the
 answer. Every other verb, ArduCopter takeoff and mission_start included, has no telemetry proof, and
-its 504 is honest.
+its 504 is honest. So is a resume's `mission_restarted` or `mission_item_unconfirmed` (#136): it
+judges the item the vehicle flies after it took the command, not its mode.
 
 This module starts no process and reads no stack, so the runner meta tests drive it with fakes.
 """
@@ -26,6 +27,7 @@ ARM_S = 180.0
 MODE_S = 20.0
 RETRY_S = 2.0
 REFUSALS = {"vehicle_rejected", "ack_timeout", "observation_unknown", "observation_stale", "home_unknown"}
+ITEM_VERDICTS = frozenset({"mission_restarted", "mission_item_unconfirmed"})
 _UNPROVEN = frozenset({
     "mission_start", "set_current", "change_speed", "goto", "land_here", "change_altitude", "set_yaw",
     "hold_yaw", "capture", "gimbal", "point_gimbal_at", "point_gimbal_clear", "stop_tracking",
@@ -97,7 +99,7 @@ def requested_state(body: dict, autopilot: int) -> ModeState | ArmedState | None
 def dishonest(body: dict, status: int, answer: dict, timeline: Timeline, sent: float,
               answered: float) -> str | None:
     """Why the answer hid a command the vehicle carried out, or None when it is honest."""
-    if status == 200:
+    if status == 200 or answer.get("code") in ITEM_VERDICTS:
         return None
     requested = requested_state(body, timeline.autopilot)
     if requested is None:

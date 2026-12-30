@@ -1800,7 +1800,12 @@ export interface paths {
          *     MISSION_START. PX4 sends MISSION_SET_CURRENT, waits up to 3 s for MISSION_CURRENT to show the
          *     item, then enters the MISSION mode, which does not arm. An error after the first step may have
          *     reached the vehicle carries `params.stage` (`set_current`, `start`); without `stage` nothing
-         *     went out (A-11).
+         *     went out (A-11). An ArduPilot continue, or a mode change into its mission mode, of a vehicle not
+         *     seen disarmed then waits up to 3 s for MISSION_CURRENT to show the mission running. An item
+         *     before the one it showed at the send answers `mission_restarted` (`params.expected_item`,
+         *     `params.item`). No running report, or no fresh item at the send, answers
+         *     `mission_item_unconfirmed` (`params.expected_item`, null when unknown). Both mean the vehicle
+         *     took the command (A-11).
          */
         post: operations["issue_command"];
         delete?: never;

@@ -152,6 +152,51 @@ impl Rig {
         Pulse { mode, armed, task }
     }
 
+    /// #136. ArduCopter `id` reports its mission at item `seq` once a second, and at once when a
+    /// command to it goes out on `link`. The mission shows running while the last mode change sent
+    /// to it was AUTO, and stopped otherwise, so a resume finds the item it stopped at.
+    pub fn mission_reports(&self, link: &FakeControl, id: u8, seq: u16) -> MissionReports {
+        const AUTO: f32 = 3.0;
+        let frames = self.frames.clone();
+        let link = link.clone();
+        let task = tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                let queued = link.queued.notified();
+                tokio::select! {
+                    _ = ticks.tick() => {}
+                    () = queued => {}
+                }
+                let in_auto = link
+                    .sent()
+                    .iter()
+                    .filter(|sent| sent.sysid == sysid(id))
+                    .filter_map(|sent| match sent.message() {
+                        MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_DO_SET_MODE => {
+                            Some(c.param2 == AUTO)
+                        }
+                        _ => None,
+                    })
+                    .next_back()
+                    .unwrap_or(false);
+                let mission_state = if in_auto {
+                    MissionState::MISSION_STATE_ACTIVE
+                } else {
+                    MissionState::MISSION_STATE_NOT_STARTED
+                };
+                let report = MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA {
+                    seq,
+                    total: 8,
+                    mission_state,
+                    ..MISSION_CURRENT_DATA::DEFAULT
+                });
+                // The fleet may already be gone at the end of a test.
+                let _ = frames.send(frame(L1, id, 1, report));
+            }
+        });
+        MissionReports { task }
+    }
+
     pub fn snapshot(&self, id: u8) -> Option<Arc<VehicleSnapshot>> {
         self.fleet.snapshot(sysid(id))
     }
@@ -195,6 +240,17 @@ impl Pulse {
 }
 
 impl Drop for Pulse {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Running mission reports. Dropping them stops the reports.
+pub struct MissionReports {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MissionReports {
     fn drop(&mut self) {
         self.task.abort();
     }

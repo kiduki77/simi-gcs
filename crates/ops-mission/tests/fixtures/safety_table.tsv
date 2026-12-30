@@ -9,6 +9,7 @@ copter-4.5,copter-4.6,copter-4.7	RTL_CONE_SLOPE	premise/skip	always
 copter-4.5,copter-4.6,copter-4.7	RTL_ALT_TYPE	premise/refuse	always
 copter-4.5,copter-4.6,copter-4.7	RALLY_TOTAL	rally_stage/skip	always
 copter-4.5,copter-4.6,copter-4.7	OA_TYPE	premise/skip	always
+copter-4.5,copter-4.6,copter-4.7	MIS_RESTART	premise/refuse	always
 copter-4.5,copter-4.6	WPNAV_RADIUS	premise/skip	always
 copter-4.7	WP_RADIUS_M	premise/skip	always
 copter-4.5,copter-4.6,copter-4.7	FENCE_ENABLE	fence_stage/skip	always

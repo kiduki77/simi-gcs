@@ -342,6 +342,7 @@ impl Vehicle {
                 ("FENCE_TYPE", int(0b011), I8),
                 ("FENCE_ALT_MAX", real(100.0), REAL),
                 ("FENCE_ENABLE", int(0), I8),
+                ("MIS_RESTART", int(0), I8),
             ],
         )
     }
