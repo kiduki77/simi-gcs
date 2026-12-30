@@ -96,7 +96,7 @@ impl Flight {
 
     /// Every place the vehicle can fly to next with control at item `next`, and the first jump or
     /// takeoff passed on the way there. A takeoff reached is passed as well.
-    fn reached(&self, next: usize) -> Vec<(Place, Option<usize>)> {
+    pub(crate) fn reached(&self, next: usize) -> Vec<(Place, Option<usize>)> {
         let mut seen = vec![false; self.steps.len()];
         let mut places = Vec::new();
         let mut todo = vec![(next, None)];

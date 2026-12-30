@@ -409,7 +409,7 @@ impl Judge<'_> {
     }
 
     /// A blocking zone drops; otherwise every reason the kept data leaves the path unchecked,
-    /// but for the home, which is upload's to judge.
+    /// but for the home and the return targets, which are upload's to judge.
     async fn airspace(
         &self,
         items: &[Expanded],
@@ -443,7 +443,12 @@ impl Judge<'_> {
             Coverage::Verified { .. } => Vec::new(),
             Coverage::Unverified { reasons } => reasons
                 .into_iter()
-                .filter(|reason| *reason != UnverifiedReason::HomeUnknown)
+                .filter(|reason| {
+                    !matches!(
+                        reason,
+                        UnverifiedReason::HomeUnknown | UnverifiedReason::ReturnUnknown
+                    )
+                })
                 .collect(),
         }))
     }

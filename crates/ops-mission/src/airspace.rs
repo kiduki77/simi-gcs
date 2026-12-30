@@ -5,25 +5,26 @@
 //! horizontal, on the UTM-K plane, and coming within [`SAFETY_BUFFER_M`] counts. A loiter is the
 //! disc it circles. The stretches are every one the vehicle may fly, found by one walk over the
 //! items (the `flight` module): in order, through jumps and chains of jumps whatever their counts,
-//! home on a return to launch, and past a takeoff an airborne copter climbs on the spot for. Every
-//! zone reaches from the ground to unlimited height: its altitude labels are parsed and shown
-//! ([`VerticalLimits`]) but never narrow a hit, because the label formats are not all confirmed
-//! against live V-World data yet.
+//! and past a takeoff an airborne copter climbs on the spot for. A return to launch flies to home
+//! and to every place the vehicle may return to once the push lands ([`ExpandedPath::returns`]),
+//! and the flight after it leaves each of them. Every zone reaches from the ground to unlimited
+//! height: its altitude labels are parsed and shown ([`VerticalLimits`]) but never narrow a hit,
+//! because the label formats are not all confirmed against live V-World data yet.
 //!
 //! **Coverage.** Hits alone never mean clear. A path is [`Coverage::Verified`] only when every
 //! blocking layer is kept complete and fresh in regions whose boxes hold the whole path, widened
 //! by every loiter's radius and the buffer. A layer never fetched, partial, stale or dated by an
 //! untrusted clock leaves it [`Coverage::Unverified`], and so does a blocking zone whose geometry
-//! cannot be read, a way out of or back to an unknown home, a loiter of unknown radius, or a
-//! command this check does not know. Every cause is reported. No feature in an unchecked place
-//! says nothing.
+//! cannot be read, a way out of or back to an unknown home, a return whose targets are unknown, a
+//! loiter of unknown radius, or a command this check does not know. Every cause is reported. No
+//! feature in an unchecked place says nothing.
 //!
 //! **Policy.** [`decide`] passes a blocking hit only with an approval [`Permit`] and an unverified
 //! path only with the operator's explicit acknowledgement. Any operator may give either. The
 //! [`AirspaceRecord`] goes to the upload record, and an override goes to the audit with the actor
 //! and the vehicle's sysid ([`AirspaceRecord::audit`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::StatusCode;
 use ops_api::Permit;
@@ -40,7 +41,8 @@ use utoipa::ToSchema;
 use crate::expand::Expanded;
 use crate::flight::{Flight, Place, Step};
 use crate::plan::{PlanPoint, StepRef};
-use crate::safety::{ReturnTargets, TargetKind};
+use crate::safety::rtl::MAX_RETURN_LINES;
+use crate::safety::{ReturnTarget, ReturnTargets, TargetKind};
 use crate::terrain_follow::item_lonlat;
 use crate::validate::{PlanIssue, PlanIssueCode};
 use crate::vworld::layers::{LAYERS, LayerKind, VworldLayer, layers_of};
@@ -65,11 +67,10 @@ const MIN_M_PER_DEG_LAT: f64 = 110_574.0;
 const M_PER_DEG_LON_EQUATOR: f64 = 111_320.0;
 
 /// What a vehicle flies: from `start` (its home, when known) through the positions of `items`,
-/// and back to `start` on a return to launch.
+/// and on a return to launch back to `start` or to any of `returns`.
 #[derive(Debug, Clone, Copy)]
 pub struct ExpandedPath<'a> {
-    /// The vehicle's home. A return to launch is taken to fly back here, though rally points,
-    /// `RTL_TYPE` and a `DO_SET_HOME` can send it elsewhere (issue #109). `None` when unknown:
+    /// The vehicle's home, where a return to launch may fly besides `returns`. `None` when unknown:
     /// every stretch from it or back to it is then unchecked, a takeoff point included, because
     /// ArduCopter climbs wherever it stands. A plan check that assumes a launch passes it here.
     /// The path is taken to start on the ground: upload refuses a vehicle that is or may be
@@ -105,7 +106,8 @@ pub struct ZoneHit {
     pub feature_id: String,
     pub limits: VerticalLimits,
     /// Where the path first meets the zone: the step of a point inside it, or of the point a
-    /// stretch through it starts from. `null` for the start.
+    /// stretch through it starts from. `null` for the start, or a stretch leaving a return target
+    /// (`return_to` names it).
     #[serde(serialize_with = "step_json")]
     #[schema(value_type = Option<Object>)]
     pub step: Option<StepRef>,
@@ -263,8 +265,7 @@ fn parse_known(label: &str) -> Option<VerticalBound> {
 
 /// Judges `path` against the airspace kept in `store`, aged by `max_age_days` at `now` (Unix
 /// milliseconds, `None` when the clock could not be read). A return to launch is judged as a
-/// flight back to [`ExpandedPath::start`]. Rally points and `RTL_TYPE` are not read yet (issue
-/// #109).
+/// flight to [`ExpandedPath::start`] and to every target in [`ExpandedPath::returns`].
 pub async fn judge(
     path: &ExpandedPath<'_>,
     store: &SpatialStore,
@@ -296,6 +297,12 @@ struct Route {
     legs: Vec<(usize, usize)>,
     /// What the path leaves unchecked whatever the data.
     unknowns: Vec<UnverifiedReason>,
+}
+
+/// Where a zone hit is placed: the item it names, and the return target of its stretch.
+struct Meeting {
+    item: Option<(usize, StepRef)>,
+    target: Option<TargetKind>,
 }
 
 struct Stop {
@@ -368,6 +375,17 @@ impl Route {
             .iter()
             .filter_map(|leg| Some((*stop_at.get(&leg.from)?, *stop_at.get(&leg.to)?)))
             .collect();
+        let mut route = Route {
+            stops,
+            legs,
+            unknowns,
+        };
+        if flight.legs.iter().any(|leg| leg.to == Place::Home) {
+            match path.returns {
+                ReturnTo::Read(read) => route.add_return_targets(&flight, &stop_at, read),
+                ReturnTo::Unread => route.unknowns.push(UnverifiedReason::ReturnUnknown),
+            }
+        }
         let returns = flight.steps.contains(&Step::Return);
         let moves_home = path.items.iter().any(|expanded| {
             matches!(
@@ -377,13 +395,93 @@ impl Route {
         });
         let touches_home = flight.legs.iter().any(|leg| leg.from == Place::Home);
         if path.start.is_none() && touches_home || returns && moves_home {
-            unknowns.push(UnverifiedReason::HomeUnknown);
+            route.unknowns.push(UnverifiedReason::HomeUnknown);
         }
-        Route {
-            stops,
-            legs,
-            unknowns,
+        route
+    }
+
+    /// Adds every placed target of `read` but home as a stop after the items, and every stretch a
+    /// return may fly with it: from each place that flies home to each target, and from each
+    /// target to each place a return goes on to, or to home and every other target when that is a
+    /// return again. A target without a position, or more stretches than [`MAX_RETURN_LINES`],
+    /// leaves the return [`UnverifiedReason::ReturnUnknown`]; past the limit nothing is added.
+    fn add_return_targets(
+        &mut self,
+        flight: &Flight,
+        stop_at: &BTreeMap<Place, usize>,
+        read: &ReturnTargets,
+    ) {
+        let others: Vec<&ReturnTarget> = read
+            .candidates
+            .iter()
+            .filter(|target| target.kind != TargetKind::Home)
+            .collect();
+        let placed: Vec<&ReturnTarget> = others
+            .iter()
+            .copied()
+            .filter(|target| target.at.lon_deg.is_finite() && target.at.lat_deg.is_finite())
+            .collect();
+        let home = stop_at.get(&Place::Home).copied();
+        let to_home: BTreeSet<usize> = flight
+            .legs
+            .iter()
+            .filter(|leg| leg.to == Place::Home)
+            .filter_map(|leg| stop_at.get(&leg.from).copied())
+            .collect();
+        let mut after = BTreeSet::new();
+        let mut returns_again = false;
+        for (index, step) in flight.steps.iter().enumerate() {
+            if *step != Step::Return {
+                continue;
+            }
+            for (place, _) in flight.reached(index + 1) {
+                match place {
+                    Place::Home => returns_again = true,
+                    item => after.extend(stop_at.get(&item).copied()),
+                }
+            }
         }
+        let onward = if returns_again {
+            placed.len().saturating_sub(1) + usize::from(home.is_some())
+        } else {
+            0
+        };
+        let lines = (to_home.len() + after.len() + onward).saturating_mul(placed.len());
+        let too_many = lines > MAX_RETURN_LINES;
+        if too_many || placed.len() < others.len() {
+            self.unknowns.push(UnverifiedReason::ReturnUnknown);
+        }
+        if too_many {
+            return;
+        }
+        let first = self.stops.len();
+        self.stops.extend(placed.iter().map(|target| Stop {
+            target: Some(target.kind),
+            ..stop(
+                LonLat {
+                    lon: target.at.lon_deg,
+                    lat: target.at.lat_deg,
+                },
+                None,
+                0.0,
+            )
+        }));
+        let targets = first..self.stops.len();
+        for t in targets.clone() {
+            self.legs.extend(to_home.iter().map(|&from| (from, t)));
+            self.legs.extend(after.iter().map(|&to| (t, to)));
+            if returns_again {
+                self.legs.extend(home.map(|home| (t, home)));
+                self.legs.extend(
+                    targets
+                        .clone()
+                        .filter(|&other| other != t)
+                        .map(|other| (t, other)),
+                );
+            }
+        }
+        self.legs.sort_unstable();
+        self.legs.dedup();
     }
 
     fn bbox(&self) -> Option<Bbox> {
@@ -428,8 +526,8 @@ impl Route {
                 }
                 continue;
             };
-            if let Some(first) = self.first_meeting(&zone) {
-                hits.push(zone_hit(layer, row, &self.stops[first]));
+            if let Some(meeting) = self.first_meeting(&zone) {
+                hits.push(zone_hit(layer, row, meeting));
             }
         }
         let coverage = match self.coverage(regions, max_age_days, now) {
@@ -443,29 +541,41 @@ impl Route {
         AirspaceVerdict { hits, coverage }
     }
 
-    /// By where the stretches start, the first stop inside the zone or the start of the first
-    /// stretch that meets it. A stop no stretch reaches is checked too.
-    fn first_meeting(&self, zone: &[Vec<Vec<Utmk>>]) -> Option<usize> {
-        let inside = |s: usize| {
-            let stop = &self.stops[s];
+    /// By where the stretches start, where the first stretch that meets the zone does: a stop
+    /// inside it or the stretch's start, with the return target it flies to or leaves. A stop no
+    /// stretch reaches is checked too.
+    fn first_meeting(&self, zone: &[Vec<Vec<Utmk>>]) -> Option<Meeting> {
+        let inside = |stop: &Stop| {
             zone.iter()
                 .any(|polygon| covers(polygon, stop.plane, reach(stop)))
+        };
+        let at = |stop: &Stop, target: Option<TargetKind>| Meeting {
+            item: stop.item.clone(),
+            target,
         };
         self.legs
             .iter()
             .find_map(|&(a, b)| {
+                let (a, b) = (&self.stops[a], &self.stops[b]);
                 if inside(a) {
-                    Some(a)
+                    Some(at(a, a.target))
                 } else if inside(b) {
-                    Some(b)
+                    Some(match b.target {
+                        Some(target) => at(a, Some(target)),
+                        None => at(b, None),
+                    })
                 } else {
-                    let (sa, sb) = (&self.stops[a], &self.stops[b]);
                     zone.iter()
-                        .any(|polygon| crosses(polygon, sa, sb))
-                        .then_some(a)
+                        .any(|polygon| crosses(polygon, a, b))
+                        .then(|| at(a, b.target.or(a.target)))
                 }
             })
-            .or_else(|| (0..self.stops.len()).find(|&s| inside(s)))
+            .or_else(|| {
+                self.stops
+                    .iter()
+                    .find(|stop| inside(stop))
+                    .map(|stop| at(stop, stop.target))
+            })
     }
 
     /// The oldest fetch judged, or every reason the blocking layers leave the path unchecked.
@@ -668,7 +778,7 @@ fn passable(
     }
 }
 
-fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
+fn zone_hit(layer: &VworldLayer, row: &FeatureRow, meeting: Meeting) -> ZoneHit {
     let (zone_name, limits) = zone_labels(layer, row);
     ZoneHit {
         layer: layer.id,
@@ -676,9 +786,9 @@ fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
         zone_name,
         feature_id: row.feature_id.clone(),
         limits,
-        step: stop.item.as_ref().map(|(_, step)| step.clone()),
-        point_index: stop.item.as_ref().map(|(index, _)| *index),
-        return_to: stop.target,
+        point_index: meeting.item.as_ref().map(|(index, _)| *index),
+        step: meeting.item.map(|(_, step)| step),
+        return_to: meeting.target,
     }
 }
 
@@ -968,6 +1078,7 @@ fn zone_json(hit: &ZoneHit) -> Value {
         "zone_name": hit.zone_name,
         "feature_id": hit.feature_id,
         "limits": hit.limits,
+        "return_to": hit.return_to,
     })
 }
 

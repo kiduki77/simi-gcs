@@ -646,7 +646,7 @@ impl Rehearsals {
         let path = ExpandedPath {
             start: Some(ordered.home.position),
             items: &encoded.followed.items,
-            returns: ReturnTo::Unread,
+            returns: ReturnTo::Read(&left.targets),
         };
         let max_age_days = up.spatial_host.max_age_days().await;
         let verdict = airspace::judge(&path, &up.spatial, max_age_days, now_ms())
