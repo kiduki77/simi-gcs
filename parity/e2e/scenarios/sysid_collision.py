@@ -8,8 +8,9 @@ impostor pins its hostname and /etc/machine-id, so it reports one board id acros
 that id is read on Q before L2 exists.
 
 Once the GCS hears both boards it raises one identity_conflict alert, refuses every normal command
-and the parameter fetch, drops sysid 11's telemetry, and still sends LAND to both boards with an
-ack_ambiguous answer. Removing the impostor leaves the kept board restricted to L1 and the vehicle
+and the parameter fetch, drops sysid 11's telemetry, and still sends LAND to both boards. Each
+board is heard alone on its own link, so both boards showing LAND confirms it by telemetry
+(issue #130). Removing the impostor leaves the kept board restricted to L1 and the vehicle
 takes commands again: fail closed must not become fail stuck. When the impostor comes back the
 conflict returns as a new alert, and an admin trusting swarm-1's board sends a command to swarm-1
 alone while the impostor still answers on L2.
@@ -396,9 +397,7 @@ def test_two_boards_on_one_sysid_are_blocked_then_released(name, sitl, observer,
         _step(started, "S5")
 
         status, body = command(gcs, SYSID, {"verb": "land"})
-        assert status != 200, f"S6: LAND in a conflict answered 200: {body}"
-        assert status == 504, (status, body)
-        assert body["code"] == "ack_ambiguous", body
+        assert (status, body.get("confirmed_by")) == (200, "telemetry"), f"S6: LAND in a conflict: {status} {body}"
         _settle("S6 swarm-1 in LAND", lambda: o1.mode(SYSID), lambda m: m == "LAND")
         _settle("S6 impostor in LAND", lambda: o2.mode(SYSID), lambda m: m == "LAND")
         _step(started, "S6")

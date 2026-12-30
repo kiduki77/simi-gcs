@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ops_api::{
-    FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid, TargetIntel,
-    VehicleSnapshot, VehicleStates,
+    BoardId, FleetSnapshot, IdentityState, LinkId, LinkState, MavlinkFrame, Stamp, Sysid,
+    TargetIntel, VehicleSnapshot, VehicleStates,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -31,6 +31,9 @@ pub struct LinkView {
     pub identity: IdentityState,
     /// Only sim links ever heard it. The vehicle shows as a sim vehicle exactly while this holds.
     pub sim: bool,
+    /// During an identity conflict, each link only one of the two boards was heard on, and that
+    /// board. Empty outside a conflict.
+    pub sole_boards: BTreeMap<LinkId, BoardId>,
 }
 
 pub type LinkViews = BTreeMap<Sysid, LinkView>;

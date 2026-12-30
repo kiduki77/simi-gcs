@@ -190,6 +190,7 @@ impl FleetRig {
                     },
                     identity: IdentityState::Ok,
                     sim: false,
+                    sole_boards: std::collections::BTreeMap::new(),
                 },
             );
         });
