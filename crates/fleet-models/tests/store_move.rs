@@ -329,19 +329,20 @@ async fn wait_for(_what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-/// Answers once `task` has finished, moving the paused clock in small steps; fails when that
-/// takes longer than `limit` on the clock.
+/// Answers once `task` has finished with the paused clock moved `limit` on and no further.
+///
+/// The clock moves in one step, so a server bound past `limit` never fires and the task never
+/// answers. What the server does after its bound (audit rows, store reads) runs on real threads
+/// and is waited for in real time, at most 30 s, so a slow runner cannot use up `limit`.
 async fn answer_within<T>(task: &JoinHandle<T>, limit: Duration) {
-    let start = tokio::time::Instant::now();
-    loop {
-        for _ in 0..64 {
-            if task.is_finished() {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(start.elapsed() < limit, "no answer within {limit:?}");
-        tokio::time::advance(Duration::from_millis(50)).await;
+    tokio::time::advance(limit).await;
+    let real = std::time::Instant::now();
+    while !task.is_finished() {
+        assert!(
+            real.elapsed() < Duration::from_secs(30),
+            "no answer within {limit:?} on the clock"
+        );
+        tokio::task::yield_now().await;
     }
 }
 
