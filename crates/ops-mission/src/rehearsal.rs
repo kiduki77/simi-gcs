@@ -34,7 +34,9 @@ use tokio::time::Instant;
 use utoipa::ToSchema;
 use world_api::manifest::GeoPoint;
 
-use crate::airspace::{self, Coverage, ExpandedPath, VerticalBound, ZonesNear, zones_near};
+use crate::airspace::{
+    self, Coverage, ExpandedPath, ReturnTo, VerticalBound, ZonesNear, zones_near,
+};
 use crate::library::MissionKey;
 use crate::plan::PlanPoint;
 use crate::safety::{ExactValue, FirmwareName, SafetyError, left_by_push, version_text};
@@ -644,6 +646,7 @@ impl Rehearsals {
         let path = ExpandedPath {
             start: Some(ordered.home.position),
             items: &encoded.followed.items,
+            returns: ReturnTo::Unread,
         };
         let max_age_days = up.spatial_host.max_age_days().await;
         let verdict = airspace::judge(&path, &up.spatial, max_age_days, now_ms())

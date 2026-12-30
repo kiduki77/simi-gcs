@@ -31,7 +31,7 @@ use simi_store::rusqlite::{self, OptionalExtension, params};
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
 
-use crate::airspace::{self, ExpandedPath};
+use crate::airspace::{self, ExpandedPath, ReturnTo};
 use crate::altitude::AltitudePolicy;
 use crate::expand::{OrderedMission, expand};
 use crate::library::{LibraryError, MissionKey};
@@ -1198,6 +1198,7 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
     let path = ExpandedPath {
         start: Some(home.position),
         items: &followed.items,
+        returns: ReturnTo::Unread,
     };
     let max_age_days = api.spatial_host.max_age_days().await;
     let verdict = airspace::judge(&path, &api.spatial, max_age_days, now_ms())

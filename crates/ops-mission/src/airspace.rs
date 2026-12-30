@@ -40,6 +40,7 @@ use utoipa::ToSchema;
 use crate::expand::Expanded;
 use crate::flight::{Flight, Place, Step};
 use crate::plan::{PlanPoint, StepRef};
+use crate::safety::{ReturnTargets, TargetKind};
 use crate::terrain_follow::item_lonlat;
 use crate::validate::{PlanIssue, PlanIssueCode};
 use crate::vworld::layers::{LAYERS, LayerKind, VworldLayer, layers_of};
@@ -75,6 +76,17 @@ pub struct ExpandedPath<'a> {
     /// airborne, and arming sets the home where the vehicle stands.
     pub start: Option<PlanPoint>,
     pub items: &'a [Expanded],
+    /// Where a return to launch may go besides `start`.
+    pub returns: ReturnTo<'a>,
+}
+
+/// The return targets an upload's safety read found, or none read.
+#[derive(Debug, Clone, Copy)]
+pub enum ReturnTo<'a> {
+    /// Every target the vehicle may return to once the push lands. Its
+    /// [`TargetKind::Home`] is not used: home is [`ExpandedPath::start`].
+    Read(&'a ReturnTargets),
+    Unread,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -99,6 +111,9 @@ pub struct ZoneHit {
     pub step: Option<StepRef>,
     /// The index in [`ExpandedPath::items`] that `step` names.
     pub point_index: Option<usize>,
+    /// The return target the stretch that meets the zone flies to or leaves. `null` when it
+    /// meets no return target.
+    pub return_to: Option<TargetKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -143,6 +158,9 @@ pub enum UnverifiedReason {
     /// checked. Also when a `DO_SET_HOME` moves the home a return to launch flies to, or a
     /// `DO_LAND_START` may turn the return into a landing sequence.
     HomeUnknown,
+    /// The path returns, and where it may return to besides home is not known: the targets were
+    /// not read, one has no position, or there are too many stretches to them.
+    ReturnUnknown,
     /// A loiter has no radius of its own of 1 m or more. ArduCopter 4.x then circles at the
     /// radius of a circle it flew before, which no parameter shows. Its centre is checked at the
     /// largest own radius of the mission's loiters, the likeliest radius kept.
@@ -287,6 +305,8 @@ struct Stop {
     item: Option<(usize, StepRef)>,
     /// The radius of the circle a loiter flies about `at`. 0 for any other stop.
     radius_m: f64,
+    /// The return target this stop is. `None` for home and every item.
+    target: Option<TargetKind>,
 }
 
 impl Route {
@@ -619,6 +639,7 @@ fn stop(at: LonLat, item: Option<(usize, StepRef)>, radius_m: f64) -> Stop {
         plane: to_utmk(at),
         item,
         radius_m,
+        target: None,
     }
 }
 
@@ -657,6 +678,7 @@ fn zone_hit(layer: &VworldLayer, row: &FeatureRow, stop: &Stop) -> ZoneHit {
         limits,
         step: stop.item.as_ref().map(|(_, step)| step.clone()),
         point_index: stop.item.as_ref().map(|(index, _)| *index),
+        return_to: stop.target,
     }
 }
 
@@ -1084,5 +1106,7 @@ impl DomainError for AirspaceRefusal {
 
 #[cfg(test)]
 mod flown;
+#[cfg(test)]
+mod return_tests;
 #[cfg(test)]
 mod tests;

@@ -14,6 +14,11 @@ const NOW: i64 = 1_765_000_000_000;
 const MAX_AGE_DAYS: u32 = 28;
 const SYSID: u8 = 7;
 
+/// Returns go home only.
+static NO_TARGETS: ReturnTargets = ReturnTargets {
+    candidates: Vec::new(),
+};
+
 /// About 4.4 km by 3.3 km near Seoul.
 const REGION: Bbox = Bbox {
     west: 127.0,
@@ -116,7 +121,11 @@ impl Kept {
         items: &[Expanded],
         now: Option<i64>,
     ) -> AirspaceVerdict {
-        let path = ExpandedPath { start, items };
+        let path = ExpandedPath {
+            start,
+            items,
+            returns: ReturnTo::Read(&NO_TARGETS),
+        };
         judge(&path, &self.spatial, MAX_AGE_DAYS, now)
             .await
             .unwrap()

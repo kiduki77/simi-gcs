@@ -24,7 +24,7 @@ use world_api::reshoot::{GeoPoint3, ReshootRequest, ReshootTarget, StripRequest,
 use world_api::{ReshootRequestId, reshoot::TargetId};
 
 use super::{AltitudeFlag, DropReason, Dropped, Geoid, ReshootInputs, ReshootPlan};
-use crate::airspace::{self, Coverage, ExpandedPath, UnverifiedReason};
+use crate::airspace::{self, Coverage, ExpandedPath, ReturnTo, UnverifiedReason};
 use crate::expand::{Expanded, expand_order, pass_item_count, positioned};
 use crate::plan::{
     AltitudeFrame, MissionIntent, MissionItem, MissionPlan, PhotoTrigger, PlanAltitude, PlanPoint,
@@ -414,7 +414,11 @@ impl Judge<'_> {
         &self,
         items: &[Expanded],
     ) -> Result<Result<Vec<UnverifiedReason>, Refusal>, Unplannable> {
-        let path = ExpandedPath { start: None, items };
+        let path = ExpandedPath {
+            start: None,
+            items,
+            returns: ReturnTo::Unread,
+        };
         let verdict = airspace::judge(&path, &self.inputs.spatial, self.max_age_days, self.now)
             .await
             .map_err(|error| {
