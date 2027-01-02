@@ -1091,6 +1091,8 @@ pub(crate) struct LeftByPush {
     pub params: Vec<(ParamName, ParamValue)>,
     /// The rally points the vehicle holds once the push lands.
     pub rally: Vec<RallyPoint>,
+    /// Every place the vehicle may return to once the push lands.
+    pub targets: ReturnTargets,
     /// The fences the upload puts on board. Empty when the plan sets no breach action.
     pub onboard_fences: Vec<FenceName>,
 }
@@ -1135,6 +1137,7 @@ pub(crate) async fn left_by_push(
     Ok(LeftByPush {
         params,
         rally: survey.effective.rally,
+        targets: survey.effective.targets,
         onboard_fences: survey.fence.map(|stage| stage.names).unwrap_or_default(),
     })
 }

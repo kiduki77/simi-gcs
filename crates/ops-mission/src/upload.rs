@@ -31,7 +31,7 @@ use simi_store::rusqlite::{self, OptionalExtension, params};
 use simi_store::{Durability, Store, StoreError};
 use utoipa::ToSchema;
 
-use crate::airspace::{self, ExpandedPath};
+use crate::airspace::{self, ExpandedPath, ReturnTo};
 use crate::altitude::AltitudePolicy;
 use crate::expand::{OrderedMission, expand};
 use crate::library::{LibraryError, MissionKey};
@@ -1195,22 +1195,6 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
     } = prepared;
     warnings.extend(followed.warnings.iter().cloned());
 
-    let path = ExpandedPath {
-        start: Some(home.position),
-        items: &followed.items,
-    };
-    let max_age_days = api.spatial_host.max_age_days().await;
-    let verdict = airspace::judge(&path, &api.spatial, max_age_days, now_ms())
-        .await
-        .map_err(|_| UploadError::Storage)?;
-    let airspace = airspace::decide(
-        &verdict,
-        order.airspace_permit.as_ref(),
-        order.airspace_unverified_ack,
-        &order.actor,
-        sysid.get(),
-    )?;
-
     let flown = flown_items(&plan, lane);
     let flight = plan.flight_order(lane.and_then(|id| plan.lane(id)));
     let mut safety = prepare_safety(
@@ -1223,6 +1207,22 @@ pub(crate) async fn upload(api: &UploadApi, order: UploadOrder) -> Result<Value,
         &plan_fences(&plan),
     )
     .await?;
+    let path = ExpandedPath {
+        start: Some(home.position),
+        items: &followed.items,
+        returns: ReturnTo::Read(&safety.effective.targets),
+    };
+    let max_age_days = api.spatial_host.max_age_days().await;
+    let verdict = airspace::judge(&path, &api.spatial, max_age_days, now_ms())
+        .await
+        .map_err(|_| UploadError::Storage)?;
+    let airspace = airspace::decide(
+        &verdict,
+        order.airspace_permit.as_ref(),
+        order.airspace_unverified_ack,
+        &order.actor,
+        sysid.get(),
+    )?;
     let found = judge_returns(&followed, &safety.effective, &api.terrain)
         .await
         .map_err(UploadError::Judged)?;
