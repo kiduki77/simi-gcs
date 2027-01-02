@@ -465,3 +465,45 @@ fn loiter_turns_radius_never_zero() {
         "{issues:?}"
     );
 }
+
+/// #106: a return altitude the vehicle reports as NaN is refused by the preview and the
+/// safety-only push alike, and a planned one still goes through.
+#[tokio::test]
+async fn a_non_finite_return_altitude_refuses_the_preview_and_the_push() {
+    let mut nan_47 = Vehicle::ardupilot_47();
+    nan_47.put("RTL_ALT_M", real(f32::NAN));
+    let mut nan_px4 = Vehicle::px4();
+    nan_px4.put("RTL_RETURN_ALT", real(f32::NAN));
+    for (vehicle, name) in [(nan_47, "RTL_ALT_M"), (nan_px4, "RTL_RETURN_ALT")] {
+        let rig = Rig::new(vehicle).await;
+        let refused = |error: &simi_http::ApiError| {
+            assert_eq!(code(error), "param_value_invalid", "{name}");
+            assert_eq!(error.status().as_u16(), 422, "{name}");
+            assert_eq!(params(error)["name"], json!(name));
+            assert_eq!(params(error)["reason"], json!("not_finite"));
+        };
+
+        let error = preview_safety(
+            rig.vehicle.as_ref(),
+            &rig.turns,
+            sysid(S1),
+            &empty(),
+            Some(rtl(10)),
+            builtin(),
+            None,
+            &[],
+        )
+        .await
+        .expect_err("the preview refuses");
+        refused(&simi_http::ApiError::from(error));
+
+        let error = rig.push(&empty(), rtl(10)).await.err().expect("refused");
+        refused(&error);
+        assert!(rig.sent().is_empty(), "{name}");
+        assert_eq!(rig.lock().write_calls, 0, "{name}");
+
+        rig.push(&with_rtl_alt(40.0), rtl(10))
+            .await
+            .expect("a planned return altitude is judged");
+    }
+}

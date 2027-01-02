@@ -1002,7 +1002,7 @@ async fn survey(
     } else {
         profile.rally.clone()
     };
-    let returns = judge::return_model(&layout, &read, profile);
+    let returns = judge::return_model(&layout, &read, profile)?;
     let targets = judge::return_targets(&returns, &rally, mission, vehicle.home(sysid));
     Ok(Survey {
         identity,

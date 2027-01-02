@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use ops_api::ParamName;
-use simi_mavlink::{Firmware, ParamValue};
+use simi_mavlink::{Firmware, ParamEncodeError, ParamValue};
 
 use super::link_loss::link_loss_names;
 use super::params::{
@@ -372,16 +372,32 @@ pub(crate) fn hover_bound(
     }))
 }
 
+/// The plan's return altitude, else the vehicle's as read. An unknown or non-finite vehicle value
+/// refuses, because `f64::min` and `max` drop a NaN and would judge another altitude (#106).
 pub(crate) fn return_model(
     layout: &Layout,
     read: &ReadSet,
     profile: &SafetyProfile,
-) -> ReturnModel {
-    let rtl_alt_m = profile
-        .rtl_alt_m
-        .or_else(|| vehicle_rtl_alt_m(layout, read))
-        .unwrap_or(0.0);
-    match layout.firmware {
+) -> Result<ReturnModel, SafetyError> {
+    let rtl_alt_m = match profile.rtl_alt_m {
+        Some(planned) => planned,
+        None => {
+            let name = &layout.rtl_alt.0;
+            let read_m =
+                vehicle_rtl_alt_m(layout, read).ok_or_else(|| SafetyError::ParamMissing {
+                    field: "rtl_alt",
+                    names: vec![name.clone()],
+                })?;
+            if !read_m.is_finite() {
+                return Err(SafetyError::ValueInvalid {
+                    name: name.clone(),
+                    reason: ParamEncodeError::NotFinite,
+                });
+            }
+            read_m
+        }
+    };
+    Ok(match layout.firmware {
         Firmware::ArduPilot => ReturnModel::ArduPilot {
             rtl_alt_m,
             cone_slope: real_of(read, "RTL_CONE_SLOPE"),
@@ -393,7 +409,7 @@ pub(crate) fn return_model(
             cone: px4_cone(read),
             rtl_type: int_of(read, "RTL_TYPE").unwrap_or(0) as i32,
         },
-    }
+    })
 }
 
 /// ArduCopter's `RTL_CLIMB_MIN`, centimetres up to 4.6 and metres as `RTL_CLIMB_MIN_M` on 4.7. The
