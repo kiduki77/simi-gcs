@@ -41,6 +41,10 @@
 //! nothing can be added on it, so one that dips refuses the mission at the jump or takeoff. A jump
 //! goes to the first waypoint added toward its target, so every lap flies the same climb.
 //!
+//! **Returns.** The straight return home or to a rally point is not judged here. It flies at the
+//! vehicle's return altitude, so the upload judges it after reading the safety parameters, in
+//! `crate::safety::rtl`, and refuses with [`PlanIssueCode::RtlBelowTerrain`].
+//!
 //! **Output.** Every altitude sent is a finite number above [`Followed::home`]. A position or
 //! height that is not a number, or off the map, is refused with [`PlanIssueCode::ValueOutOfRange`].
 //!
@@ -572,7 +576,7 @@ fn judge(
 /// Every stretch of [`Flight`] between two items that the path in order never had: a jump back,
 /// or past a takeoff an airborne copter climbs on the spot for. It ends at the first point added
 /// toward its far end. Nothing can be added on it, so one that dips or whose ground is unknown
-/// refuses the mission at the jump or takeoff it passes. A return home is not judged (#106).
+/// refuses the mission at the jump or takeoff it passes. `crate::safety::rtl` judges returns.
 async fn judge_jumps(
     items: &[Expanded],
     path: &[PathPoint],
